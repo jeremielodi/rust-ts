@@ -1,0 +1,15 @@
+{
+  // Editor-only configuration: VS Code checks the rust-ts examples
+  // as TypeScript, using the declarations from prelude/rust-ts.d.ts.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "types": [],
+    "strict": true,
+    // every file is a module: two files can each have their own `main`
+    "moduleDetection": "force",
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["**/*.ts", "../prelude/rust-ts.d.ts"]
+}

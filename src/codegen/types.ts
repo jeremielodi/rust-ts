@@ -1,0 +1,185 @@
+// Types: internal representation, rust-ts → Rust translation, rendering as Rust text.
+
+import type { TypeNode } from "../ast.js";
+import { CompileError } from "../diagnostics.js";
+
+/** Structured Rust type: `i32`, `String`, `Vec<i32>`, `Option<String>`, `Point`, `()`, `_` (unknown). */
+export interface Ty {
+  name: string;
+  args: Ty[];
+  trait?: boolean;
+  /** User enum: `Copy`, `Eq`, `Hash`, printable through a generated `Display`. */
+  enum?: boolean;
+}
+
+export const ty = (name: string, ...args: Ty[]): Ty => ({ name, args });
+
+export const UNKNOWN = ty("_");
+export const UNIT = ty("()");
+export const I32 = ty("i32");
+export const F64 = ty("f64");
+export const BOOL = ty("bool");
+export const STRING = ty("String");
+
+const INTS = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
+const FLOATS = ["f32", "f64"];
+
+/** rust-ts type names (TS, C-like aliases, Rust) → Rust type. */
+const ALIASES: Record<string, string> = {
+  number: "i32", int: "i32", long: "i64", short: "i16", byte: "u8",
+  float: "f32", double: "f64",
+  boolean: "bool", bool: "bool", char: "char",
+  string: "String", String: "String",
+  void: "()",
+};
+
+/** Known generic types: rust-ts name → [Rust name, number of type arguments]. */
+const GENERICS: Record<string, [string, number]> = {
+  Array: ["Vec", 1], Vec: ["Vec", 1],
+  Map: ["HashMap", 2], HashMap: ["HashMap", 2],
+  Set: ["HashSet", 1], HashSet: ["HashSet", 1],
+  Option: ["Option", 1], Result: ["Result", 2],
+  Mutex: ["Mutex", 1], JoinHandle: ["JoinHandle", 1],
+};
+
+export const isInt = (t: Ty) => INTS.includes(t.name);
+export const isFloat = (t: Ty) => FLOATS.includes(t.name);
+export const isNumeric = (t: Ty) => isInt(t) || isFloat(t);
+export const isString = (t: Ty) => t.name === "String";
+export const isKnown = (t: Ty) => t.name !== "_";
+
+/** Types printable with `{}`; the others (struct, Vec, Option...) use `{:?}`. */
+export function isDisplay(t: Ty): boolean {
+  return isNumeric(t) || !!t.enum || ["bool", "char", "String", "str", "_"].includes(t.name);
+}
+
+/**
+ * Translates a type written in the source.
+ * `userTypes` holds the file's interfaces/classes, so unknown types can be reported.
+ */
+type UserTypes = ReadonlyMap<string, {
+  isTrait: boolean;
+  enumInfo?: unknown;
+  typeParams?: { name: string }[];
+  standard?: import("./standard.js").StandardTraits;
+}>;
+
+export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
+  if (node.kind === "ArrayType") return ty("Vec", resolveType(node.elem, userTypes));
+  if (node.kind === "FunctionType")
+    return ty("Fn", ...node.args.map(a => resolveType(a, userTypes)), resolveType(node.result, userTypes));
+  if (node.kind === "TupleType") return ty("Tuple", ...node.elems.map(e => resolveType(e, userTypes)));
+  if (node.kind === "LiteralType")
+    throw new CompileError("a string literal type is only allowed as the tag field of a union member", node.pos, 'e.g. type Shape = { kind: "circle"; r: double } | ...');
+  const { name, args, pos } = node;
+
+  const alias = ALIASES[name];
+  if (alias) {
+    if (args.length) throw new CompileError(`type \`${name}\` takes no arguments`, pos);
+    return ty(alias);
+  }
+  if (INTS.includes(name) || FLOATS.includes(name)) return ty(name);
+
+  const generic = GENERICS[name];
+  if (generic) {
+    const [rustName, arity] = generic;
+    if (args.length !== arity) {
+      const example = arity === 1 ? `${name}<int>` : `${name}<string, int>`;
+      throw new CompileError(`\`${name}\` expects ${arity} type argument(s), ${args.length} given`, pos, `example: ${example}`);
+    }
+    const resolved = args.map((a) => resolveType(a, userTypes));
+    if (rustName === "HashMap" || rustName === "HashSet") checkHashable(resolved[0]!, args[0]!.pos, name, userTypes);
+    return ty(rustName, ...resolved);
+  }
+
+  const info = userTypes.get(name);
+  if (info && !info.enumInfo && args.length !== (info.typeParams?.length ?? 0))
+    throw new CompileError(`type ${name} expects ${info.typeParams?.length ?? 0} type argument(s), ${args.length} given`, pos);
+  if (info?.isTrait) return { ...ty(name), trait: true };
+  if (userTypes.get(name)?.enumInfo) {
+    if (args.length) throw new CompileError(`enum \`${name}\` takes no type arguments`, pos);
+    return enumTy(name);
+  }
+  if (userTypes.has(name)) return ty(name, ...args.map((a) => resolveType(a, userTypes)));
+
+  throw new CompileError(`unknown type \`${name}\``, pos, suggestType(name));
+}
+
+/** Rust hashing needs `Eq + Hash`: integers, bool, char and String (not floats nor structs). */
+export function isHashable(t: Ty): boolean {
+  return isInt(t) || !!t.enum || ["bool", "char", "String"].includes(t.name);
+}
+
+export const enumTy = (name: string): Ty => ({ name, args: [], enum: true });
+
+export function checkHashable(t: Ty, pos: number, collection: string, userTypes: UserTypes): void {
+  if (isHashable(t)) return;
+  const standard = userTypes.get(t.name)?.standard;
+  if (standard?.equality) {
+    standard.keyPos ??= pos;
+    return;
+  }
+  const role = collection === "Map" || collection === "HashMap" ? "a Map key" : "a Set element";
+  const hint = "use int, long, string, bool, char, an enum or a class with equals or compareTo";
+  if (isFloat(t)) throw new CompileError(`a floating-point number cannot be used as ${role}`, pos, hint + " (e.g. cents as an int)");
+  throw new CompileError(`type \`${renderType(t)}\` cannot be used as ${role}`, pos, hint);
+}
+
+function suggestType(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower === "integer") return "use `int` (or `number`)";
+  if (lower === "str") return "use `string`";
+  if (lower === "list" || lower === "vector") return "use `T[]` or `Array<T>`";
+  if (lower === "dict" || lower === "record") return "use `Map<K, V>`";
+  return "available types: int, long, double, float, bool, char, string, T[], Map<K, V>, Option<T>, Result<T, E>, or an interface/class of the file";
+}
+
+/**
+ * Collections iterated somewhere in the program use the generated insertion-ordered types
+ * (JavaScript iteration order); the others stay std `HashMap` / `HashSet`. Set by generate().
+ */
+let ordered: ReadonlySet<string> = new Set();
+export function setOrderedCollections(names: ReadonlySet<string>): void {
+  ordered = names;
+}
+
+/** Rust name of a collection type: `HashMap`, or `OrderedMap` when maps are iterated. */
+export function collectionName(name: "HashMap" | "HashSet"): string {
+  return ordered.has(name) ? (name === "HashMap" ? "OrderedMap" : "OrderedSet") : name;
+}
+
+/** Renders a type as Rust. Records the required imports in `uses`. */
+export function renderType(t: Ty, uses?: Set<string>): string {
+  if (t.name === "Fn") {
+    const args = t.args.slice(0, -1).map(a => isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : "&" + renderType(a, uses));
+    return "impl Fn(" + args.join(", ") + ") -> " + renderType(t.args.at(-1)!, uses);
+  }
+  if (t.trait) return "Box<dyn " + t.name + ">";
+  if (t.name === "Tuple") return `(${t.args.map(a => renderType(a, uses)).join(", ")}${t.args.length === 1 ? "," : ""})`;
+  // A Mutex is shared between threads: Arc<Mutex<T>>.
+  if (t.name === "Mutex") {
+    uses?.add("use std::sync::Arc;");
+    uses?.add("use std::sync::Mutex;");
+    return `Arc<Mutex<${renderType(t.args[0] ?? ty("_"), uses)}>>`;
+  }
+  if (t.name === "JoinHandle") {
+    uses?.add("use std::thread;");
+    return `thread::JoinHandle<${renderType(t.args[0] ?? ty("_"), uses)}>`;
+  }
+  let name = t.name;
+  if (name === "HashMap" || name === "HashSet") {
+    name = collectionName(name);
+    if (name === t.name) uses?.add(`use std::collections::${name};`);
+  }
+  if (t.args.length === 0) return name;
+  return `${name}<${t.args.map((a) => renderType(a, uses)).join(", ")}>`;
+}
+
+export function isCopy(t: Ty): boolean {
+  return !!t.enum || isNumeric(t) || ["bool", "()", "_"].includes(t.name) ||
+    (["Option", "Result", "Tuple"].includes(t.name) && t.args.every(isCopy));
+}
+
+export function containsTrait(t: Ty): boolean {
+  return !!t.trait || t.args.some(containsTrait);
+}

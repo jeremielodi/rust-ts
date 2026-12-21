@@ -1,0 +1,1403 @@
+import { checkTraits } from "./traits.js";
+import { emitStandardTraits, standardTraits } from "./standard.js";
+import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics } from "./generics.js";
+import { analyzeOwnership } from "./ownership.js";
+// Statement and declaration generation: functions, classes, interfaces, program.
+
+import type { BindingPattern, Block, ClassDecl, Comment, Contract, EnumDecl, Expr, FieldDecl, FnDecl, ForOfStmt, InterfaceDecl, LetDecl, MethodDecl, Program, Stmt, SwitchCase, SwitchStmt, UnionDecl } from "../ast.js";
+import { emitUnion, finishUnion, narrowArm, narrowedField, plainPattern, subjectCode, tagAccess, tagTest, unionInfo, varOf, variantOf, withNarrowing, writesTo, type TagAccess } from "./unions.js";
+import { splitTrailing } from "../sourceComments.js";
+import { applyComments, type CommentOptions } from "./comments.js";
+import { isCollection } from "./collections.js";
+import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, rustName, switchCovers, variantName } from "./context.js";
+import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
+import { F64, I32, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, ty, type Ty } from "./types.js";
+import { runtimeCode } from "./runtime.js";
+import { isThreadType } from "./threads.js";
+import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
+
+/** Accumulates indented lines (4 spaces, rustfmt style). */
+class Out {
+  readonly lines: string[] = [];
+  private depth = 0;
+  /** Adds a line; multi-line text (e.g. a `match`) is indented line by line. */
+  line(s = ""): void {
+    const pad = "    ".repeat(this.depth);
+    for (const l of s.split("\n")) this.lines.push(l ? pad + l : "");
+  }
+  indent(): void {
+    this.depth++;
+  }
+  dedent(): void {
+    this.depth--;
+  }
+  /** Source comments, at the current indentation. */
+  comments(comments: Comment[] | undefined, opts: CommentOptions = {}): void {
+    applyComments(this.lines, comments, { ...opts, pad: "    ".repeat(this.depth) });
+  }
+}
+
+
+export interface GenerateOptions {
+  /** Source file name, for the header. */
+  file?: string;
+  library?: boolean;
+  ordered?: ReadonlySet<string>;
+}
+
+export function prepare(program: Program, ctx = new Ctx()): Ctx {
+  ctx.emitArmBlock = (block, resultTy) => emitArmBlock(block, resultTy, ctx);
+  ctx.tagUnion = e => tagAccess(e, ctx)?.union;
+  setOrderedCollections(new Set());
+  collectDeclarations(program, ctx);
+  return ctx;
+}
+
+export function generate(program: Program, options: GenerateOptions = {}, ctx = prepare(program)): string {
+  // Iterated Map/Set keep the JavaScript insertion order (found by the ownership pass).
+  const ordered = options.ordered ?? ctx.iterated;
+  setOrderedCollections(ordered);
+
+  const items: string[][] = [];
+  const topLevel: Stmt[] = [];
+  let userMain: FnDecl | undefined;
+  const enums: { decl: EnumDecl; lines: string[] }[] = [];
+  const classes: { decl: ClassDecl; lines: string[] }[] = [];
+  const unions: { decl: UnionDecl; lines: string[] }[] = [];
+
+  // Items and top-level statements end up in different places (statements move into
+  // `main`): a comment on the same line as the end of the previous node goes with that node.
+  let prevLines: string[] | undefined;
+  let prevStmt: Stmt | undefined;
+  const giveTrailing = (comments: Comment[] | undefined): Comment[] | undefined => {
+    const [trailing, rest] = splitTrailing(comments);
+    if (!trailing.length) return comments;
+    if (prevStmt) prevStmt.after = [...(prevStmt.after ?? []), ...trailing];
+    else if (prevLines) applyComments(prevLines, trailing);
+    else return comments;
+    return rest;
+  };
+  for (const s of program.body) {
+    const lead = giveTrailing(s.comments);
+    if (s.kind !== "FnDecl" && s.kind !== "InterfaceDecl" && s.kind !== "ClassDecl" && s.kind !== "EnumDecl" && s.kind !== "UnionDecl") {
+      s.comments = lead;
+      topLevel.push(s);
+      prevStmt = s;
+      continue;
+    }
+    prevStmt = undefined;
+    if (s.kind === "FnDecl") {
+      if (s.name === "main") userMain = s;
+      enterGenerics(s.typeParams, ctx);
+      items.push(emitFunction(s, ctx, lead));
+      leaveGenerics(s.typeParams, ctx);
+    } else if (s.kind === "InterfaceDecl") {
+      items.push(emitInterface(s, ctx, lead));
+    } else if (s.kind === "EnumDecl") {
+      const lines = emitEnum(s, ctx, lead);
+      enums.push({ decl: s, lines });
+      items.push(lines);
+    } else if (s.kind === "UnionDecl") {
+      const lines = emitUnion(s, ctx, lead);
+      unions.push({ decl: s, lines });
+      items.push(lines);
+    } else {
+      enterGenerics(s.typeParams, ctx);
+      const lines = emitClass(s, ctx, lead);
+      classes.push({ decl: s, lines });
+      items.push(lines);
+      leaveGenerics(s.typeParams, ctx);
+    }
+    prevLines = items[items.length - 1];
+  }
+  const endComments = giveTrailing(program.endComments);
+
+  const first = topLevel[0];
+  if (userMain && first) {
+    fail("statement outside a function while `main` exists", first.pos, "move it into main()");
+  }
+  if (!userMain && !options.library) items.push(emitFunction({ kind: "FnDecl", name: "main", params: [], returnType: undefined, body: { kind: "Block", body: topLevel, pos: 0 }, exported: false, pos: 0 }, ctx));
+
+  // Known only once all code is generated: unused variants, and whether values are printed.
+  finishBounds(ctx);
+  for (const { decl, lines } of classes)
+    lines.push(...emitStandardTraits(decl, ctx.types.get(decl.name)!, ctx));
+  for (const { decl, lines } of enums) {
+    const info = ctx.types.get(decl.name)?.enumInfo;
+    if (options.library && decl.exported && info) info.displayed = true;
+    finishEnum(decl, info, lines);
+  }
+  for (const { decl, lines } of unions) finishUnion(decl, ctx, lines);
+
+  const header = [`// Generated by rust-ts${options.file ? ` from ${options.file}` : ""}. Do not edit by hand.`];
+  const uses = [...ctx.uses].sort();
+  const parts = [header.join("\n") + (uses.length ? "\n\n" + uses.join("\n") : "")];
+  for (const item of items) parts.push(item.join("\n"));
+  const end: string[] = [];
+  applyComments(end, endComments, { blankLines: false });
+  const runtime = options.library ? "" : runtimeCode(ordered);
+  if (runtime) parts.push(runtime);
+  if (end.length) parts.push(end.join("\n"));
+  return parts.join("\n\n") + "\n";
+}
+
+// ---------- first pass: signatures ----------
+
+function collectDeclarations(program: Program, ctx: Ctx): void {
+  // Names first: types may reference each other.
+  for (const s of program.body) {
+    if (s.kind === "EnumDecl") {
+      if (ctx.types.has(s.name)) fail(`type \`${s.name}\` is declared twice`, s.pos);
+      ctx.types.set(s.name, {
+        name: s.name, isClass: false, isTrait: false, traits: new Set(), privateMembers: new Set(),
+        fields: new Map(), methods: new Map(), ctor: undefined, enumInfo: enumInfo(s),
+      });
+    }
+    if (s.kind === "UnionDecl") {
+      if (ctx.types.has(s.name)) fail(`type \`${s.name}\` is declared twice`, s.pos);
+      ctx.types.set(s.name, {
+        name: s.name, isClass: false, isTrait: false, traits: new Set(), privateMembers: new Set(),
+        fields: new Map(), methods: new Map(), ctor: undefined,
+        unionInfo: { tag: "", variants: new Map(), constructed: new Set() },
+      });
+    }
+    if (s.kind === "InterfaceDecl" || s.kind === "ClassDecl") {
+      if (ctx.types.has(s.name)) fail(`type \`${s.name}\` is declared twice`, s.pos);
+      const isTrait = s.kind === "InterfaceDecl" && s.methods.length > 0;
+      ctx.types.set(s.name, {
+        name: s.name, isClass: s.kind === "ClassDecl", isTrait,
+        typeParams: s.kind === "ClassDecl" ? s.typeParams : undefined,
+        standard: s.kind === "ClassDecl" ? standardTraits(s) : undefined,
+        traits: new Set(s.kind === "ClassDecl" ? s.implements : []),
+        privateMembers: new Set([...s.fields, ...s.methods].filter(m => m.isPrivate).map(m => m.name)),
+        fields: new Map(), methods: new Map(), ctor: undefined,
+      });
+    }
+  }
+  const names = ctx.types;
+  const sigOf = (params: FnDecl["params"], ret: FnDecl["returnType"]): FnSig => {
+    ctx.pushScope();
+    const result = params.map((p, i): ParamInfo => {
+      if (p.defaultValue) {
+        forEachExpr([{ kind: "ExprStmt", expr: p.defaultValue, pos: p.pos }], e => {
+          if (e.kind === "Identifier" && params.slice(i).some(other => other.name === e.name))
+            fail("a default can only refer to earlier parameters", e.pos);
+        });
+      }
+      const input = p.type ? resolveType(p.type, names) : p.defaultValue ? inferType(p.defaultValue, ctx) : UNKNOWN;
+      if (!isKnown(input)) fail(`parameter \`${p.name}\` has no type`, p.pos, `${p.name}: int`);
+      const t = p.optional ? ty("Option", input) : input;
+      ctx.declare(p.name, { ty: t, rustName: rustName(p.name), mutable: true });
+      return p.optional || p.defaultValue
+        ? { name: p.name, ty: t, input, defaultValue: p.defaultValue, mode: "owned" }
+        : { name: p.name, ty: t };
+    });
+    ctx.popScope();
+    return { params: result, ret: ret ? resolveType(ret, names) : UNIT };
+  };
+
+  for (const s of program.body) {
+    if (s.kind === "FnDecl") {
+      if (ctx.fns.has(s.name)) fail(`function \`${s.name}\` is declared twice`, s.pos, "overloads are not supported");
+      if (s.typeParams && s.name === "main") fail("main cannot be generic", s.pos);
+      enterGenerics(s.typeParams, ctx);
+      ctx.fns.set(s.name, { ...sigOf(s.params, s.returnType), typeParams: s.typeParams });
+      leaveGenerics(s.typeParams, ctx);
+    } else if (s.kind === "InterfaceDecl" || s.kind === "ClassDecl") {
+      const info = ctx.types.get(s.name);
+      if (!info) continue;
+      const rustFields = new Map<string, string>();
+      enterGenerics(info.typeParams, ctx);
+      for (const f of s.fields) {
+        if (info.fields.has(f.name)) fail(`field \`${f.name}\` is declared twice`, f.pos);
+        const key = rustName(f.name);
+        const previous = rustFields.get(key);
+        if (previous) fail(`fields ${previous} and ${f.name} produce the same Rust name: ${key}`, f.pos, "rename one field");
+        rustFields.set(key, f.name);
+        // `kind: "circle"`: a constant tag, absent from the Rust struct.
+        if (f.type?.kind === "LiteralType") {
+          (info.tags ??= new Map()).set(f.name, f.type.value);
+          continue;
+        }
+        let fty: Ty = f.type ? resolveType(f.type, names) : UNKNOWN;
+        if (!f.type && f.init) fty = literalType(f.init);
+        if (!isKnown(fty)) fail(`field \`${f.name}\` has no type`, f.pos, `${f.name}: int;`);
+        info.fields.set(f.name, { ty: f.optional ? ty("Option", fty) : fty, optional: f.optional });
+      }
+      if (s.kind === "ClassDecl" && (s.ctor || s.typeParams)) {
+        info.ctor = sigOf(s.ctor?.params ?? [], undefined);
+        info.ctor.ret = ty(s.name, ...(s.typeParams ?? []).map(p => ty(p.name)));
+      }
+      if (s.kind === "ClassDecl" && s.ctor?.isPrivate) info.privateMembers.add("constructor");
+      for (const m of s.methods) {
+        if (info.methods.has(m.name)) fail(`method \`${m.name}\` is declared twice`, m.pos);
+        info.methods.set(m.name, { ...sigOf(m.params, m.returnType), receiver: m.isStatic ? "none" : "ref" });
+      }
+      const uses = (t: Ty, name: string): boolean => t.name === name || t.args.some(a => uses(a, name));
+      for (const p of info.typeParams ?? []) {
+        if (![...info.fields.values()].some(f => uses(f.ty, p.name)))
+          fail("unused class type parameter " + p.name, p.pos, "use it in a field");
+      }
+      leaveGenerics(info.typeParams, ctx);
+    }
+  }
+  // Unions last: named members need their fields and tags.
+  for (const s of program.body) {
+    if (s.kind === "UnionDecl") ctx.types.get(s.name)!.unionInfo = unionInfo(s, ctx);
+  }
+  markRecursiveLinks(program, ctx);
+  checkTraits(program, ctx);
+  analyzeOwnership(program, ctx);
+}
+
+// Only inline fields affect struct size. Vec and other collection handles
+// already provide indirection. Break cycles at optional links only.
+function markRecursiveLinks(program: Program, ctx: Ctx): void {
+  function reaches(start: string, goal: string, requiredOnly: boolean, seen = new Set<string>()): boolean {
+    if (start === goal) return true;
+    if (seen.has(start)) return false;
+    seen.add(start);
+    for (const field of ctx.types.get(start)?.fields.values() ?? []) {
+      const option = field.ty.name === "Option";
+      if (requiredOnly && option) continue;
+      const target = option ? field.ty.args[0]! : field.ty;
+      if (reaches(target.name, goal, requiredOnly, seen)) return true;
+    }
+    return false;
+  }
+  for (const s of program.body) {
+    if (s.kind !== "InterfaceDecl" && s.kind !== "ClassDecl") continue;
+    for (const decl of s.fields) {
+      const field = ctx.types.get(s.name)!.fields.get(decl.name);
+      if (!field) continue;
+      if (field.ty.name !== "Option") {
+        if (reaches(field.ty.name, s.name, true))
+          fail("required recursive field " + s.name + "." + decl.name, decl.pos, "make a link optional to terminate the recursion");
+      } else if (reaches(field.ty.args[0]!.name, s.name, false)) {
+        if (s.kind === "ClassDecl") fail("recursive class links are unsupported", decl.pos, "use a field interface");
+        field.boxedLink = true;
+      }
+    }
+  }
+}
+
+/** Type of a literal initializer (field without annotation: `count = 0`). */
+function literalType(e: Expr): Ty {
+  if (e.kind === "Literal") {
+    if (e.litKind === "string") return ty("String");
+    if (e.litKind === "boolean") return ty("bool");
+    return /[.eE]/.test(e.raw) && !/^0x/i.test(e.raw) ? F64 : I32;
+  }
+  return UNKNOWN;
+}
+
+// ---------- functions ----------
+
+function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
+  const out = new Out();
+  out.comments(comments, { doc: true });
+  if (fn.testName) out.line("#[test]");
+  const sig = ctx.fns.get(fn.name) ?? { params: [], ret: UNIT };
+  const vis = fn.exported ? "pub " : "";
+  let ret = sig.ret;
+  let name = rustName(fn.name);
+
+  if (fn.name === "main") {
+    if (fn.params.length) fail("`main` takes no parameters", fn.pos);
+    if (ret.name !== "()" && ret.name !== "i32") fail("`main` must return `void` or `int` (exit code)", fn.pos);
+    if (ret.name === "i32") {
+      // function main(): int { return 42; } → process exit code, as in C.
+      out.line("fn main() {");
+      out.line("    std::process::exit(rust_ts_main());");
+      out.line("}");
+      out.line();
+      name = "rust_ts_main";
+    }
+  }
+
+  ctx.currentRet = ret;
+  ctx.currentFn = fn.name;
+  ctx.pushScope();
+  const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx));
+  const retCode = ret.name === "()" ? "" : ` -> ${renderType(ret, ctx.uses)}`;
+  const header = out.lines.length;
+  beginBounds(sig, fn.typeParams, ctx);
+  out.line();
+  emitBody(fn.body, ret, fn.name, fn.pos, out, ctx, sig.params);
+  ctx.genericHeaders.push(() => {
+    const generics = genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
+    out.lines[header] = `${vis}fn ${name}${generics}(${params.join(", ")})${retCode} {`;
+  });
+  out.line("}");
+  out.comments(fn.after);
+  ctx.popScope();
+  return out.lines;
+}
+
+function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
+  const { ty: t, mode } = param;
+  const rn = rustName(name);
+  ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode });
+  if (param.input) {
+    const mut = !param.defaultValue && ctx.mutated.has(param) ? "mut " : "";
+    return `${mut}${rn}: Option<${renderType(param.input, ctx.uses)}>`;
+  }
+  const type = t.trait && mode !== "owned" ? "dyn " + t.name : renderType(t, ctx.uses);
+  if (t.name === "Fn") return rn + ": " + type;
+  if (mode === "ref") return rn + ": &" + (type === "String" ? "str" : type);
+  if (mode === "mut") return rn + ": &mut " + type;
+  return `${ctx.mutated.has(param) ? "mut " : ""}${rn}: ${type}`;
+}
+
+function emitContract(c: Contract, out: Out, ctx: Ctx, ret: Ty, result?: string): void {
+  ctx.pushScope();
+  if (c.result) {
+    if (ret.name === "()" || !result) fail("ensures requires a function that returns a value", c.pos);
+    if (c.result.type && renderType(resolveType(c.result.type, ctx.types)) !== renderType(ret))
+      fail("the type of the ensures result must be " + renderType(ret), c.result.pos);
+    ctx.declare(c.result.name, { rustName: result, ty: ret, mutable: false });
+  }
+  const condition = emitExpr(c.condition, ctx);
+  if (inferType(c.condition, ctx).name !== "bool")
+    fail("the condition of " + c.kind + " must be a boolean", c.pos);
+  const macro = c.result ? "debug_assert" : "assert";
+  const message = (c.result ? "postcondition violated: " : "precondition violated: ") + c.source;
+  out.comments(c.comments);
+  out.line(`${macro}!(${condition}, "{}", ${rustStringLiteral(message)});`);
+  out.comments(c.after);
+  ctx.popScope();
+}
+
+/** Resolve missing arguments in declaration order before checking contracts. */
+function emitDefaults(params: ParamInfo[], out: Out, ctx: Ctx): void {
+  for (const p of params) {
+    if (!p.defaultValue) continue;
+    const name = rustName(p.name);
+    checkFieldValue(p.defaultValue, p.ty, "default for " + p.name, ctx);
+    const fallback = emitOwned(p.defaultValue, ctx, p.ty);
+    const mut = ctx.mutated.has(p) ? "mut " : "";
+    out.line(`let ${mut}${name} = match ${name} { Some(value) => value, None => ${fallback} };`);
+  }
+}
+
+/** An immediately invoked closure gives early returns and `?` one shared exit. */
+function emitBody(block: Block, ret: Ty, fnName: string, pos: number, out: Out, ctx: Ctx, params: ParamInfo[]): void {
+  const stmts = block.body;
+  const post = block.contracts?.filter(c => c.kind === "ensures") ?? [];
+  const result = post.length ? ctx.freshName("__rust_ts_result") : undefined;
+  if (ret.name !== "()" && !alwaysReturns(stmts, ctx)) {
+    fail(`\`${fnName}\` must return a value of type \`${renderType(ret)}\` on every path`, pos, "add a `return` at the end of the function");
+  }
+  out.indent();
+  emitDefaults(params, out, ctx);
+  for (const c of block.contracts ?? []) {
+    if (c.kind === "requires") emitContract(c, out, ctx, ret);
+  }
+  if (result) {
+    out.line(`let ${result} = (|| -> ${renderType(ret, ctx.uses)} {`);
+    out.indent();
+    ctx.pushScope();
+  }
+  stmts.forEach((s, i) => {
+    const last = i === stmts.length - 1;
+    if (last && s.kind === "ReturnStmt") {
+      out.comments(s.comments);
+      if (s.value) out.line(emitReturnValue(s.value, ret, s.pos, ctx));
+      out.comments(s.after);
+    } else if (last && s.kind === "SwitchStmt" && ret.name !== "()" && tailSwitch(s, ctx)) {
+      // Every case ends with its only `return`: the match itself is the function's value.
+      out.comments(s.comments);
+      emitSwitch(s, ret, out, ctx, true);
+      out.comments(s.after);
+    } else {
+      emitStmt(s, ret, out, ctx);
+    }
+  });
+  out.comments(block.endComments, { blankLines: false });
+  if (result) {
+    ctx.popScope();
+    out.dedent();
+    out.line("})();");
+    for (const c of post) emitContract(c, out, ctx, ret, result);
+    out.line(result);
+  }
+  out.dedent();
+}
+
+function alwaysReturns(stmts: Stmt[], ctx: Ctx): boolean {
+  const last = stmts[stmts.length - 1];
+  if (!last) return false;
+  if (last.kind === "ReturnStmt" || last.kind === "ThrowStmt") return true;
+  if (last.kind === "Block") return alwaysReturns(last.body, ctx);
+  if (last.kind === "IfStmt") return !!last.else && alwaysReturns([last.then], ctx) && alwaysReturns([last.else], ctx);
+  // Exhaustive switch (as TypeScript checks it) where every case returns.
+  if (last.kind === "SwitchStmt") return switchCovers(last, ctx) && last.cases.every(c => alwaysReturns(caseBody(c), ctx));
+  return false;
+}
+
+function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
+  if (ret.name === "Fn" && value.kind === "ArrowExpr") return "move " + emitOwned(value, ctx, ret);
+  if (ret.name === "()") fail("this function returns nothing (`void`)", pos, "remove the value, or declare a return type");
+  return emitOwned(value, ctx, ret);
+}
+
+// ---------- statements ----------
+
+function emitStmt(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
+  out.comments(s.comments);
+  emitStmtCode(s, ret, out, ctx);
+  out.comments(s.after);
+}
+
+function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
+  switch (s.kind) {
+    case "LoopStmt":
+    case "ForOfStmt":
+      return emitLoop(s, ret, out, ctx);
+    case "SwitchStmt":
+      return emitSwitch(s, ret, out, ctx);
+    case "LoopControl": {
+      if (s.op === "break" && ctx.switches.at(-1) === ctx.loops.length) {
+        fail("`break` in the middle of a case is not supported", s.pos,
+          "a case ends at its last `break`: restructure with if/else");
+      }
+      const loop = ctx.loops.at(-1);
+      if (!loop || loop.armDepth !== ctx.armDepth) fail(s.op + " requires a loop", s.pos);
+      if (s.op === "continue" && loop.update) {
+        loop.needsLabel = true;
+        out.line("break 'step_" + ctx.loops.length + ";");
+      } else if (s.op === "break" && loop.update) {
+        loop.hasBreak = true;
+        out.line("break 'outer_" + ctx.loops.length + ";");
+      } else out.line(s.op + ";");
+      return;
+    }
+    case "LetDecl":
+      out.line(emitLet(s, ctx));
+      return;
+    case "ThrowStmt":
+      out.line(emitPanic(s.message, ctx) + ";");
+      return;
+    case "ReturnStmt":
+      if (ctx.armDepth > 0) {
+        fail("`return` in the middle of a match arm", s.pos, "in an arm, only a `return` on the last line is allowed: it gives the arm's value");
+      }
+      if (!s.value) {
+        if (ret.name !== "()") fail(`missing return value (type \`${renderType(ret)}\`)`, s.pos);
+        out.line("return;");
+      } else out.line(`return ${emitReturnValue(s.value, ret, s.pos, ctx)};`);
+      return;
+    case "IfStmt":
+      emitIf(s, ret, out, ctx, "if");
+      return;
+    case "Block":
+      out.line("{");
+      emitBlockBody(s, ret, out, ctx);
+      out.line("}");
+      return;
+    case "ExprStmt":
+      // A match used as a statement is a Rust block: no `;`.
+      if (s.expr.kind === "MatchExpr") out.line(emitMatch(s.expr, ctx, undefined, true));
+      else {
+        const code = emitExprStmt(s.expr, ctx);
+        // `if let ... { } else { }` (Map counter) is already a complete statement.
+        // `if let ... { } else { }` (Map counter) and `{ let guard = ...; }` (Mutex) are complete statements.
+        out.line(code.startsWith("if let ") || code.startsWith("{\n") ? code : code + ";");
+      }
+      return;
+    case "FnDecl":
+    case "EnumDecl":
+    case "UnionDecl":
+    case "ClassDecl":
+    case "InterfaceDecl":
+      fail("nested declarations are not supported", s.pos, "declare it at file level");
+  }
+}
+
+/**
+ * Block of a match arm `(x) => { ...; return v; }`. As in TypeScript, the final `return`
+ * gives the arm's value (a Rust tail expression). No `resultTy`: the match is a statement.
+ */
+function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx): string[] {
+  const out = new Out();
+  const stmts = block.body;
+  const last = stmts[stmts.length - 1];
+  const tail = last?.kind === "ReturnStmt" ? last : undefined;
+  const producesValue = resultTy !== undefined && resultTy.name !== "()";
+
+  if (tail?.value && !producesValue) {
+    fail("this arm returns a value that is not used", tail.pos, "use the match value (const x = match(...)) or remove the `return`");
+  }
+  if (producesValue && !tail?.value && last?.kind !== "ThrowStmt") {
+    fail("this arm must end with `return value`", last?.pos ?? 0, `the match produces a value of type \`${renderType(resultTy)}\``);
+  }
+
+  ctx.armDepth++;
+  ctx.pushScope();
+  try {
+    const body = tail ? stmts.slice(0, -1) : stmts;
+    for (const s of body) emitStmt(s, ctx.currentRet ?? UNIT, out, ctx);
+    if (tail) out.comments(tail.comments);
+    if (tail?.value) out.line(emitOwned(tail.value, ctx, resultTy));
+    if (tail) out.comments(tail.after);
+    out.comments(block.endComments, { blankLines: false });
+  } finally {
+    ctx.popScope();
+    ctx.armDepth--;
+  }
+  return out.lines;
+}
+
+/** Body of a block, or a single statement (`if (x) f();`). */
+function emitBlockBody(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
+  ctx.pushScope();
+  out.indent();
+  if (s.kind === "Block") {
+    out.comments(s.comments);
+    for (const st of s.body) emitStmt(st, ret, out, ctx);
+    out.comments(s.endComments, { blankLines: false });
+  } else emitStmt(s, ret, out, ctx);
+  out.dedent();
+  ctx.popScope();
+}
+
+// Range bounds are evaluated once in Rust. Only lower stable bounds and
+// counters that are not assigned inside the body.
+function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | undefined {
+  const { init, test, update } = s;
+  if (init?.kind !== "LetDecl" || !init.mutable || init.init?.kind !== "Literal" ||
+      init.init.litKind !== "number" || inferType(init.init, ctx).name !== "i32" ||
+      (init.type && resolveType(init.type, ctx.types).name !== "i32") ||
+      test?.kind !== "BinaryExpr" || test.op !== "<" ||
+      test.left.kind !== "Identifier" || test.left.name !== init.name ||
+      update?.kind !== "AssignExpr" || update.target.kind !== "Identifier" ||
+      update.target.name !== init.name || update.op !== "+=" ||
+      update.value.kind !== "Literal" || update.value.value !== 1) return;
+  const end = test.right;
+  const length = end.kind === "MemberExpr" && end.property === "length" && end.object.kind === "Identifier"
+    && inferType(end.object, ctx).name === "Vec" ? end.object : undefined;
+  const bound = length ?? (end.kind === "Identifier" ? end : undefined);
+  if (!bound && end.kind !== "Literal") return;
+  if (bound?.name === init.name || inferType(end, ctx).name !== "i32") return;
+  let stable = true;
+  let used = false;
+  let indexOnly = !!length;
+  const indices = new Set<Expr>();
+  const indexed = new Set<Expr>();
+  forEachExpr([s.body], e => {
+    if (e.kind === "IndexExpr") {
+      indices.add(e.index);
+      indexed.add(e.object);
+    }
+    if (e.kind !== "Identifier") return;
+    // Assigning an element cannot resize its containing vector.
+    if (ctx.writes.has(e) && (e.name === init.name || (e.name === bound?.name && !indexed.has(e)))) stable = false;
+    if (e.name === init.name) {
+      used = true;
+      if (!indices.has(e)) indexOnly = false;
+    }
+  });
+  if (!stable) return;
+  const stop = indexOnly && length ? emitExpr(length, ctx) + ".len()" : emitExpr(end, ctx);
+  const rn = rustName(init.name);
+  ctx.declare(init.name, { rustName: rn, ty: indexOnly ? ty("usize") : I32, mutable: false });
+  return `for ${used ? rn : "_"} in ${emitExpr(init.init, ctx)}..${stop}`;
+}
+
+function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStmt, ret: Ty, out: Out, ctx: Ctx): void {
+  ctx.pushScope();
+  let header: string;
+  let scoped = false;
+  let update: string | undefined;
+  if (s.kind === "ForOfStmt") {
+    header = forOfHeader(s, ctx);
+  } else {
+    const range = rangeHeader(s, ctx);
+    if (range) header = range;
+    else {
+      if (s.init) {
+        scoped = true;
+        out.line("{");
+        out.indent();
+        emitStmt(s.init, ret, out, ctx);
+      }
+      if (s.test && inferType(s.test, ctx).name !== "bool") fail("the loop condition must be a boolean", s.test.pos);
+      header = s.test && !(s.test.kind === "Literal" && s.test.value === true)
+        ? "while " + emitExpr(s.test, ctx) : "loop";
+      if (s.update) update = emitExprStmt(s.update, ctx);
+    }
+  }
+  const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false };
+  ctx.loops.push(loop);
+  const body = new Out();
+  emitBlockBody(s.body, ret, body, ctx);
+  out.line((loop.hasBreak ? "'outer_" + ctx.loops.length + ": " : "") + header + " {");
+  if (loop.needsLabel) {
+    out.line("    'step_" + ctx.loops.length + ": {");
+    out.indent();
+  }
+  for (const line of body.lines) out.line(line);
+  if (loop.needsLabel) {
+    out.dedent();
+    out.line("    }");
+  }
+  if (update) out.line("    " + update + ";");
+  ctx.loops.pop();
+  out.line("}");
+  if (scoped) {
+    out.dedent();
+    out.line("}");
+  }
+  ctx.popScope();
+}
+
+const fullyKnown = (t: Ty): boolean => isKnown(t) && t.args.every(fullyKnown);
+
+/**
+ * `for (const x of xs)` → `for x in xs.iter()`; also Set, `m.keys()`, `m.values()` and
+ * `for (const [k, v] of m)` → `for (k, v) in m.iter()`. Declares the loop variables.
+ */
+function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
+  const source = iterSource(s.iterable, ctx);
+  if (!source || !fullyKnown(source.item)) fail("for...of requires a typed array, Set or Map", s.pos);
+  const what = source.kind === "vec" ? "array" : source.kind === "set" ? "Set" : "Map";
+  if (writesTo(source.collection, [s.body], ctx)) {
+    const name = source.collection.kind === "Identifier" ? source.collection.name : "xs";
+    fail(`\`${name}\` is modified while it is iterated`, s.pos, source.kind === "vec"
+      ? `iterate over a copy: for (const x of [...${name}])`
+      : `iterate over a copy: for (const k of Array.from(${name}.keys()))`);
+  }
+  const recv = wrap(source.collection, ctx, ATOM);
+  const mutableSource = (): boolean => {
+    let base = source.collection;
+    while (base.kind === "IndexExpr" || base.kind === "MemberExpr") base = base.object;
+    if (base.kind === "Identifier" && !ctx.lookup(base.name)?.mutable)
+      fail(`cannot modify the elements of a constant ${what}`, s.pos, `declare the ${what} with let`);
+    return true;
+  };
+  if (source.kind === "entries") return entriesHeader(s, source, recv, mutableSource, ctx);
+  const method = source.kind === "vec" || source.kind === "set" ? "iter" : source.kind;
+  if (s.pattern) {
+    // for (const [n, name] of pairs) → for &(n, ref name) in pairs.iter()
+    const p = rustPattern(s.pattern, source.item, true, s.mutable, ctx);
+    for (const [b, v] of p.bindings) ctx.declare(b.name, v);
+    return `for &${p.code} in ${recv}.${method}()`;
+  }
+  const item = source.item;
+  const rn = rustName(s.name);
+  // for (const h of handles) h.join() → `for h in handles`: joining consumes each handle.
+  if (item.name === "JoinHandle") {
+    const handles = source.collection;
+    const v = handles.kind === "Identifier" ? ctx.lookup(handles.name) : undefined;
+    if (source.kind !== "vec" || handles.kind !== "Identifier" || !v || v.mode || ctx.reused.has(handles))
+      fail("a loop over thread handles consumes them", s.pos, "loop once over a local array of handles, and do not use the array afterwards");
+    ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable });
+    return `for ${rn} in ${v.rustName}`;
+  }
+  const copy = isCopy(item);
+  const mutated = ctx.mutated.has(s);
+  let used = false;
+  forEachExpr([s.body], e => {
+    if (e.kind === "Identifier" && e.name === s.name) used = true;
+  });
+  const local = copy || (item.name === "String" && mutated);
+  const byMut = mutated && !local && s.mutable;
+  if (byMut && source.kind !== "vec" && source.kind !== "values")
+    fail(`the elements of a ${source.kind === "keys" ? "Map's keys" : "Set"} cannot be modified`, s.pos, "copy the element: let y = x; then modify y");
+  if (byMut) mutableSource();
+  const pattern = !used ? "_" : (local && mutated ? "mut " : "") + rn;
+  const adapter = copy ? ".copied()" : local ? ".cloned()" : item.trait ? (byMut ? ".map(Box::as_mut)" : ".map(Box::as_ref)")
+    : item.name === "String" ? ".map(String::as_str)" : "";
+  ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable, mode: local ? undefined : byMut ? "mut" : "ref" });
+  return `for ${pattern} in ${recv}.${byMut ? method + "_mut" : method}()${adapter}`;
+}
+
+/** `for (const [k, v] of m)` → `for (&k, v) in m.iter()` (Copy parts copied, the others borrowed). */
+function entriesHeader(s: ForOfStmt, source: IterSource, recv: string, mutableSource: () => boolean, ctx: Ctx): string {
+  const p = s.pattern;
+  if (p?.kind !== "ArrayPattern") {
+    fail("iterate a Map with a [key, value] pattern", s.pos, `for (const [key, value] of ${source.collection.kind === "Identifier" ? source.collection.name : "m"}) { ... }`);
+  }
+  if (p.elems.length > 2) fail(`a Map entry has 2 elements, the pattern expects ${p.elems.length}`, p.pos);
+  const [keyTy = UNKNOWN, valueTy = UNKNOWN] = source.item.args;
+  const [kb, vb] = p.elems;
+  let byMut = false;
+  const part = (b: typeof kb, t: Ty, isValue: boolean): string => {
+    if (!b) return "_";
+    const rn = rustName(b.name);
+    const mutated = s.mutable && ctx.mutated.has(b);
+    if (isCopy(t)) {
+      ctx.declare(b.name, { rustName: rn, ty: t, mutable: s.mutable });
+      return mutated ? `&(mut ${rn})` : `&${rn}`;
+    }
+    if (mutated && (!isValue || isString(t))) {
+      fail(`\`${b.name}\` is modified, but it is read from the Map`, b.pos, `copy it first: let x = ${b.name}; then modify x`);
+    }
+    if (mutated) byMut = mutableSource();
+    ctx.declare(b.name, { rustName: rn, ty: t, mutable: s.mutable, mode: mutated ? "mut" : "ref" });
+    return rn;
+  };
+  const key = part(kb, keyTy, false);
+  const value = part(vb, valueTy, true);
+  if (value === "_") {
+    const copied = key.startsWith("&");
+    return `for ${copied ? key.replace(/^&\((.*)\)$/, "$1").replace(/^&/, "") : key} in ${recv}.keys()${copied ? ".copied()" : ""}`;
+  }
+  return `for (${key}, ${value}) in ${recv}.${byMut ? "iter_mut" : "iter"}()`;
+}
+
+/**
+ * `const [a, b] = pair;` → `let (a, b) = pair;`, `const { x, y } = p;` → `let Point { x, y } = p;`.
+ * On an array: one indexed copy per element (`let a = xs[0];`), which panics if it is too short.
+ */
+function emitLetPattern(s: LetDecl, pattern: BindingPattern, ctx: Ctx): string {
+  const init = s.init;
+  if (!init) fail("a destructuring declaration needs a value", s.pos);
+  const declared = s.type ? resolveType(s.type, ctx.types) : undefined;
+  if (declared) checkFieldValue(init, declared, "this declaration", ctx);
+  const t = declared ?? inferType(init, ctx);
+  if (!fullyKnown(t)) fail("the type of this value is unknown", init.pos, "annotate it: const [a, b]: [int, string] = ...;");
+  if (pattern.kind === "ArrayPattern" && t.name === "Vec") {
+    const item = t.args[0] ?? UNKNOWN;
+    if (containsTrait(item)) fail("cannot copy a trait object out of an array", init.pos);
+    const lines: string[] = [];
+    let src = emitExpr(init, ctx);
+    if (init.kind !== "Identifier" && init.kind !== "MemberExpr" && init.kind !== "ThisExpr") {
+      const tmp = ctx.freshName("items", pattern.elems.flatMap(b => (b ? [rustName(b.name)] : [])));
+      lines.push(`let ${tmp} = ${emitOwned(init, ctx, declared)};`);
+      src = tmp;
+    } else src = wrap(init, ctx, ATOM);
+    pattern.elems.forEach((b, i) => {
+      if (!b) return;
+      const rn = rustName(b.name);
+      const mut = s.mutable && ctx.mutated.has(b) ? "mut " : "";
+      lines.push(`let ${mut}${rn} = ${src}[${i}]${isCopy(item) ? "" : ".clone()"};`);
+      ctx.declare(b.name, { rustName: rn, ty: item, mutable: s.mutable });
+    });
+    return lines.join("\n");
+  }
+  // A place (variable, field, element) stays in use: only its Copy parts are copied out.
+  let mode: VarInfo["mode"];
+  let code: string;
+  let borrowed = isCopy(t);
+  if (init.kind === "Identifier") {
+    mode = varOf(init, ctx)?.mode;
+    borrowed ||= mode === "ref" || mode === "mut" || ctx.reused.has(init);
+    code = emitExpr(init, ctx);
+  } else if (init.kind === "MemberExpr" || init.kind === "IndexExpr") {
+    mode = init.kind === "MemberExpr" ? narrowedField(init, ctx)?.mode : undefined;
+    borrowed = true;
+    code = emitExpr(init, ctx);
+  } else if (init.kind === "ThisExpr") {
+    borrowed = true;
+    code = "*" + emitExpr(init, ctx);
+  } else code = emitOwned(init, ctx, declared);
+  // The rest of the block modifies the source: copy each part out instead of borrowing it.
+  if (borrowed && !isCopy(t) && writtenAfter(init, ctx.following.get(s) ?? [], ctx)) {
+    const types = new Map(patternTypes(pattern, t, ctx));
+    const src = init.kind === "ThisExpr" ? "self" : wrap(init, ctx, ATOM);
+    const parts = pattern.kind === "ArrayPattern"
+      ? pattern.elems.flatMap((b, i) => (b ? [[b, String(i)] as const] : []))
+      : pattern.props.map(b => [b, rustName(b.key)] as const);
+    return parts.map(([b, path]) => {
+      const bty = types.get(b)!;
+      if (containsTrait(bty)) fail("cannot copy a trait object out of a value", b.pos);
+      const rn = rustName(b.name);
+      ctx.declare(b.name, { rustName: rn, ty: bty, mutable: s.mutable });
+      const mut = s.mutable && ctx.mutated.has(b) ? "mut " : "";
+      return `let ${mut}${rn} = ${src}.${path}${isCopy(bty) ? "" : ".clone()"};`;
+    }).join("\n");
+  }
+  const p = rustPattern(pattern, t, borrowed, s.mutable, ctx);
+  for (const [b, v] of p.bindings) ctx.declare(b.name, v);
+  const prefix = mode === "ref" ? "&" : mode === "mut" ? "&mut " : "";
+  return `let ${prefix}${p.code} = ${code};`;
+}
+
+/** The variable (or `this`) under `place` is modified in `stmts`. */
+function writtenAfter(place: Expr, stmts: Stmt[], ctx: Ctx): boolean {
+  let root = place;
+  while (root.kind === "MemberExpr" || root.kind === "IndexExpr") root = root.object;
+  if (root.kind !== "Identifier" && root.kind !== "ThisExpr") return false;
+  let found = false;
+  forEachExpr(stmts, e => {
+    if (!ctx.writes.has(e)) return;
+    if (root.kind === "ThisExpr" ? e.kind === "ThisExpr" : e.kind === "Identifier" && e.name === (root as { name: string }).name) found = true;
+  });
+  return found;
+}
+
+function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keyword: string): void {
+  const t = inferType(s.test, ctx);
+  if (isKnown(t) && t.name !== "bool") {
+    fail(`the condition must be a boolean, not \`${renderType(t)}\``, s.test.pos, "compare explicitly, e.g. `if (x != 0)`");
+  }
+  // `if (s.kind === "circle")` → `if let Shape::Circle { r, .. } = &s`: `s` is narrowed in the branch.
+  const test = tagTest(s.test, ctx);
+  if (test && !test.negated && test.access.object.kind === "Identifier") {
+    const mutable = writesTo(test.access.object, [s.then], ctx);
+    const arm = narrowArm(test.access, test.variant, [s.then], mutable, ctx);
+    out.line(`${keyword} let ${arm.pattern} = ${subjectCode(test.access.object, mutable, ctx)} {`);
+    withNarrowing(arm.narrowing, ctx, () => emitBlockBody(s.then, ret, out, ctx));
+  } else {
+    out.line(`${keyword} ${emitExpr(s.test, ctx)} {`);
+    emitBlockBody(s.then, ret, out, ctx);
+  }
+  if (!s.else) {
+    out.line("}");
+  } else if (s.else.kind === "IfStmt") {
+    // `} else if cond {` on a single line; the recursive call closes the chain.
+    out.comments(s.else.comments);
+    emitIf(s.else, ret, out, ctx, "} else if");
+  } else {
+    out.line("} else {");
+    emitBlockBody(s.else, ret, out, ctx);
+    out.line("}");
+  }
+}
+
+function emitExprStmt(e: Expr, ctx: Ctx): string {
+  if (e.kind === "AssignExpr") return emitAssign(e, ctx);
+  if (e.kind === "CallExpr") {
+    ctx.discarded = e;
+    try {
+      return emitExpr(e, ctx);
+    } finally {
+      ctx.discarded = undefined;
+    }
+  }
+  return fail("this expression has no effect", e.pos, "use its value: let x = ...; or remove it");
+}
+
+function emitLet(s: LetDecl, ctx: Ctx): string {
+  if (s.pattern) return emitLetPattern(s, s.pattern, ctx);
+  let declared: Ty | undefined = s.type ? resolveType(s.type, ctx.types) : undefined;
+  // `let x: number = 1.5` → f64 (rule: number becomes double when initialized with a decimal)
+  if (declared && s.type?.kind === "TypeRef" && s.type.name === "number" && s.init?.kind === "Literal" && /[.eE]/.test(s.init.raw)) {
+    declared = F64;
+  }
+  if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
+  const init = s.init ? emitOwned(s.init, ctx, declared) : undefined;
+  const t = declared ?? (s.init ? inferType(s.init, ctx) : UNKNOWN);
+  if (s.init && inferType(s.init, ctx).name === "()") fail("this expression produces no value", s.init.pos);
+  // `let r = None;` / `let r = Ok(1);`: Rust cannot infer the missing type.
+  if (!declared && (t.name === "Option" || t.name === "Result") && t.args.some((a) => !isKnown(a))) {
+    const example = t.name === "Option" ? "Option<int>" : `Result<${isKnown(t.args[0] ?? UNKNOWN) ? renderType(t.args[0] ?? UNKNOWN) : "int"}, string>`;
+    fail(`cannot infer the full type of \`${s.name}\``, s.pos, `annotate it: let ${s.name}: ${example} = ...;`);
+  }
+
+  const rn = rustName(s.name);
+  // `let` (mutable) only becomes `let mut` when the variable is actually mutated.
+  const mut = (s.mutable && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
+  ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable });
+  // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
+  const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
+  const annotation = shown && shown.name !== "Fn" ? `: ${renderType(shown, ctx.uses)}` : "";
+  return `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
+}
+
+// ---------- interfaces and classes ----------
+
+const DERIVE = "#[derive(Debug, Clone, PartialEq)]";
+
+function emitStruct(
+  name: string, info: TypeInfo, exported: boolean, privateFields: Set<string>, decls: FieldDecl[], endComments: Comment[] | undefined, out: Out, ctx: Ctx,
+): void {
+  const vis = exported ? "pub " : "";
+  const fieldDecls = new Map(decls.map((d) => [d.name, d]));
+  for (const [field, f] of info.fields) {
+    if (isThreadType(f.ty))
+      fail(`a Mutex or a thread handle cannot be stored in a field yet: \`${name}.${field}\``, fieldDecls.get(field)?.pos ?? 0, "keep it in a local variable");
+  }
+  if (![...info.fields.values()].some(f => containsTrait(f.ty)))
+    out.line(info.standard?.equality ? "#[derive(Debug, Clone)]" : DERIVE);
+  if (info.fields.size === 0) {
+    out.line(`${vis}struct ${name};`);
+    out.comments(endComments, { blankLines: false });
+    return;
+  }
+  out.line(`${vis}struct ${name}${genericList(info.typeParams)} {`);
+  out.indent();
+  for (const [fname, f] of info.fields) {
+    const fvis = exported && !privateFields.has(fname) ? "pub " : "";
+    out.comments(fieldDecls.get(fname)?.comments, { doc: true });
+    const storage = f.boxedLink ? ty("Option", ty("Box", f.ty.args[0]!)) : f.ty;
+    out.line(`${fvis}${rustName(fname)}: ${renderType(storage, ctx.uses)},`);
+    out.comments(fieldDecls.get(fname)?.after);
+  }
+  out.dedent();
+  out.line("}");
+}
+
+function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string[] {
+  const out = new Out();
+  out.comments(comments, { doc: true });
+  const info = ctx.types.get(s.name);
+  if (info?.isTrait) {
+    out.line((s.exported ? "pub " : "") + "trait " + s.name + " {");
+    out.indent();
+    for (const m of s.methods) emitMethod(m, info, false, out, ctx);
+    out.comments(s.endComments, { blankLines: false });
+    out.dedent();
+    out.line("}");
+  } else if (info) emitStruct(s.name, info, s.exported, new Set(), s.fields, s.endComments, out, ctx);
+  return out.lines;
+}
+
+function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
+  const out = new Out();
+  out.comments(comments, { doc: true });
+  const info = ctx.types.get(s.name);
+  if (!info) return out.lines;
+  const privateFields = new Set(s.fields.filter((f) => f.isPrivate).map((f) => f.name));
+  emitStruct(s.name, info, s.exported, privateFields, s.fields, undefined, out, ctx);
+  out.line();
+  const target = s.name + genericList(s.typeParams);
+  const generics = genericList(s.typeParams, true);
+  out.line(`impl${generics} ${target} {`);
+  out.indent();
+  ctx.currentClass = info;
+  emitConstructor(s, info, out, ctx);
+  const traits = [...info.traits].map(name => ctx.types.get(name)!);
+  for (const m of s.methods) {
+    if (traits.some(t => t.methods.has(m.name))) continue;
+    out.line();
+    emitMethod(m, info, s.exported, out, ctx);
+  }
+  out.comments(s.endComments, { blankLines: false });
+  out.dedent();
+  out.line("}");
+  for (const trait of traits) {
+    out.line();
+    out.line(`impl${generics} ${trait.name} for ${target} {`);
+    out.indent();
+    for (const m of s.methods) {
+      if (trait.methods.has(m.name)) emitMethod(m, info, false, out, ctx);
+    }
+    out.dedent();
+    out.line("}");
+  }
+  ctx.currentClass = undefined;
+  return out.lines;
+}
+
+function methodHeader(head: string, info: TypeInfo, sig: FnSig, out: Out, ctx: Ctx): void {
+  const header = out.lines.length;
+  out.line(head + " {");
+  if (!info.typeParams) return;
+  beginBounds(sig, info.typeParams, ctx);
+  ctx.genericHeaders.push(() => {
+    const clauses: string[] = [];
+    for (const [name, bounds] of ctx.inferredBounds.get(sig) ?? []) {
+      if (bounds.size) clauses.push(name + ": " + [...bounds].join(" + "));
+    }
+    if (clauses.length) out.lines[header] = "    " + head + " where " + clauses.join(", ") + " {";
+  });
+}
+
+function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, ctx: Ctx): void {
+  const mi = info.methods.get(m.name) as MethodInfo;
+  const body = m.body ?? { kind: "Block" as const, body: [], pos: m.pos };
+  ctx.currentRet = mi.ret;
+  ctx.currentFn = m.name;
+  ctx.pushScope();
+  const self = mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
+  const params = m.params.map((p, i) => declareParam(p.name, mi.params[i]!, ctx));
+  const vis = exported && !m.isPrivate ? "pub " : "";
+  const retCode = mi.ret.name === "()" ? "" : ` -> ${renderType(mi.ret, ctx.uses)}`;
+  out.comments(m.comments, { doc: true });
+  const display = m.name === "toString" && info.standard?.display &&
+    ![...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name));
+  const method = display ? "__rust_ts_display" :
+    m.name === "default" && info.standard?.factory ? "__rust_ts_default" : rustName(m.name);
+  const head = `${vis}fn ${method}(${[...self, ...params].join(", ")})${retCode}`;
+  if (info.isTrait) out.line(head + ";");
+  else {
+    methodHeader(head, info, mi, out, ctx);
+    emitBody(body, mi.ret, m.name, m.pos, out, ctx, mi.params);
+    out.line("}");
+  }
+  out.comments(m.after);
+  ctx.popScope();
+}
+
+/**
+ * `constructor(...) { this.a = x; ... }` → `fn new(...) -> Self { Self { a: x, ... } }`.
+ * If the constructor does more than assignments, fields become local variables
+ * that are gathered at the end: `let a = ...; ...; Self { a, ... }`.
+ */
+function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void {
+  const ctor = s.ctor;
+  const sig = info.ctor ?? { params: [], ret: UNIT };
+  const vis = s.exported && !ctor?.isPrivate ? "pub " : "";
+  const body = ctor?.body?.body ?? [];
+  ctx.currentRet = UNIT;
+  ctx.currentFn = "constructor";
+  ctx.pushScope();
+  const params = (ctor?.params ?? []).map((p, i) => declareParam(p.name, sig.params[i]!, ctx));
+  out.comments(ctor?.comments, { doc: true });
+  methodHeader(`${vis}fn new(${params.join(", ")}) -> Self`, info, sig, out, ctx);
+  out.indent();
+  emitDefaults(sig.params, out, ctx);
+  for (const c of ctor?.body?.contracts ?? []) {
+    forEachExpr([{ kind: "ExprStmt", expr: c.condition, pos: c.pos }], e => {
+      if (e.kind === "ThisExpr") fail("this is not initialized at the start of the constructor", e.pos);
+    });
+    emitContract(c, out, ctx, UNIT);
+  }
+
+  const fieldAssign = (st: Stmt): { field: string; value: Expr; op: string } | undefined => {
+    if (st.kind !== "ExprStmt" || st.expr.kind !== "AssignExpr") return undefined;
+    const t = st.expr.target;
+    if (t.kind !== "MemberExpr" || t.object.kind !== "ThisExpr") return undefined;
+    return { field: t.property, value: st.expr.value, op: st.expr.op };
+  };
+  const usesThis = (e: Expr): boolean => {
+    let found = false;
+    forEachExpr([{ kind: "ExprStmt", expr: e, pos: 0 }], (x) => {
+      if (x.kind === "ThisExpr") found = true;
+    });
+    return found;
+  };
+
+  // Simple case: only `this.field = expr` (no `this` on the right), each field once.
+  const assigns = body.map(fieldAssign);
+  const simple = assigns.every((a) => a && a.op === "=" && !usesThis(a.value)) && new Set(assigns.map((a) => a?.field)).size === assigns.length;
+
+  const values = new Map<string, string>();
+  if (simple) {
+    // `Self { a: x, ... }`: the assignments disappear, their comments are kept before it.
+    for (const st of body) {
+      out.comments(st.comments);
+      out.comments(st.after);
+    }
+    for (const a of assigns) {
+      if (!a) continue;
+      if (!info.fields.has(a.field)) fail(`class \`${s.name}\` has no field \`${a.field}\``, ctor?.pos ?? s.pos, `declare it: ${a.field}: int;`);
+      values.set(a.field, emitOwned(a.value, ctx, info.fields.get(a.field)?.ty));
+    }
+  } else {
+    const locals = new Set<string>();
+    ctx.ctorLocals = locals;
+    const assignCount = new Map<string, number>();
+    for (const a of assigns) if (a) assignCount.set(a.field, (assignCount.get(a.field) ?? 0) + 1);
+    for (const st of body) {
+      const a = fieldAssign(st);
+      if (a && a.op === "=" && !locals.has(a.field)) {
+        const f = info.fields.get(a.field);
+        if (!f) fail(`class \`${s.name}\` has no field \`${a.field}\``, st.pos);
+        const value = emitOwned(a.value, ctx, f.ty);
+        const mut = (assignCount.get(a.field) ?? 0) > 1 || isFieldMutatedInCtor(body, a.field) ? "mut " : "";
+        out.comments(st.comments);
+        out.line(`let ${mut}${rustName(a.field)} = ${value};`);
+        out.comments(st.after);
+        locals.add(a.field);
+        values.set(a.field, rustName(a.field));
+      } else {
+        emitStmt(st, UNIT, out, ctx);
+      }
+    }
+    ctx.ctorLocals = undefined;
+  }
+
+  // Remaining fields: declared initializer, otherwise None for an optional field.
+  const fieldDecls = new Map(s.fields.map((f) => [f.name, f]));
+  const inits: string[] = [];
+  // Keep constructor evaluation order so a move follows any earlier clones.
+  const fields = simple && values.size > 1 ? new Set([...values.keys(), ...info.fields.keys()]) : info.fields.keys();
+  for (const fname of fields) {
+    const f = info.fields.get(fname)!;
+    let v = values.get(fname);
+    const decl = fieldDecls.get(fname);
+    if (v === undefined && decl?.init) v = emitOwned(decl.init, ctx, f.ty);
+    if (v === undefined && f.optional) v = "None";
+    if (v === undefined) {
+      fail(`field \`${fname}\` is never initialized`, decl?.pos ?? s.pos, `give it a value: ${fname}: ... = value; or assign this.${fname} in the constructor`);
+    }
+    const rn = rustName(fname);
+    inits.push(v === rn ? rn : `${rn}: ${v}`);
+  }
+  out.comments(ctor?.body?.endComments, { blankLines: false });
+  out.line(inits.length ? `Self { ${inits.join(", ")} }` : "Self");
+  out.dedent();
+  out.line("}");
+  out.comments(ctor?.after);
+  ctx.popScope();
+}
+
+function isFieldMutatedInCtor(body: Stmt[], field: string): boolean {
+  let n = 0;
+  forEachExpr(body, (e) => {
+    if (e.kind === "AssignExpr" && e.target.kind === "MemberExpr" && e.target.object.kind === "ThisExpr" && e.target.property === field) {
+      if (e.op !== "=") n += 2;
+    }
+  });
+  return n > 0;
+}
+
+// ---------- enums ----------
+
+function enumInfo(s: EnumDecl): EnumInfo {
+  const kind = s.members.some(m => typeof m.value === "string") ? "string" : "number";
+  const members: EnumInfo["members"] = new Map();
+  const variants = new Map<string, string>();
+  let next = 0;
+  for (const m of s.members) {
+    const variant = variantName(m.name);
+    const clash = variants.get(variant);
+    if (clash) fail(`members ${clash} and ${m.name} produce the same Rust variant: ${variant}`, m.pos, "rename one member");
+    variants.set(variant, m.name);
+    const value = m.value ?? next;
+    if (typeof value === "number") next = value + 1;
+    members.set(m.name, { variant, value });
+  }
+  const values = [...members.values()].map(m => m.value);
+  if (kind === "number" && new Set(values).size !== values.length) fail("two enum members have the same value", s.pos);
+  return { kind, members, displayed: false, constructed: new Set() };
+}
+
+const ENUM_DERIVE = "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]";
+
+/** `enum Color { Red, Green = 5 }` → Rust enum (explicit numeric values kept as discriminants). */
+function emitEnum(s: EnumDecl, ctx: Ctx, comments?: Comment[]): string[] {
+  const out = new Out();
+  const info = ctx.types.get(s.name)?.enumInfo;
+  out.comments(comments, { doc: true });
+  out.line(ENUM_DERIVE);
+  out.line(`${s.exported ? "pub " : ""}enum ${s.name} {`);
+  out.indent();
+  for (const m of s.members) {
+    const variant = info?.members.get(m.name)?.variant ?? m.name;
+    out.comments(m.comments, { doc: true });
+    out.line(typeof m.value === "number" ? `${variant} = ${m.value},` : `${variant},`);
+    out.comments(m.after);
+  }
+  out.comments(s.endComments, { blankLines: false });
+  out.dedent();
+  out.line("}");
+  return out.lines;
+}
+
+/** Adds `#[allow(dead_code)]` (TS does not report unused members) and `Display` when values are printed. */
+function finishEnum(s: EnumDecl, info: EnumInfo | undefined, lines: string[]): void {
+  if (!info) return;
+  const derive = lines.indexOf(ENUM_DERIVE);
+  if (!s.exported && [...info.members.keys()].some(m => !info.constructed.has(m))) lines.splice(derive, 0, "#[allow(dead_code)]");
+  if (!info.displayed) return;
+  // Printed like TypeScript: a numeric enum shows its value, a string enum its text.
+  const body = info.kind === "number"
+    ? ["        write!(f, \"{}\", *self as i32)"]
+    : [
+        "        f.write_str(match self {",
+        ...[...info.members.values()].map(m => `            ${s.name}::${m.variant} => ${rustStringLiteral(String(m.value))},`),
+        "        })",
+      ];
+  lines.push(
+    "",
+    `impl std::fmt::Display for ${s.name} {`,
+    "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {",
+    ...body,
+    "    }",
+    "}",
+  );
+}
+
+// ---------- switch ----------
+
+/** Statements of a case: `case A: { ... }` is unwrapped. */
+function caseBody(c: SwitchCase): Stmt[] {
+  const only = c.body[0];
+  return c.body.length === 1 && only?.kind === "Block" ? only.body : c.body;
+}
+
+/** The case cannot continue into the next one: it ends with break, return or continue. */
+function terminates(stmts: Stmt[]): boolean {
+  const last = stmts.at(-1);
+  if (!last) return false;
+  if (last.kind === "LoopControl" || last.kind === "ReturnStmt" || last.kind === "ThrowStmt") return true;
+  if (last.kind === "Block") return terminates(last.body);
+  if (last.kind === "IfStmt") return !!last.else && terminates([last.then]) && terminates([last.else]);
+  return false;
+}
+
+function containsReturn(stmts: Stmt[]): boolean {
+  return stmts.some(st => {
+    switch (st.kind) {
+      case "ReturnStmt": return true;
+      case "Block": return containsReturn(st.body);
+      case "IfStmt": return containsReturn([st.then]) || (!!st.else && containsReturn([st.else]));
+      case "LoopStmt": case "ForOfStmt": return containsReturn([st.body]);
+      case "SwitchStmt": return st.cases.some(c => containsReturn(c.body));
+      default: return false;
+    }
+  });
+}
+
+/** Final switch of a function: each case's only `return` is its last statement. */
+function tailSwitch(s: SwitchStmt, ctx: Ctx): boolean {
+  return switchCovers(s, ctx) && s.cases.every(c => {
+    const body = caseBody(c);
+    const last = body.at(-1);
+    return last?.kind === "ReturnStmt" && !!last.value && !containsReturn(body.slice(0, -1));
+  });
+}
+
+/** Rust pattern for a `case` label. */
+function casePattern(test: Expr, subject: Ty, ctx: Ctx): string {
+  if (subject.enum) {
+    const member = enumMember(test, ctx);
+    if (!member || member.owner !== subject.name || test.kind !== "MemberExpr") {
+      fail(`expected case: a member of enum \`${subject.name}\``, test.pos, `e.g. case ${subject.name}.${[...(ctx.types.get(subject.name)?.enumInfo?.members.keys() ?? [])][0]}:`);
+    }
+    return enumVariant(test, member.owner, member.info);
+  }
+  const literal = test.kind === "UnaryExpr" && test.op === "-" && test.operand.kind === "Literal" ? test.operand : test;
+  if (literal.kind !== "Literal") fail("a case must be a constant value", test.pos, "use a literal (1, \"a\", true) or an enum member");
+  if (isString(subject)) {
+    if (literal.litKind !== "string" || literal !== test) fail("expected case: a string literal", test.pos);
+    return rustStringLiteral(String(literal.value));
+  }
+  if (subject.name === "bool") {
+    if (literal.litKind !== "boolean" || literal !== test) fail("expected case: true or false", test.pos);
+    return String(literal.value);
+  }
+  if (literal.litKind !== "number" || /[.eE]/.test(literal.raw) && !/^0[xX]/.test(literal.raw)) {
+    fail(`expected case: an integer (the switch is on \`${renderType(subject)}\`)`, test.pos);
+  }
+  return (literal === test ? "" : "-") + literal.raw;
+}
+
+/**
+ * `switch` → `match`. Consecutive labels share an arm (`A | B`), `default` becomes `_` (last),
+ * the final `break` of each case disappears. `tail`: the cases end with `return v`, and the match
+ * is the function's value.
+ */
+function emitSwitch(s: SwitchStmt, ret: Ty, out: Out, ctx: Ctx, tail = false): void {
+  const access = tagAccess(s.subject, ctx);
+  if (access) return emitUnionSwitch(s, access, ret, out, ctx, tail);
+  const t = inferType(s.subject, ctx);
+  if (!isKnown(t)) fail("unknown type for the switch", s.subject.pos);
+  if (isFloat(t)) fail("a switch on a floating-point number is not supported", s.subject.pos, "use if/else");
+  if (!t.enum && !isInt(t) && !isString(t) && t.name !== "bool" && t.name !== "char") {
+    fail(`a switch on \`${renderType(t)}\` is not supported`, s.subject.pos, "switch on an enum, an integer, a string or a boolean; otherwise use match(...)");
+  }
+  const covered = switchCovers({ ...s, cases: s.cases.filter(c => !c.isDefault) }, ctx);
+  const seen = new Set<string>();
+  const arms: { pattern: string; c: SwitchCase }[] = [];
+  let fallback: SwitchCase | undefined;
+  s.cases.forEach((c, i) => {
+    const patterns = c.tests.map(test => {
+      const p = casePattern(test, t, ctx);
+      if (seen.has(p)) fail("this case appears twice", test.pos);
+      seen.add(p);
+      return p;
+    });
+    if (i < s.cases.length - 1 && c.body.length && !terminates(caseBody(c))) {
+      fail("this case falls through into the next one, which is not supported", c.pos,
+        "end it with break, return or continue");
+    }
+    // `case A: default:` → the labels are redundant with `_`.
+    if (c.isDefault) fallback = c;
+    else arms.push({ pattern: patterns.join(" | "), c });
+  });
+  // `_` would be unreachable (a rustc warning) when the labels already cover every value.
+  if (fallback && !covered) arms.push({ pattern: "_", c: fallback });
+
+  const code = emitExpr(s.subject, ctx);
+  const subject = isString(t) ? asStr(s.subject, code, ctx) : code;
+  out.line(`match ${subject} {`);
+  out.indent();
+  ctx.switches.push(ctx.loops.length);
+  for (const { pattern, c } of arms) {
+    out.comments(c.comments);
+    emitCaseArm(pattern, c, ret, out, ctx, tail);
+    out.comments(c.after);
+  }
+  ctx.switches.pop();
+  if (!fallback && !covered) out.line("_ => {}");
+  out.comments(s.endComments, { blankLines: false });
+  out.dedent();
+  out.line("}");
+}
+
+function emitCaseArm(pattern: string, c: SwitchCase, ret: Ty, out: Out, ctx: Ctx, tail: boolean): void {
+  let body = caseBody(c);
+  const wrapper = c.body.length === 1 && c.body[0]?.kind === "Block" ? c.body[0] : undefined;
+  const last = body.at(-1);
+  const dropped = last?.kind === "LoopControl" && last.op === "break" ? last : undefined;
+  if (dropped) body = body.slice(0, -1);
+  const value = tail && last?.kind === "ReturnStmt" ? last : undefined;
+  if (value) body = body.slice(0, -1);
+  const inner = new Out();
+  ctx.pushScope();
+  inner.comments(wrapper?.comments);
+  for (const st of body) emitStmt(st, ret, inner, ctx);
+  if (value?.value) {
+    inner.comments(value.comments);
+    inner.line(emitReturnValue(value.value, ret, value.pos, ctx));
+    inner.comments(value.after);
+  }
+  inner.comments(dropped?.comments);
+  inner.comments(dropped?.after);
+  inner.comments(wrapper?.endComments, { blankLines: false });
+  ctx.popScope();
+
+  const lines = inner.lines;
+  const only = lines[0];
+  // One simple line: `Color::Red => println!("red"),` / `Color::Red => 1,`
+  if (lines.length === 1 && only && !only.startsWith("//") && !only.startsWith("/*")) {
+    const single = value ? only : only.endsWith(";") && !only.startsWith("let ") && !only.startsWith("return") ? only.slice(0, -1) : undefined;
+    if (single !== undefined) {
+      out.line(`${pattern} => ${single},`);
+      return;
+    }
+  }
+  if (!lines.length) {
+    out.line(`${pattern} => {}`);
+    return;
+  }
+  out.line(`${pattern} => {`);
+  for (const l of lines) out.line("    " + l);
+  out.line("}");
+}
+
+/**
+ * `switch (s.kind)` on a union → `match &s { Shape::Circle { r, .. } => ..., Shape::Rect(s) => ... }`.
+ * A case with one label narrows `s` to its variant: only the fields the case reads are bound.
+ */
+function emitUnionSwitch(s: SwitchStmt, access: TagAccess, ret: Ty, out: Out, ctx: Ctx, tail: boolean): void {
+  const covered = switchCovers({ ...s, cases: s.cases.filter(c => !c.isDefault) }, ctx);
+  const mutable = writesTo(access.object, s.cases.flatMap(caseBody), ctx);
+  const seen = new Set<string>();
+  const arms: { pattern: string; c: SwitchCase; narrowing?: import("./context.js").Narrowing }[] = [];
+  let fallback: SwitchCase | undefined;
+  s.cases.forEach((c, i) => {
+    const variants = c.tests.map(test => {
+      const v = variantOf(access, test);
+      if (seen.has(v.tagValue)) fail("this case appears twice", test.pos);
+      seen.add(v.tagValue);
+      return v;
+    });
+    if (i < s.cases.length - 1 && c.body.length && !terminates(caseBody(c))) {
+      fail("this case falls through into the next one, which is not supported", c.pos, "end it with break, return or continue");
+    }
+    if (c.isDefault) fallback = c;
+    else if (variants.length === 1) arms.push({ ...narrowArm(access, variants[0]!, caseBody(c), mutable, ctx), c });
+    else arms.push({ pattern: variants.map(v => plainPattern(access.name, v)).join(" | "), c });
+  });
+  if (fallback && !covered) arms.push({ pattern: "_", c: fallback });
+
+  out.line(`match ${subjectCode(access.object, mutable, ctx)} {`);
+  out.indent();
+  ctx.switches.push(ctx.loops.length);
+  for (const { pattern, c, narrowing } of arms) {
+    out.comments(c.comments);
+    withNarrowing(narrowing, ctx, () => emitCaseArm(pattern, c, ret, out, ctx, tail));
+    out.comments(c.after);
+  }
+  ctx.switches.pop();
+  if (!fallback && !covered) out.line("_ => {}");
+  out.comments(s.endComments, { blankLines: false });
+  out.dedent();
+  out.line("}");
+}

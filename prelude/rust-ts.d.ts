@@ -1,0 +1,152 @@
+// rust-ts declarations for the editor: they let VS Code (TypeScript) recognize
+// the types and functions specific to rust-ts, without errors or squiggles.
+// This file is never compiled: only the rust-ts compiler reads your .ts files.
+
+/** Declare a native test at the top level of a rust-ts source file. */
+declare function test(name: string, body: () => void): void;
+/** Fail the current test or program if the condition is false. */
+declare function assert(condition: boolean, message?: string): void;
+
+// ---------- Threads ----------
+
+/** A running thread. → Rust `thread::JoinHandle<T>` */
+interface JoinHandle<T> {
+  /** Waits for the thread and gives its result (a panic in the thread is propagated). → `.join().unwrap()` */
+  join(): T;
+}
+
+/**
+ * Runs `body` on a new thread. → `thread::spawn(move || ...)`
+ * Captured values are moved into the thread, or cloned when they are used again afterwards.
+ * A thread cannot modify a captured variable: share it with a `Mutex`.
+ */
+declare function spawn<T>(body: () => T): JoinHandle<T>;
+
+/** A value shared between threads, one thread at a time. → Rust `Arc<Mutex<T>>` */
+declare class Mutex<T> {
+  constructor(value: T);
+  /** A copy of the value. */
+  get(): T;
+  /** Replaces the value. */
+  set(value: T): void;
+  /** Replaces the value with `f(value)`, atomically: `counter.update(n => n + 1)`. */
+  update(f: (value: T) => T): void;
+  /** Works on the value in place while it is locked: `list.lock(items => items.push(1))`. */
+  lock<R>(f: (value: T) => R): R;
+}
+
+// ---------- Numeric types (number → int by default) ----------
+
+/** 32-bit integer (Rust `i32`). This is also what `number` means. */
+type int = number;
+/** 64-bit integer (Rust `i64`). */
+type long = number;
+/** 16-bit integer (Rust `i16`). */
+type short = number;
+/** Unsigned byte (Rust `u8`). */
+type byte = number;
+/** 64-bit float (Rust `f64`). */
+type double = number;
+/** 32-bit float (Rust `f32`). */
+type float = number;
+
+type i8 = number;
+type i16 = number;
+type i32 = number;
+type i64 = number;
+type i128 = number;
+type isize = number;
+type u8 = number;
+type u16 = number;
+type u32 = number;
+type u64 = number;
+type u128 = number;
+type usize = number;
+type f32 = number;
+type f64 = number;
+
+/** Checked integer conversion. Out-of-range values produce Err. */
+declare function tryInto<T extends number>(value: number): Result<T, string>;
+/** Strict integer parsing, defaulting to a signed 32-bit result. */
+declare function parseInt<T extends number = int>(value: string, radix?: int): Result<T, string>;
+interface String {
+  /** Unicode scalar values, including supplementary characters. */
+  chars(): string[];
+}
+
+// ---------- Option / Result (instead of null and exceptions) ----------
+
+declare const __option: unique symbol;
+declare const __result: unique symbol;
+
+/** A value that is present (`Some(x)`) or absent (`None`). → Rust `Option<T>` */
+interface Option<T> {
+  readonly [__option]: T;
+  /** Propagates absence: on `None`, the function returns `None` immediately. → `x?` */
+  try(): T;
+  /** The value, or abort the program on `None`. → `.unwrap()` */
+  unwrap(): T;
+  /** The value, or `fallback` on `None`. → `.unwrap_or(fallback)` */
+  unwrapOr(fallback: T): T;
+  /** The value, or abort the program with this message. → `.expect(msg)` */
+  expect(message: string): T;
+  isSome(): boolean;
+  isNone(): boolean;
+}
+
+/** Success (`Ok(v)`) or failure (`Err(e)`). → Rust `Result<T, E>` */
+interface Result<T, E> {
+  readonly [__result]: [T, E];
+  /** Propagates the error: on `Err`, the function returns that error immediately. → `x?` */
+  try(): T;
+  /** The value, or abort the program on `Err`. → `.unwrap()` */
+  unwrap(): T;
+  /** The value, or `fallback` on `Err`. → `.unwrap_or(fallback)` */
+  unwrapOr(fallback: T): T;
+  /** The value, or abort the program with this message. → `.expect(msg)` */
+  expect(message: string): T;
+  isOk(): boolean;
+  isErr(): boolean;
+}
+
+declare function Some<T>(value: T): Option<T>;
+declare const None: Option<never>;
+declare function Ok<T>(value: T): Result<T, never>;
+declare function Err<E>(error: E): Result<never, E>;
+
+/**
+ * Pattern matching. → Rust `match`
+ * ```ts
+ * match(divide(10, 2), {
+ *   Ok: (v) => console.log(v),
+ *   Err: (e) => console.log("error:", e),
+ * });
+ * ```
+ * `_` covers every other case. In a block arm `{ ... }`, the final `return` gives the arm's value.
+ */
+declare function match<T, R>(value: Option<T>, arms: { Some?: (value: T) => R; None?: () => R; _?: () => R }): R;
+/** Optional interface fields are represented as Option in generated Rust. */
+declare function match<T, R>(value: T & (undefined extends T ? unknown : never), arms: { Some: (value: Exclude<T, undefined>) => R; None: () => R }): R;
+declare function match<T, E, R>(value: Result<T, E>, arms: { Ok?: (value: T) => R; Err?: (error: E) => R; _?: () => R }): R;
+declare function match<R>(value: number | string | boolean, arms: { [literal: string]: () => R } & { _?: (value: never) => R }): R;
+
+// ---------- Console ----------
+
+/** Must hold on entry, including optimized builds. */
+declare function requires(condition: boolean): void;
+/** Checked on the returned value when Rust debug assertions are enabled. */
+declare function ensures<T = number>(check: (result: T) => boolean): void;
+
+/** Only these `console` methods are supported by rust-ts. */
+declare const console: {
+  /** → `println!` */
+  log(...values: unknown[]): void;
+  /** → `println!` */
+  info(...values: unknown[]): void;
+  /** → `println!` */
+  debug(...values: unknown[]): void;
+  /** → `eprintln!` */
+  error(...values: unknown[]): void;
+  /** → `eprintln!` */
+  warn(...values: unknown[]): void;
+};

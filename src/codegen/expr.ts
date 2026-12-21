@@ -1,0 +1,1658 @@
+// Rust expression generation + lightweight type inference.
+
+import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, MatchArm, MatchExpr, MemberExpr, Pattern } from "../ast.js";
+import { applyComments } from "./comments.js";
+import { fieldType, instantiate, linkBounds, methodSig, requireBound, turbofish } from "./generics.js";
+import {
+  checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
+} from "./collections.js";
+import { checkImplementation } from "./traits.js";
+import { iterSource } from "./iteration.js";
+import { emitJoin, emitMutexCall, emitMutexNew, emitSpawn, isMutexNew, isSpawn, isThreadType, mutexNewType, spawnSig, threadMethodSig } from "./threads.js";
+import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, unionVariantOf, varOf } from "./unions.js";
+import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
+import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+
+// ---------- Rust precedence (to place parentheses) ----------
+
+const PREC: Record<string, number> = {
+  "*": 12, "/": 12, "%": 12,
+  "+": 11, "-": 11,
+  "==": 6, "!=": 6, "===": 6, "!==": 6, "<": 6, ">": 6, "<=": 6, ">=": 6,
+  "&&": 5, "||": 4,
+};
+const COMPARISON = new Set(["==", "!=", "===", "!==", "<", ">", "<=", ">="]);
+export const ATOM = 100;
+export const UNARY = 14;
+
+function precOf(e: Expr, ctx: Ctx): number {
+  if (e.kind === "CastExpr") return 0;
+  if (e.kind === "ConditionalExpr") return 0;
+  if (e.kind === "BinaryExpr" && e.op === "??") return cheapDefault(e.right) ? ATOM : 0;
+  if (e.kind === "BinaryExpr") return isStringConcat(e, ctx) ? ATOM : PREC[e.op] ?? ATOM;
+  if (e.kind === "UnaryExpr") return e.op === "+" ? precOf(e.operand, ctx) : UNARY;
+  // Parenthesize casts as operands (especially before <), never as standalone values.
+  if (e.kind === "MemberExpr" && e.property === "length") return inferType(e.object, ctx).name === "Tuple" ? ATOM : 0;
+  // A Copy field of a narrowed variant reads as `*binding`.
+  if (e.kind === "MemberExpr" && narrowedField(e, ctx)?.rustName.startsWith("*")) return UNARY;
+  // m.get() on a Mutex of Copy values reads as `*m.lock().unwrap()`.
+  if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && e.callee.property === "get" && !e.args.length) {
+    const t = inferType(e.callee.object, ctx);
+    if (t.name === "Mutex" && isCopy(t.args[0] ?? UNKNOWN)) return UNARY;
+  }
+  if (e.kind === "AssignExpr") return 1;
+  if (e.kind === "MatchExpr") return 0; // `match x { ... }`: parenthesized when used as an operand
+  return ATOM;
+}
+
+export function wrap(e: Expr, ctx: Ctx, minPrec: number, expected?: Ty): string {
+  const code = emitExpr(e, ctx, expected);
+  return precOf(e, ctx) < minPrec ? `(${code})` : code;
+}
+
+/** Constant index of a tuple element: `t[1]`. */
+function tupleIndex(e: Expr): number | undefined {
+  return e.kind === "Literal" && e.litKind === "number" && Number.isInteger(e.value) && Number(e.value) >= 0 ? Number(e.value) : undefined;
+}
+
+/** A type as written in rust-ts (for hints). */
+function tsName(t: Ty): string {
+  const names: Record<string, string> = { i32: "int", i64: "long", f64: "double", f32: "float", bool: "boolean", String: "string" };
+  if (t.name === "Vec") return tsName(t.args[0] ?? UNKNOWN) + "[]";
+  if (t.name === "Tuple") return `[${t.args.map(tsName).join(", ")}]`;
+  return names[t.name] ?? (t.args.length ? `${t.name}<${t.args.map(tsName).join(", ")}>` : t.name);
+}
+
+/** `Array.from(x)` (or `[...x]`), unless the file declares its own `Array`. */
+export function arrayFrom(e: CallExpr, ctx: Ctx): Expr | undefined {
+  const c = e.callee;
+  if (c.kind !== "MemberExpr" || c.property !== "from" || c.object.kind !== "Identifier" || c.object.name !== "Array") return undefined;
+  if (ctx.lookup("Array") || ctx.types.has("Array")) return undefined;
+  if (e.args.length !== 1) fail("`Array.from` expects one argument", e.pos, "Array.from(m.keys())");
+  return e.args[0];
+}
+
+/** `Array.from(s)` → `s.iter().cloned().collect::<Vec<_>>()`: a copy of the elements, in order. */
+function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
+  const source = iterSource(arg, ctx);
+  if (!source) fail("`Array.from` expects an array, a Set, a Map or keys()/values()/entries()", pos);
+  if (containsTrait(source.item)) fail("cannot copy a trait object", pos);
+  if (source.kind === "vec") return emitOwned(source.collection, ctx);
+  const recv = wrap(source.collection, ctx, ATOM);
+  const copy = isCopy(source.item);
+  if (source.kind === "entries") {
+    const [k = UNKNOWN, v = UNKNOWN] = source.item.args;
+    const key = isCopy(k) ? "*k" : "k.clone()";
+    const value = isCopy(v) ? "*v" : "v.clone()";
+    return `${recv}.iter().map(|(k, v)| (${key}, ${value})).collect::<Vec<_>>()`;
+  }
+  const method = source.kind === "set" ? "iter" : source.kind;
+  return `${recv}.${method}()${copy ? ".copied()" : ".cloned()"}.collect::<Vec<_>>()`;
+}
+
+// ---------- type inference ----------
+
+export function inferType(e: Expr, ctx: Ctx): Ty {
+  switch (e.kind) {
+    case "ArrowExpr": {
+      if (e.params.some(p => !p.type)) return UNKNOWN;
+      const types = e.params.map(p => resolveType(p.type!, ctx.types));
+      return ty("Fn", ...types, callbackType(e, types, ctx, true));
+    }
+    case "ObjectExpr": return UNKNOWN; // The enclosing declaration, argument or return supplies the interface.
+    case "TemplateExpr": return STRING;
+    case "IndexExpr": {
+      const t = inferType(e.object, ctx);
+      if (t.name === "Tuple") return t.args[tupleIndex(e.index) ?? -1] ?? UNKNOWN;
+      return t.args[0] ?? UNKNOWN;
+    }
+    case "ArrayExpr": return ty("Vec", e.items[0] ? inferType(e.items[0].value, ctx) : UNKNOWN);
+    case "Literal":
+      if (e.litKind === "string") return STRING;
+      if (e.litKind === "boolean") return BOOL;
+      return isFloatLiteral(e) ? F64 : I32;
+    case "Identifier": {
+      const v = varOf(e, ctx);
+      if (v) return v.ty;
+      const fn = ctx.fns.get(e.name);
+      if (fn) return ty("Fn", ...fn.params.map(p => p.ty), fn.ret);
+      return e.name === "None" ? ty("Option", UNKNOWN) : UNKNOWN;
+    }
+    case "ThisExpr":
+      return ctx.currentClass ? ty(ctx.currentClass.name) : UNKNOWN;
+    case "MatchExpr":
+      return matchResultType(e, ctx);
+    case "ConditionalExpr": {
+      const a = inferType(e.then, ctx), b = inferType(e.else, ctx);
+      if (isFloat(b) && isInt(a) && e.then.kind === "Literal") return b;
+      return fullyKnown(a) || !isKnown(b) ? a : b;
+    }
+    case "BinaryExpr": {
+      if (COMPARISON.has(e.op) || e.op === "&&" || e.op === "||") return BOOL;
+      if (isStringConcat(e, ctx)) return STRING;
+      const l = inferType(e.left, ctx);
+      const r = inferType(e.right, ctx);
+      if (e.op === "??") {
+        const inner = innerOf(l);
+        return !isKnown(inner) || (r.name === "Option" && inner.name !== "Option") ? r : inner;
+      }
+      if (isFloat(l)) return l;
+      if (isFloat(r)) return r;
+      if (e.left.kind === "Literal" && isInt(r)) return r;
+      return isKnown(l) ? l : r;
+    }
+    case "CastExpr": return resolveType(e.target, ctx.types);
+    case "UnaryExpr":
+      return e.op === "!" ? BOOL : inferType(e.operand, ctx);
+    case "AssignExpr":
+      return UNIT;
+    case "NewExpr": {
+      if (isCollectionNew(e, ctx)) return collectionNewType(e, ctx);
+      if (isMutexNew(e, ctx)) return mutexNewType(e, ctx);
+      const info = ctx.types.get(e.className);
+      if (!info?.typeParams) return ty(e.className);
+      return constructorInstance(e, ctx).sig.ret;
+    }
+    case "MemberExpr":
+      return memberType(e, ctx);
+    case "CallExpr":
+      return callSig(e, ctx)?.ret ?? UNKNOWN;
+  }
+}
+
+function isFloatLiteral(e: Literal): boolean {
+  return e.litKind === "number" && !/^0[xXbBoO]/.test(e.raw) && /[.eE]/.test(e.raw);
+}
+
+/** `Color.Red`: member of a file enum (the object is the enum's name, not a variable). */
+export function enumMember(e: Expr, ctx: Ctx): { owner: string; info: EnumInfo; member: string } | undefined {
+  if (e.kind !== "MemberExpr" || e.object.kind !== "Identifier" || ctx.lookup(e.object.name)) return undefined;
+  const info = ctx.types.get(e.object.name)?.enumInfo;
+  if (info && ctx.typeOnly.has(e.object.name)) fail(e.object.name + " was imported as a type only", e.pos);
+  return info ? { owner: e.object.name, info, member: e.property } : undefined;
+}
+
+/** `Color::Red`, after checking that the member exists. */
+export function enumVariant(e: MemberExpr, owner: string, info: EnumInfo): string {
+  const m = info.members.get(e.property);
+  if (!m) fail(`enum \`${owner}\` has no member \`${e.property}\``, e.pos, `members: ${[...info.members.keys()].join(", ")}`);
+  return `${owner}::${m.variant}`;
+}
+
+function memberType(e: MemberExpr, ctx: Ctx): Ty {
+  const member = enumMember(e, ctx);
+  if (member) return member.info.members.has(member.member) ? enumTy(member.owner) : UNKNOWN;
+  const narrowed = narrowedFieldInfo(e, ctx);
+  if (narrowed) return narrowed.ty;
+  const objTy = inferType(e.object, ctx);
+  if (e.property === "length" && (isString(objTy) || objTy.name === "Vec" || objTy.name === "Tuple")) return I32;
+  const collection = collectionMemberType(objTy, e.property);
+  if (collection) return collection;
+  return fieldType(objTy, e.property, ctx);
+}
+
+function constructorInstance(e: Extract<Expr, { kind: "NewExpr" }>, ctx: Ctx, validate = false, expected?: Ty) {
+  const info = ctx.types.get(e.className)!;
+  const sig = info.ctor ?? { params: [], ret: ty(info.name) };
+  return instantiate(sig, info.typeParams, e, ctx, inferType, validate, expected);
+}
+
+function isStringy(e: Expr, ctx: Ctx): boolean {
+  return isString(inferType(e, ctx));
+}
+
+/** `a + b` where either side is a string → concatenation (`format!`). */
+function isStringConcat(e: Expr, ctx: Ctx): boolean {
+  return e.kind === "BinaryExpr" && e.op === "+" && (isStringy(e.left, ctx) || isStringy(e.right, ctx));
+}
+
+// ---------- strings and format! ----------
+
+export function rustStringLiteral(s: string): string {
+  let out = '"';
+  for (const ch of s) {
+    const c = ch.codePointAt(0) ?? 0;
+    if (ch === "\\") out += "\\\\";
+    else if (ch === '"') out += '\\"';
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (c === 0) out += "\\0";
+    else if (c < 0x20 || c === 0x7f) out += `\\u{${c.toString(16)}}`;
+    else out += ch;
+  }
+  return out + '"';
+}
+
+/** Pieces of a format string: literal text or an expression to interpolate. */
+type Part = { text: string } | (Commented & { expr: Expr });
+
+/** Flattens `"a" + x + "b"` into format pieces. */
+function concatParts(e: Expr, ctx: Ctx): Part[] {
+  if (e.kind === "TemplateExpr") {
+    const parts: Part[] = [{ text: e.head }];
+    for (const { expr, text, comments, after } of e.spans) {
+      if (!comments && !after && expr.kind === "TemplateExpr") parts.push(...concatParts(expr, ctx));
+      else if (!comments && !after && expr.kind === "Literal" && expr.litKind === "string") parts.push({ text: String(expr.value) });
+      else parts.push({ expr, comments, after });
+      parts.push({ text });
+    }
+    return parts;
+  }
+  if (e.kind === "BinaryExpr" && isStringConcat(e, ctx)) return [...concatParts(e.left, ctx), ...concatParts(e.right, ctx)];
+  if (e.kind === "Literal" && e.litKind !== "number") return [{ text: String(e.value) }];
+  if (e.kind === "Literal") return [{ text: isFloatLiteral(e) ? String(e.value) : e.raw }];
+  return [{ expr: e }];
+}
+
+/** A `String` seen as `&str` (to match string literals). A borrowed parameter already is one. */
+export function asStr(e: Expr, code: string, ctx: Ctx): string {
+  const v = e.kind === "Identifier" ? ctx.lookup(e.name) : undefined;
+  return v?.mode === "ref" || v?.mode === "mut" ? code : code + ".as_str()";
+}
+
+function markDisplayed(t: Ty, ctx: Ctx): void {
+  const info = ctx.types.get(t.name)?.enumInfo;
+  if (info) info.displayed = true;
+}
+
+export function emitPanic(message: Expr, ctx: Ctx): string {
+  checkFieldValue(message, STRING, "Error message", ctx);
+  // Rust 2015 treats a single panic argument as literal text. Use an
+  // explicit format argument even when the message only captures locals.
+  if (message.kind === "Literal") return `panic!("{}", ${rustStringLiteral(String(message.value))})`;
+  return `panic!("{}", format_args!(${buildFormat(concatParts(message, ctx), ctx)}))`;
+}
+
+/** Builds `"fmt", args` for format!/println!. Plain local variables are inlined: `{x}`. */
+function buildFormat(parts: Part[], ctx: Ctx): string {
+  let fmt = "";
+  const args: string[] = [];
+  for (const part of parts) {
+    if ("text" in part) {
+      fmt += part.text.replace(/\{/g, "{{").replace(/\}/g, "}}");
+      continue;
+    }
+    const t = inferType(part.expr, ctx);
+    requireBound(t, "std::fmt::Debug", ctx);
+    if (t.name === "()") fail("an expression without a value cannot be printed", part.expr.pos);
+    if (isThreadType(t)) {
+      fail(t.name === "JoinHandle" ? "a thread handle cannot be printed" : t.name === "Mutex" ? "a Mutex cannot be printed" : "a value containing a Mutex or a thread handle cannot be printed",
+        part.expr.pos, t.name === "JoinHandle" ? "print its result: h.join()" : "print the value it holds: m.get()");
+    }
+    if (t.enum) markDisplayed(t, ctx);
+    const spec = isDisplay(t) || ctx.types.get(t.name)?.standard?.display ? "" : ":?";
+    const v = part.expr.kind === "Identifier" ? ctx.lookup(part.expr.name) : undefined;
+    if (v && !part.comments && !part.after && /^[a-z_][a-z0-9_]*$/.test(v.rustName)) {
+      fmt += `{${v.rustName}${spec}}`;
+    } else {
+      fmt += `{${spec}}`;
+      const code = emitExpr(part.expr, ctx);
+      if (part.comments || part.after) {
+        const lines: string[] = [];
+        applyComments(lines, part.comments);
+        lines.push(code);
+        applyComments(lines, part.after);
+        args.push("\n" + indent(lines.join("\n")) + "\n");
+      } else args.push(code);
+    }
+  }
+  const lit = rustStringLiteral(fmt);
+  return args.length ? `${lit}, ${args.join(", ")}` : lit;
+}
+
+/** An enum is not a number nor a string in rust-ts: reject the TS implicit conversions. */
+function checkEnumValue(e: Expr, expected: Ty, ctx: Ctx): void {
+  const actual = inferType(e, ctx);
+  if (actual.enum && expected.name !== actual.name) {
+    fail(`mismatched types: expected ${renderType(expected)}, found enum \`${actual.name}\``, e.pos,
+      isNumeric(expected) || isString(expected) ? "in rust-ts an enum is neither a number nor a string: keep the enum type" : undefined);
+  }
+  if (expected.enum && isKnown(actual) && actual.name !== expected.name) {
+    const first = [...(ctx.types.get(expected.name)?.enumInfo?.members.keys() ?? [])][0];
+    fail(`mismatched types: expected enum \`${expected.name}\`, found ${renderType(actual)}`, e.pos, first ? `use a member: ${expected.name}.${first}` : undefined);
+  }
+}
+
+// ---------- emission ----------
+
+/**
+ * Emits an expression. `expected` is the type the context expects
+ * (parameter, annotated variable...): it turns `2` into `2.0` for a `double`.
+ */
+// A value context consumes its operand. Reads, receivers and formatting borrow it.
+export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
+  if (e.kind === "ConditionalExpr") return emitExpr(e, ctx, expected);
+  if (expected && isKnown(expected)) checkEnumValue(e, expected, ctx);
+  // A named member where its union is expected: `Shape::Rect(rect)`.
+  const union = expected && ctx.types.get(expected.name)?.unionInfo ? ctx.types.get(expected.name) : undefined;
+  if (union && expected && e.kind !== "ObjectExpr") {
+    const actual = inferType(e, ctx);
+    if (isKnown(actual) && actual.name !== expected.name) {
+      const variant = unionVariantOf(union, actual.name);
+      if (!variant) {
+        const members = [...union.unionInfo!.variants.values()].map(v => v.struct ?? JSON.stringify(v.tagValue)).join(", ");
+        fail(`mismatched types: expected \`${expected.name}\`, found \`${renderType(actual)}\``, e.pos, `members of ${expected.name}: ${members}`);
+      }
+      union.unionInfo!.constructed.add(variant.variant);
+      return `${expected.name}::${variant.variant}(${emitOwned(e, ctx, actual)})`;
+    }
+  }
+  if (expected?.trait && e.kind !== "MatchExpr") {
+    const actual = inferType(e, ctx);
+    checkImplementation(actual, expected, e.pos, ctx);
+    if (!actual.trait) return "Box::new(" + emitOwned(e, ctx) + ")";
+  }
+  const code = emitExpr(e, ctx, expected);
+  const actual = inferType(e, ctx);
+  if (isCopy(actual)) return code;
+  function cloneValue(): string {
+    requireBound(actual, "Clone", ctx);
+    if (containsTrait(actual)) fail("cannot copy a trait object", e.pos, "borrow the value, or move it at its last use");
+    return code + ".clone()";
+  }
+  // A field of a narrowed variant is borrowed from the matched value.
+  if (e.kind === "MemberExpr" && narrowedField(e, ctx)) return cloneValue();
+  if (isRecursiveLink(e, ctx)) return code;
+  if (e.kind === "Identifier") {
+    const v = varOf(e, ctx);
+    if (v?.mode === "ref" && isString(v.ty)) return code + ".to_owned()";
+    if (v?.mode === "ref" || v?.mode === "mut" || ctx.reused.has(e)) return cloneValue();
+  }
+  if (e.kind === "IndexExpr") return cloneValue();
+  if (e.kind === "ThisExpr") return code + ".clone()";
+  if (e.kind === "MemberExpr") {
+    let root: Expr = e;
+    while (root.kind === "MemberExpr") root = root.object;
+    if (root.kind === "IndexExpr" || root.kind === "ThisExpr" || (root.kind === "Identifier" &&
+        (ctx.reused.has(root) || ["ref", "mut"].includes(ctx.lookup(root.name)?.mode ?? "")))) return cloneValue();
+  }
+  return code;
+}
+
+export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
+  switch (e.kind) {
+    case "TemplateExpr": return `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
+    case "ObjectExpr": return emitObject(e, ctx, expected);
+    case "ArrowExpr": return emitClosure(e, ctx, expected);
+    case "IndexExpr": {
+      const objTy = inferType(e.object, ctx);
+      // pair[1] → pair.1: the index of a tuple is a constant.
+      if (objTy.name === "Tuple") {
+        const i = tupleIndex(e.index);
+        if (i === undefined) fail("the index of a tuple must be an integer constant", e.index.pos, "t[0], t[1]...");
+        if (i >= objTy.args.length) fail(`index ${i} is out of bounds: this tuple has ${objTy.args.length} element(s)`, e.index.pos, `type: ${renderType(objTy)}`);
+        return wrap(e.object, ctx, ATOM) + "." + i;
+      }
+      if (objTy.name !== "Vec") fail("indexing is only allowed on arrays and tuples", e.pos);
+      const t = inferType(e.index, ctx);
+      if (!isInt(t)) fail("the index must be an integer", e.index.pos);
+      const index = t.name === "usize" || e.index.kind === "Literal"
+        ? emitExpr(e.index, ctx) : wrap(e.index, ctx, UNARY) + " as usize";
+      return wrap(e.object, ctx, ATOM) + "[" + index + "]";
+    }
+    case "ArrayExpr": {
+      // [1, "a"] where a tuple is expected → (1, String::from("a"))
+      if (expected?.name === "Tuple") {
+        if (e.items.length !== expected.args.length)
+          fail(`this tuple has ${expected.args.length} element(s), ${e.items.length} given`, e.pos, `type: ${renderType(expected)}`);
+        e.items.forEach((item, i) => checkFieldValue(item.value, expected.args[i]!, `element ${i} of the tuple`, ctx));
+        const values = e.items.map((item, i) => emitOwned(item.value, ctx, expected.args[i]));
+        return `(${values.join(", ")}${values.length === 1 ? "," : ""})`;
+      }
+      const elem = expected?.name === "Vec" ? expected.args[0] : undefined;
+      if (!elem && !e.items.length) fail("an empty array needs a type", e.pos, "const xs: int[] = [];");
+      if (!elem) {
+        const types = e.items.map(item => inferType(item.value, ctx));
+        const first = types[0]!;
+        const other = types.find(t => isKnown(t) && isKnown(first) && t.name !== first.name && !(isNumeric(t) && isNumeric(first)));
+        if (other) fail(`the elements of an array must have the same type: found \`${renderType(first)}\` and \`${renderType(other)}\``, e.pos,
+          `for a pair of values, declare a tuple: const p: [${tsName(first)}, ${tsName(other)}] = [...];`);
+      }
+      const values = e.items.map(item => emitOwned(item.value, ctx, elem));
+      if (!e.endComments && !e.items.some(i => i.comments || i.after)) return "vec![" + values.join(", ") + "]";
+      const lines = ["vec!["];
+      e.items.forEach((item, i) => {
+        applyComments(lines, item.comments, { pad: "    " });
+        lines.push("    " + values[i] + ",");
+        applyComments(lines, item.after, { pad: "    " });
+      });
+      applyComments(lines, e.endComments, { pad: "    " });
+      return [...lines, "]"].join("\n");
+    }
+    case "Literal":
+      return emitLiteral(e, expected);
+    case "Identifier": {
+      const v = ctx.lookup(e.name);
+      if (v) return v.rustName;
+      if (e.name === "None") return "None";
+      if (e.name === "Some" || e.name === "Ok" || e.name === "Err") fail(`\`${e.name}\` must be called with a value`, e.pos, `${e.name}(value)`);
+      if (ctx.fns.has(e.name)) return rustName(e.name);
+      if (ctx.types.has(e.name)) fail(`\`${e.name}\` is a type, not a value`, e.pos, `to create an instance: new ${e.name}(...)`);
+      return fail(`unknown variable \`${e.name}\``, e.pos, `declare it before use: let ${e.name} = ...;`);
+    }
+    case "MatchExpr":
+      return emitMatch(e, ctx, expected, false);
+    case "ConditionalExpr": {
+      const condition = inferType(e.test, ctx);
+      if (isKnown(condition) && condition.name !== "bool") fail("a ternary condition must be boolean", e.test.pos);
+      const t = expected && isKnown(expected) ? expected : inferType(e, ctx);
+      const branch = (v: Expr) => {
+        if (isKnown(t) && v.kind !== "ConditionalExpr") checkFieldValue(v, t, "ternary branch", ctx);
+        return emitOwned(v, ctx, t);
+      };
+      return `if ${emitExpr(e.test, ctx)} { ${branch(e.then)} } else { ${branch(e.else)} }`;
+    }
+    case "ThisExpr":
+      if (!ctx.currentClass) fail("`this` only exists inside class methods", e.pos);
+      if (ctx.ctorLocals) fail("bare `this` cannot be used in a constructor", e.pos, "access the fields: this.x");
+      return "self";
+    case "BinaryExpr":
+      return emitBinary(e, ctx);
+    case "CastExpr": {
+      const from = inferType(e.value, ctx);
+      const to = resolveType(e.target, ctx.types);
+      if (!isNumeric(from) || !isNumeric(to)) fail("as requires two numeric types", e.pos);
+      return wrap(e.value, ctx, UNARY) + " as " + renderType(to);
+    }
+    case "UnaryExpr": {
+      if (e.op === "+") return emitExpr(e.operand, ctx, expected);
+      const t = inferType(e.operand, ctx);
+      if (e.op === "!" && isKnown(t) && t.name !== "bool") {
+        fail(`\`!\` applies to a boolean, not to \`${renderType(t)}\``, e.pos, "compare explicitly, e.g. `x == 0`");
+      }
+      return `${e.op}${wrap(e.operand, ctx, UNARY, expected)}`;
+    }
+    case "AssignExpr":
+      return fail("an assignment cannot be used as a value", e.pos, "write it as a separate statement");
+    case "MemberExpr":
+      return emitMember(e, ctx);
+    case "CallExpr":
+      return emitCall(e, ctx, expected);
+    case "NewExpr": {
+      if (isCollectionNew(e, ctx)) return emitCollectionNew(e, ctx, expected);
+      if (isMutexNew(e, ctx)) return emitMutexNew(e, ctx);
+      if (ctx.typeOnly.has(e.className)) fail(e.className + " was imported as a type only", e.pos);
+      const info = ctx.types.get(e.className);
+      if (!info) fail(`unknown class \`${e.className}\``, e.pos);
+      if (e.typeArgs?.length && !info.typeParams) fail(`class \`${e.className}\` is not generic`, e.pos);
+      if (info.enumInfo) fail(`\`${e.className}\` is an enum: \`new\` is not allowed`, e.pos, `use a member: ${e.className}.${[...info.enumInfo.members.keys()][0]}`);
+      if (!info.isClass) fail(`\`${e.className}\` is an interface: \`new\` is not allowed`, e.pos, "declare a `class` with a constructor");
+      checkAccess(ctx, info.name, "constructor", e.pos);
+      const { sig, args } = constructorInstance(e, ctx, true, expected);
+      return `${info.name}${turbofish(args, ctx)}::new(${emitArgs(e.args, sig, `new ${e.className}`, e.pos, ctx)})`;
+    }
+  }
+}
+
+/** Check field values before Rust generation, allowing context-typed numeric literals. */
+export function checkFieldValue(value: Expr, expected: Ty, label: string, ctx: Ctx): void {
+  if (value.kind === "ArrayExpr" && expected.name === "Vec") {
+    for (const element of value.items) checkFieldValue(element.value, innerOf(expected), label, ctx);
+    return;
+  }
+  if (value.kind === "ArrayExpr" && expected.name === "Tuple") {
+    if (value.items.length !== expected.args.length)
+      fail(`this tuple has ${expected.args.length} element(s), ${value.items.length} given`, value.pos, `type: ${renderType(expected)}`);
+    value.items.forEach((element, i) => checkFieldValue(element.value, expected.args[i]!, label, ctx));
+    return;
+  }
+  const actual = inferType(value, ctx);
+  if (!isKnown(actual) || expected.trait) return;
+  const union = ctx.types.get(expected.name);
+  if (union?.unionInfo && unionVariantOf(union, actual.name)) return;
+  if (value.kind === "UnaryExpr" && (value.op === "-" || value.op === "+") && value.operand.kind === "Literal")
+    return checkFieldValue(value.operand, expected, label, ctx);
+  if (value.kind === "Literal" && isNumeric(expected) &&
+      (isInt(actual) || (isFloat(actual) && isFloat(expected)))) return;
+  if (value.kind === "CallExpr" && value.callee.kind === "Identifier" && value.args[0] &&
+      ["Some", "Ok", "Err"].includes(value.callee.name) && actual.name === expected.name) {
+    return checkFieldValue(value.args[0], innerOf(expected, value.callee.name === "Err" ? 1 : 0), label, ctx);
+  }
+  if (actual.name !== expected.name || (fullyKnown(actual) && renderType(actual) !== renderType(expected)))
+    fail(`mismatched types for ${label}: expected ${renderType(expected)}, found ${renderType(actual)}`, value.pos);
+}
+
+function emitFieldValue(value: Expr, field: FieldInfo, label: string, ctx: Ctx): string {
+  // A copied optional property already has its outer Option wrapper.
+  const optionalSource = value.kind === "MemberExpr" &&
+    ctx.types.get(inferType(value.object, ctx).name)?.fields.get(value.property)?.optional;
+  const optionValue = field.boxedLink && inferType(value, ctx).name === "Option";
+  const wrapSome = field.optional && !optionalSource && !optionValue;
+  const expected = wrapSome ? innerOf(field.ty) : field.ty;
+  checkFieldValue(value, expected, label, ctx);
+  if (field.boxedLink) {
+    const child = value.kind === "CallExpr" && value.callee.kind === "Identifier" && value.callee.name === "Some"
+      ? value.args[0] : value;
+    if (child?.kind === "Identifier" && ctx.reused.has(child))
+      fail("shared recursive link " + label, child.pos, "each child must have a single owner");
+  }
+  const code = emitOwned(value, ctx, expected);
+  if (field.boxedLink && code !== "None") return wrapSome ? `Some(Box::new(${code}))` : `${code}.map(Box::new)`;
+  return wrapSome ? `Some(${code})` : code;
+}
+
+type ObjectLiteral = Extract<Expr, { kind: "ObjectExpr" }>;
+
+function emitObject(e: ObjectLiteral, ctx: Ctx, expected?: Ty): string {
+  const info = expected && ctx.types.get(expected.name);
+  if (info?.unionInfo) return emitVariant(e, info, ctx);
+  if (!info || info.isTrait || info.isClass)
+    fail("an object literal needs an interface of fields", e.pos,
+      info?.isClass ? `use new ${info.name}(...)` : "give the type: const user: User = { ... };");
+  return structLiteral(e, info.name, info.name, info.fields, info.tags, ctx);
+}
+
+/** `{ kind: "circle", r: 1 }` where a `Shape` is expected: the tag selects the variant. */
+function emitVariant(e: ObjectLiteral, info: import("./context.js").TypeInfo, ctx: Ctx): string {
+  const u = info.unionInfo!;
+  const tags = [...u.variants.keys()].map(t => JSON.stringify(t)).join(", ");
+  const tagField = e.fields.find(f => f.name === u.tag);
+  if (!tagField) fail(`missing tag field: ${info.name}.${u.tag}`, e.pos, `add ${u.tag}: one of ${tags}`);
+  const tag = tagField.value;
+  if (tag.kind !== "Literal" || tag.litKind !== "string") fail(`the tag \`${u.tag}\` must be a string literal`, tag.pos, `one of ${tags}`);
+  const variant = u.variants.get(String(tag.value));
+  if (!variant) fail(`${JSON.stringify(tag.value)} is not a tag of \`${info.name}\``, tag.pos, `tags: ${tags}`);
+  u.constructed.add(variant.variant);
+  const path = `${info.name}::${variant.variant}`;
+  if (variant.struct) {
+    const member = ctx.types.get(variant.struct)!;
+    return `${path}(${structLiteral(e, variant.struct, variant.struct, member.fields, member.tags, ctx)})`;
+  }
+  return structLiteral(e, path, path, variant.fields, new Map([[u.tag, variant.tagValue]]), ctx);
+}
+
+/** `Name { a: x, b: y }`. Tag fields (string literal types) are checked, then left out of the Rust value. */
+function structLiteral(e: ObjectLiteral, path: string, label: string, fields: Map<string, FieldInfo>, tags: Map<string, string> | undefined, ctx: Ctx): string {
+  // Preserve evaluation order, including moves and calls with side effects.
+  const remaining = new Map(fields);
+  const entries: { code?: string; field?: ObjectLiteral["fields"][number] }[] = e.fields.map(f => {
+    const tag = tags?.get(f.name);
+    if (tag !== undefined) {
+      if (f.value.kind !== "Literal" || f.value.value !== tag) fail(`\`${label}.${f.name}\` must be ${JSON.stringify(tag)}`, f.value.pos);
+      return { field: f };
+    }
+    const field = remaining.get(f.name);
+    if (!field) fail(`unknown field: ${label}.${f.name}`, f.pos, "available fields: " + ([...fields.keys()].join(", ") || "(none)"));
+    remaining.delete(f.name);
+    const name = rustName(f.name);
+    const value = emitFieldValue(f.value, field, label + "." + f.name, ctx);
+    return { field: f, code: name === value ? name : `${name}: ${value}` };
+  });
+  for (const [name, field] of remaining) {
+    if (!field.optional) fail(`missing required field: ${label}.${name}`, e.pos, `add ${name}: ...`);
+    entries.push({ code: rustName(name) + ": None" });
+  }
+  const codes = entries.flatMap(x => (x.code === undefined ? [] : [x.code]));
+  if (!e.endComments && !e.fields.some(f => f.comments || f.after) && codes.every(v => !v.includes("\n")))
+    return codes.length ? `${path} { ${codes.join(", ")} }` : path;
+  const lines = [path + " {"];
+  for (const { code, field } of entries) {
+    applyComments(lines, field?.comments, { pad: "    " });
+    if (code !== undefined) lines.push(indent(code) + ",");
+    applyComments(lines, field?.after, { pad: "    " });
+  }
+  applyComments(lines, e.endComments, { pad: "    " });
+  return [...lines, "}"].join("\n");
+}
+
+function emitLiteral(e: Literal, expected?: Ty): string {
+  if (e.litKind === "string") return `String::from(${rustStringLiteral(String(e.value))})`;
+  if (e.litKind === "boolean") return String(e.value);
+  let raw = e.raw;
+  if (raw.startsWith(".")) raw = "0" + raw;
+  if (raw.endsWith(".")) raw += "0";
+  if (expected && isFloat(expected) && !isFloatLiteral(e) && /^[0-9_]+$/.test(raw)) raw += ".0";
+  return raw;
+}
+
+export function cheapDefault(e: Expr): boolean {
+  return e.kind === "Literal" && e.litKind !== "string";
+}
+
+function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
+  const option = inferType(left, ctx);
+  if (option.name !== "Option")
+    fail("the value on the left of ?? must be optional", left.pos, "use an optional field or an Option<T>");
+  const fallback = inferType(right, ctx);
+  const inner = innerOf(option);
+  const keepOption = fallback.name === "Option" && inner.name !== "Option";
+  const expected = !isKnown(inner) ? fallback : keepOption ? option : inner;
+  checkFieldValue(right, expected, "the default value of ??", ctx);
+  const source = emitOwned(left, ctx);
+  const other = emitOwned(right, ctx, expected);
+  if (cheapDefault(right)) {
+    const receiver = precOf(left, ctx) < ATOM ? `(${source})` : source;
+    return `${receiver}.unwrap_or(${other})`;
+  }
+  // Evaluate the fallback only on None. A match keeps any Rust `?` in the enclosing function.
+  const present = keepOption ? "Some(value)" : "value";
+  return `match ${source} { Some(value) => ${present}, None => ${other} }`;
+}
+
+function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
+  if (e.op === "??") return emitCoalesce(e.left, e.right, ctx);
+  // `s.kind === "circle"` → `matches!(s, Shape::Circle { .. })`
+  const test = tagTest(e, ctx);
+  if (test) return `${test.negated ? "!" : ""}matches!(${emitExpr(test.access.object, ctx)}, ${plainPattern(test.access.name, test.variant)})`;
+  if (isStringConcat(e, ctx)) {
+    if (e.op === "+") return `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
+  }
+  const op = e.op === "===" ? "==" : e.op === "!==" ? "!=" : e.op;
+  const p = PREC[e.op] ?? ATOM;
+  const lt = inferType(e.left, ctx);
+  const rt = inferType(e.right, ctx);
+
+  if (["+", "-", "*", "/", "%"].includes(op)) {
+    for (const t of [lt, rt]) {
+      if (t.name === "Option") fail(`optional value in a ${op} operation`, e.pos,
+        "give a default value with ??, for example (value ?? 0)");
+      if (isKnown(t) && !isNumeric(t)) fail(`operator ${op} requires numbers`, e.pos);
+    }
+  }
+  if (lt.enum || rt.enum) {
+    if (!["==", "!=", "===", "!=="].includes(e.op)) {
+      fail(`operator ${e.op} does not apply to an enum`, e.pos, "compare enum values with === or !==");
+    }
+    const [en, other] = lt.enum ? [lt, rt] : [rt, lt];
+    if (isKnown(other) && other.name !== en.name) {
+      fail(`comparison between enum \`${en.name}\` and \`${renderType(other)}\``, e.pos, `compare with a member: ${en.name}.${[...(ctx.types.get(en.name)?.enumInfo?.members.keys() ?? [])][0] ?? "X"}`);
+    }
+  }
+  if (COMPARISON.has(e.op) && lt.name === rt.name) {
+    requireBound(lt, ["==", "!="].includes(op) ? "PartialEq" : "PartialOrd", ctx);
+  }
+  if ((e.op === "&&" || e.op === "||") && ((isKnown(lt) && lt.name !== "bool") || (isKnown(rt) && rt.name !== "bool"))) {
+    fail(`\`${e.op}\` applies to booleans`, e.pos, "compare explicitly, e.g. `x != 0`");
+  }
+  if (isNumeric(lt) && isNumeric(rt) && lt.name !== rt.name && e.left.kind !== "Literal" && e.right.kind !== "Literal") {
+    fail(`operation \`${e.op}\` between \`${lt.name}\` and \`${rt.name}\``, e.pos, "Rust does not mix numeric types: use the same type on both sides");
+  }
+
+  // Comparing a string with a literal: `s == "abc"` without allocating.
+  const side = (x: Expr, other: Ty, minPrec: number): string => {
+    if (x.kind === "Literal" && x.litKind === "string" && COMPARISON.has(e.op) && isString(other)) return rustStringLiteral(String(x.value));
+    return wrap(x, ctx, minPrec, isNumeric(other) ? other : undefined);
+  };
+  const leftMin = COMPARISON.has(e.op) ? p + 1 : p;
+  return `${side(e.left, rt, leftMin)} ${op} ${side(e.right, lt, p + 1)}`;
+}
+
+function checkAccess(ctx: Ctx, owner: string, member: string, pos: number): void {
+  if (ctx.currentClass?.name !== owner && ctx.types.get(owner)?.privateMembers.has(member))
+    fail("access to a private member: " + owner + "." + member, pos);
+}
+
+function isRecursiveLink(e: Expr, ctx: Ctx): boolean {
+  return e.kind === "MemberExpr" && !!ctx.types.get(inferType(e.object, ctx).name)?.fields.get(e.property)?.boxedLink;
+}
+
+function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
+  const field = rustName(e.property);
+  // this.x
+  if (e.object.kind === "ThisExpr") {
+    const cls = ctx.currentClass;
+    if (!cls) return fail("`this` only exists inside class methods", e.object.pos);
+    if (!cls.fields.has(e.property)) {
+      const hint = cls.methods.has(e.property) ? `it is a method: call it with this.${e.property}()` : `fields of ${cls.name}: ${[...cls.fields.keys()].join(", ") || "(none)"}`;
+      fail(`class \`${cls.name}\` has no field \`${e.property}\``, e.pos, hint);
+    }
+    if (ctx.ctorLocals) {
+      if (!ctx.ctorLocals.has(e.property)) fail(`\`this.${e.property}\` is read before it is initialized`, e.pos, `assign this.${e.property} = ... first`);
+      return field;
+    }
+    return `self.${field}`;
+  }
+  const narrowed = narrowedField(e, ctx);
+  if (narrowed) return narrowed.rustName;
+  const access = tagAccess(e, ctx);
+  const subject = e.object.kind === "Identifier" ? e.object.name : "x";
+  if (access) {
+    fail(`the tag \`${e.property}\` of \`${access.name}\` can only be compared or switched on`, e.pos,
+      `switch (${subject}.${e.property}) { case ${JSON.stringify([...access.union.variants.keys()][0])}: ... } or if (${subject}.${e.property} === ...)`);
+  }
+  const member = enumMember(e, ctx);
+  if (member) {
+    const code = enumVariant(e, member.owner, member.info);
+    member.info.constructed.add(e.property);
+    return code;
+  }
+  if (e.object.kind === "Identifier" && !ctx.lookup(e.object.name) && ctx.types.has(e.object.name)) {
+    fail(`\`${e.object.name}.${e.property}\`: static fields are not supported`, e.pos, "use a `static` method");
+  }
+  const objTy = inferType(e.object, ctx);
+  const obj = wrap(e.object, ctx, ATOM);
+  checkAccess(ctx, objTy.name, e.property, e.pos);
+  if (e.property === "length" && isString(objTy)) return `${obj}.encode_utf16().count() as i32`;
+  if (e.property === "length" && objTy.name === "Vec") return `${obj}.len() as i32`;
+  if (objTy.name === "Tuple") {
+    if (e.property !== "length") fail(`a tuple has no property \`${e.property}\``, e.pos, "read an element: t[0]");
+    return String(objTy.args.length);
+  }
+  if (isCollection(objTy)) {
+    if (e.property !== "size") fail(`unknown property \`${e.property}\``, e.pos, "a Map or a Set exposes `size`");
+    return `${obj}.len() as i32`;
+  }
+  const info = ctx.types.get(objTy.name);
+  const tagValue = info?.tags?.get(e.property);
+  if (tagValue !== undefined) fail(`\`${info!.name}.${e.property}\` is a tag: its value is always ${JSON.stringify(tagValue)}`, e.pos);
+  if (info?.unionInfo) {
+    const tag = info.unionInfo.tag;
+    fail(`\`${info.name}\` has no field \`${e.property}\` before narrowing`, e.pos,
+      `narrow it first: switch (${subject}.${tag}) { case ${JSON.stringify([...info.unionInfo.variants.keys()][0])}: ... }, or if (${subject}.${tag} === ...)` +
+      (e.object.kind === "Identifier" ? "" : `; narrowing needs a local variable: const s = ...;`));
+  }
+  if (info && !info.fields.has(e.property)) {
+    const hint = info.methods.has(e.property) ? `it is a method: ${e.property}()` : `fields of ${info.name}: ${[...info.fields.keys()].join(", ") || "(none)"}`;
+    fail(`\`${info.name}\` has no field \`${e.property}\``, e.pos, hint);
+  }
+  const place = `${obj}.${field}`;
+  return !storage && info?.fields.get(e.property)?.boxedLink ? place + ".as_deref().cloned()" : place;
+}
+
+// ---------- calls ----------
+
+const CONSOLE: Record<string, string> = { log: "println!", info: "println!", debug: "println!", error: "eprintln!", warn: "eprintln!" };
+
+/** TS string methods → Rust (anything else is snake_cased: toString → to_string). */
+const STRING_METHODS: Record<string, (recv: string) => string> = {
+  toUpperCase: (r) => `${r}.to_uppercase()`,
+  toLowerCase: (r) => `${r}.to_lowercase()`,
+  trim: (r) => `${r}.trim().to_string()`,
+};
+
+/** Signature of the called function/method, when known. */
+export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
+  const c = e.callee;
+  if (c.kind === "Identifier") {
+    const local = ctx.lookup(c.name);
+    if (local) return closureSig(local.ty);
+    const fn = ctx.fns.get(c.name);
+    if (!fn && c.name === "assert") return { params: [], ret: UNIT };
+    if (isSpawn(e, ctx)) return spawnSig(e, ctx);
+    if (!fn && (c.name === "parseInt" || c.name === "tryInto"))
+      return { params: [], ret: ty("Result", integerTarget(e, c.name, ctx), STRING) };
+    if (fn?.typeParams) return instantiate(fn, fn.typeParams, e, ctx, inferType).sig;
+    const arg = e.args[0];
+    const argTy = arg ? inferType(arg, ctx) : UNKNOWN;
+    if (c.name === "Some") return { params: [], ret: ty("Option", argTy) };
+    if (c.name === "Ok") return { params: [], ret: ty("Result", argTy, UNKNOWN) };
+    if (c.name === "Err") return { params: [], ret: ty("Result", UNKNOWN, argTy) };
+    return ctx.fns.get(c.name);
+  }
+  if (c.kind !== "MemberExpr") return undefined;
+  const from = arrayFrom(e, ctx);
+  if (from) return { params: [], ret: ty("Vec", iterSource(from, ctx)?.item ?? UNKNOWN) };
+  const recvTy = inferType(c.object, ctx);
+  if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
+  if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
+  if (recvTy.name === "Vec") {
+    if (c.property === "includes") return { params: [], ret: BOOL };
+    if (c.property === "join") return { params: [], ret: STRING };
+    if (["filter", "slice", "sort"].includes(c.property)) return { params: [], ret: recvTy };
+    if (["some", "every"].includes(c.property)) return { params: [], ret: BOOL };
+    if (c.property === "find") return { params: [], ret: ty("Option", innerOf(recvTy)) };
+    if (c.property === "findIndex") return { params: [], ret: I32 };
+    if (c.property === "forEach") return { params: [], ret: UNIT };
+    if (c.property === "reduce") return { params: [], ret: e.args[1] ? inferType(e.args[1], ctx) : innerOf(recvTy) };
+    if (c.property === "map" && e.args[0]) {
+      const result = e.args[0].kind === "ArrowExpr" ? callbackType(e.args[0], [innerOf(recvTy), I32], ctx)
+        : closureSig(inferType(e.args[0], ctx))?.ret ?? UNKNOWN;
+      return { params: [], ret: ty("Vec", result) };
+    }
+  }
+  const wrapper = WRAPPER_METHODS[c.property];
+  if (wrapper && (recvTy.name === "Option" || recvTy.name === "Result")) {
+    return { params: [], ret: wrapper.ret(recvTy) };
+  }
+  if (c.object.kind === "Identifier" && c.object.name === "console" && !ctx.lookup("console")) return { params: [], ret: UNIT };
+  if (c.object.kind === "Identifier" && !ctx.lookup(c.object.name) && ctx.types.has(c.object.name)) {
+    return ctx.types.get(c.object.name)?.methods.get(c.property);
+  }
+  if (isString(recvTy)) {
+    if (["split", "chars"].includes(c.property)) return { params: [], ret: ty("Vec", STRING) };
+    if (Object.hasOwn(STRING_METHODS, c.property) || ["toString", "slice", "charAt"].includes(c.property))
+      return { params: [], ret: STRING };
+  }
+  return methodSig(recvTy, c.property, ctx);
+}
+
+function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx): string {
+  if (args.length > sig.params.length || sig.params.slice(args.length).some(p => !p.input)) {
+    const expected = sig.params.map((p) => `${p.name}: ${renderType(p.ty)}`).join(", ");
+    fail(`${what} expects ${sig.params.length} argument(s), ${args.length} given`, pos, `signature: (${expected})`);
+  }
+  const borrowed = new Map<string, "ref" | "mut">();
+  return sig.params.map((p, i) => {
+    const a = args[i];
+    if (!a || (a.kind === "Identifier" && a.name === "undefined" && !ctx.lookup(a.name))) {
+      if (!p.input) fail("missing required argument " + p.name, a?.pos ?? pos);
+      return "None";
+    }
+    if (p.input) {
+      const actual = inferType(a, ctx);
+      if (actual.name === "Option" && p.input.name !== "Option") {
+        const option = ty("Option", p.input);
+        checkFieldValue(a, option, p.name, ctx);
+        return emitOwned(a, ctx, option);
+      }
+      checkFieldValue(a, p.input, p.name, ctx);
+      return "Some(" + emitOwned(a, ctx, p.input) + ")";
+    }
+    if (p.ty.name === "Fn") {
+      if (a.kind === "ArrowExpr") return emitClosure(a, ctx, p.ty);
+      const actual = inferType(a, ctx);
+      if (renderType(actual) !== renderType(p.ty)) fail("incompatible callback signature", a.pos);
+      return "&" + emitExpr(a, ctx);
+    }
+    const root = rootVar(a, ctx);
+    if (p.genericRef !== undefined) checkFieldValue(a, p.ty, p.name, ctx);
+    const prior = root && borrowed.get(root.name);
+    if (prior === "mut" || (prior && p.mode === "mut"))
+      fail("conflicting borrows of " + root?.name, a.pos, "use two separate variables");
+    if (!p.mode || p.mode === "owned") return emitOwned(a, ctx, p.ty);
+    if (p.genericRef && isString(p.ty) && a.kind === "Identifier" && ctx.lookup(a.name)?.mode === "ref")
+      return "&" + emitExpr(a, ctx) + ".to_owned()";
+    if (!p.genericRef && p.mode === "ref" && isString(p.ty) && a.kind === "Literal" && a.litKind === "string")
+      return rustStringLiteral(String(a.value));
+    if (p.mode === "mut" && root && !root.mutable)
+      fail("cannot modify a constant: " + root.name, a.pos, "declare it with let");
+    if (root && a.kind === "Identifier") {
+      borrowed.set(root.name, p.mode);
+    }
+    const code = wrap(a, ctx, UNARY, p.ty);
+    const mode = a.kind === "Identifier" ? varOf(a, ctx)?.mode : a.kind === "MemberExpr" ? narrowedField(a, ctx)?.mode : undefined;
+    if (p.ty.trait) {
+      const actual = inferType(a, ctx);
+      checkImplementation(actual, p.ty, a.pos, ctx);
+      if (actual.trait && mode !== "ref" && mode !== "mut")
+        return code + (p.mode === "mut" ? ".as_mut()" : ".as_ref()");
+    }
+    if (mode === "ref" || mode === "mut" || a.kind === "ThisExpr") return code;
+    return (p.mode === "mut" ? "&mut " : "&") + code;
+  }).join(", ");
+}
+
+// Limit fusion to arithmetic and comparisons without calls, writes or indexing.
+// Keeping other callbacks eager preserves their observable evaluation order.
+function pureStage(e: CallExpr, ctx: Ctx): boolean {
+  const c = e.callee, a = e.args[0];
+  if (c.kind !== "MemberExpr" || !["map", "filter"].includes(c.property) ||
+      a?.kind !== "ArrowExpr" || a.body.kind === "Block") return false;
+  const src = inferType(c.object, ctx);
+  if (src.name !== "Vec" || !isCopy(innerOf(src))) return false;
+  const pure = (v: Expr): boolean => {
+    if (v.kind === "Identifier" || v.kind === "Literal") return true;
+    if (v.kind === "UnaryExpr") return pure(v.operand);
+    if (v.kind !== "BinaryExpr" || v.op === "??") return false;
+    if ((v.op === "/" || v.op === "%") && (v.right.kind !== "Literal" || Number(v.right.value) <= 0)) return false;
+    return pure(v.left) && pure(v.right);
+  };
+  return pure(a.body);
+}
+
+function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
+  const c = e.callee;
+
+  if (c.kind === "Identifier") {
+    if (isSpawn(e, ctx)) return emitSpawn(e, ctx);
+    if (!ctx.lookup(c.name) && !ctx.fns.has(c.name) && c.name === "test")
+      fail("test must be declared at the top level", c.pos);
+    if (!ctx.lookup(c.name) && !ctx.fns.has(c.name) && c.name === "assert") {
+      const [condition, message] = e.args;
+      if (!condition || e.args.length > 2 || e.typeArgs)
+        fail("assert expects a condition and an optional message", c.pos);
+      if (inferType(condition, ctx).name !== "bool") fail("assert requires a boolean condition", condition.pos);
+      if (message && !isString(inferType(message, ctx))) fail("assert message must be a string", message.pos);
+      const detail = message ? ', "{}", ' + emitExpr(message, ctx) : "";
+      return `assert!(${emitExpr(condition, ctx)}${detail})`;
+    }
+    if (!ctx.lookup(c.name) && !ctx.fns.has(c.name) && (c.name === "parseInt" || c.name === "tryInto"))
+      return emitIntegerConversion(e, c.name, ctx);
+    if (e.typeArgs && (!ctx.fns.get(c.name)?.typeParams || ctx.lookup(c.name)))
+      fail("function " + c.name + " is not generic", c.pos);
+    const local = ctx.lookup(c.name);
+    if (local) {
+      const fn = closureSig(local.ty);
+      if (!fn) fail(`\`${c.name}\` is a variable, not a function`, c.pos);
+      return `${local.rustName}(${emitArgs(e.args, fn, c.name, e.pos, ctx)})`;
+    }
+    if (c.name === "Some" || c.name === "Ok" || c.name === "Err") return emitConstructor(c.name, e, ctx, expected);
+    if (c.name === "None") fail("`None` is not called", c.pos, "just write `None`");
+    const sig = ctx.fns.get(c.name);
+    if (!sig) {
+      if (ctx.types.has(c.name)) fail(`\`${c.name}\` is a type`, c.pos, `to create an instance: new ${c.name}(...)`);
+      fail(`unknown function \`${c.name}\``, c.pos, "declare it in the file: function f(...) { ... }");
+    }
+    const instance = instantiate(sig, sig.typeParams, e, ctx, inferType, true, expected);
+    const path = rustName(c.name) + turbofish(instance.args, ctx);
+    return `${path}(${emitArgs(e.args, instance.sig, `\`${c.name}\``, e.pos, ctx)})`;
+  }
+
+  if (c.kind !== "MemberExpr") return fail("this call is not supported", e.pos);
+
+  // console.log(a, b) → println!("{} {}", a, b)
+  if (c.object.kind === "Identifier" && c.object.name === "console" && !ctx.lookup("console")) {
+    const mac = CONSOLE[c.property];
+    if (!mac) fail(`\`console.${c.property}\` is not supported`, c.pos, "use console.log or console.error");
+    if (e.args.length === 0) return `${mac}()`;
+    const parts: Part[] = [];
+    e.args.forEach((a, i) => {
+      if (i > 0) parts.push({ text: " " });
+      parts.push(...concatParts(a, ctx));
+    });
+    return `${mac}(${buildFormat(parts, ctx)})`;
+  }
+
+  const from = arrayFrom(e, ctx);
+  if (from) return emitArrayFrom(from, e.pos, ctx);
+
+  // Type.staticMethod(...)
+  if (c.object.kind === "Identifier" && !ctx.lookup(c.object.name) && ctx.types.has(c.object.name)) {
+    if (ctx.typeOnly.has(c.object.name)) fail(c.object.name + " was imported as a type only", c.pos);
+    const info = ctx.types.get(c.object.name);
+    checkAccess(ctx, c.object.name, c.property, c.pos);
+    const m = info?.methods.get(c.property);
+    if (!info || !m) return fail(`\`${c.object.name}\` has no method \`${c.property}\``, c.pos);
+    if (m.receiver !== "none") fail(`\`${c.property}\` is not a static method`, c.pos, `call it on an instance: obj.${c.property}()`);
+    return `${info.name}::${rustName(c.property)}(${emitArgs(e.args, m, `\`${info.name}.${c.property}\``, e.pos, ctx)})`;
+  }
+
+  checkChaining(c, ctx);
+  const objTy = c.object.kind === "ThisExpr" ? (ctx.currentClass ? ty(ctx.currentClass.name) : UNKNOWN) : inferType(c.object, ctx);
+  if (c.object.kind === "ThisExpr" && ctx.ctorLocals) fail("calling a method in the constructor is not supported", c.pos);
+  const consumes = ["Option", "Result"].includes(objTy.name) && consumingMethods.has(c.property);
+  const source = c.object;
+  const fused = source.kind === "CallExpr" && pureStage(e, ctx) && pureStage(source, ctx);
+  const slice = objTy.name === "Vec" && source.kind === "CallExpr" && source.callee.kind === "MemberExpr" &&
+    source.callee.property === "slice" && source.callee.object.kind === "Identifier" &&
+    inferType(source.callee.object, ctx).name === "Vec" && !mutators.has(c.property) ? source.callee.object : undefined;
+  const recv = fused && source.kind === "CallExpr" ? emitCall(source, ctx, undefined, true)
+    : slice && source.kind === "CallExpr" ? emitSlice(source, emitExpr(slice, ctx), innerOf(objTy), ctx, true)
+    : !consumes && c.object.kind === "MemberExpr" && isRecursiveLink(c.object, ctx)
+    ? emitMember(c.object, ctx, true) : consumes ? emitOwned(c.object, ctx) : wrap(c.object, ctx, ATOM);
+  if (objTy.name === "Mutex") return emitMutexCall(e, c, recv, objTy, ctx);
+  if (objTy.name === "JoinHandle") {
+    if (c.property !== "join") fail(`a thread handle has no method \`${c.property}\``, c.pos, "available method: join");
+    return emitJoin(e, c, ctx);
+  }
+  if (objTy.name === "Vec" && ["map", "filter", "includes", "join", "some", "every", "find", "findIndex", "forEach", "sort", "slice", "reduce"].includes(c.property))
+    return emitArrayMethod(e, c, recv, innerOf(objTy), ctx, expected, fused, iterator, !!slice);
+
+  if (isString(objTy)) {
+    if (["split", "chars", "slice", "charAt"].includes(c.property))
+      return emitStringOperation(e, c.property, recv, ctx);
+    const mapped = Object.hasOwn(STRING_METHODS, c.property) ? STRING_METHODS[c.property] : undefined;
+    if (mapped && e.args.length === 0) return mapped(recv);
+  }
+
+  if (objTy.name === "Option" || objTy.name === "Result") return emitWrapperMethod(e, c, objTy, recv, ctx);
+  if (c.property === "try") {
+    fail("`.try()` applies to an `Option` or `Result` value", c.pos, isKnown(objTy) ? `here the value has type \`${renderType(objTy)}\`` : undefined);
+  }
+
+  const info = ctx.types.get(objTy.name);
+  if (info) {
+    checkAccess(ctx, objTy.name, c.property, c.pos);
+    const m = methodSig(objTy, c.property, ctx);
+    if (m) linkBounds(info.methods.get(c.property)!, info.typeParams, objTy.args, ctx);
+    if (!m) {
+      const known = [...info.methods.keys()].join(", ") || "(none)";
+      fail(`\`${info.name}\` has no method \`${c.property}\``, c.pos, `methods of ${info.name}: ${known}`);
+    }
+    if (m.receiver === "none") fail(`\`${c.property}\` is static`, c.pos, `call it on the type: ${info.name}.${c.property}()`);
+    const root = rootVar(c.object, ctx);
+    if (m.receiver === "mut" && root && !root.mutable) {
+      fail(`\`${c.property}()\` modifies \`${root.name}\`, which is a constant`, c.pos, `declare it with \`let ${root.name}\` instead of \`const\``);
+    }
+    return `${recv}.${rustName(c.property)}(${emitArgs(e.args, m, `\`${c.property}\``, e.pos, ctx)})`;
+  }
+
+  const root = rootVar(c.object, ctx);
+  if (mutators.has(c.property) && root && !root.mutable)
+    fail("cannot modify a constant: " + root.name, c.pos, "declare it with let");
+
+  if (isCollection(objTy)) return emitCollectionCall(e, c, recv, objTy, ctx, ctx.discarded === e);
+
+  // Method of a standard type: name converted to snake_case (toString → to_string).
+  if (objTy.name === "Vec" && c.property === "push") {
+    if (e.args.length !== 1) fail("push expects a value", e.pos);
+    return recv + ".push(" + emitOwned(e.args[0]!, ctx, objTy.args[0]) + ")";
+  }
+  return `${recv}.${rustName(c.property)}(${e.args.map((a) => emitOwned(a, ctx)).join(", ")})`;
+}
+
+function integerTarget(e: CallExpr, name: string, ctx: Ctx): Ty {
+  if (!e.typeArgs && name === "parseInt") return I32;
+  if (e.typeArgs?.length !== 1) fail(name + " expects one integer type argument", e.pos);
+  const t = resolveType(e.typeArgs[0]!, ctx.types);
+  if (!isInt(t)) fail(name + " requires an integer target", e.pos);
+  return t;
+}
+
+function emitIntegerConversion(e: CallExpr, name: string, ctx: Ctx): string {
+  const target = integerTarget(e, name, ctx).name;
+  const [arg, radix] = e.args;
+  if (!arg || e.args.length > (name === "parseInt" ? 2 : 1)) fail("wrong number of arguments for " + name, e.pos);
+  const source = inferType(arg, ctx);
+  if (name === "tryInto") {
+    if (!isInt(source)) fail("tryInto expects an integer", arg.pos);
+    return `<${source.name} as std::convert::TryInto<${target}>>::try_into(${emitExpr(arg, ctx)}).map_err(|err| err.to_string())`;
+  }
+  if (!isString(source)) fail("parseInt expects a string", arg.pos);
+  if (radix && !isInt(inferType(radix, ctx))) fail("the radix must be an integer", radix.pos);
+  const text = wrap(arg, ctx, ATOM);
+  if (!radix) return `${text}.trim().parse::<${target}>().map_err(|err| err.to_string())`;
+  return `{
+    let (text, radix) = (&${text}, ${wrap(radix, ctx, UNARY)} as i128);
+    if (2..=36).contains(&radix) {
+        ${target}::from_str_radix(text.trim(), radix as u32).map_err(|err| err.to_string())
+    } else {
+        Err(String::from("radix must be between 2 and 36"))
+    }
+}`;
+}
+
+function emitStringOperation(e: CallExpr, method: string, recv: string, ctx: Ctx): string {
+  const [a, b] = e.args;
+  if (e.args.length > (method === "chars" ? 0 : method === "charAt" ? 1 : 2))
+    fail("wrong number of arguments for " + method, e.pos);
+  const index = (arg: Expr) => {
+    if (!isInt(inferType(arg, ctx))) fail(method + " expects integer indices", arg.pos);
+    return wrap(arg, ctx, UNARY) + " as i128";
+  };
+  if (method === "chars") return `${recv}.chars().map(|c| c.to_string()).collect::<Vec<String>>()`;
+  if (method === "split") {
+    if (!a || !isString(inferType(a, ctx))) fail("split expects a string separator", e.pos);
+    const limit = b ? index(b) + " as u32 as usize" : "usize::MAX";
+    return `{
+    let (text, sep, limit) = (&${recv}, &${wrap(a, ctx, UNARY)}, ${limit});
+    if sep.is_empty() {
+        text.encode_utf16().take(limit).map(|u| String::from_utf16_lossy(&[u])).collect::<Vec<String>>()
+    } else {
+        text.split(&sep[..]).take(limit).map(String::from).collect::<Vec<String>>()
+    }
+}`;
+  }
+  // String indices in TypeScript count UTF-16 units. Rust strings cannot
+  // represent a lone surrogate, so replace a split pair with U+FFFD.
+  if (method === "charAt") return `{
+    let (text, i) = (&${recv}, ${a ? index(a) : "0i128"});
+    <usize as std::convert::TryFrom<i128>>::try_from(i).ok().and_then(|n| text.encode_utf16().nth(n)).map(|u| String::from_utf16_lossy(&[u])).unwrap_or_default()
+}`;
+  return `{
+    let (text, start, end) = (&${recv}, ${a ? index(a) : "0i128"}, ${b ? index(b) : "i128::MAX"});
+    let len = text.encode_utf16().count() as i128;
+    let bound = |i: i128| if i < 0 { (len + i).max(0) as usize } else { i.min(len) as usize };
+    let from = bound(start);
+    let units = text.encode_utf16().skip(from).take(bound(end).saturating_sub(from)).collect::<Vec<_>>();
+    String::from_utf16_lossy(&units)
+}`;
+}
+
+// ---------- array callbacks ----------
+
+function closureSig(t: Ty): FnSig | undefined {
+  if (t.name !== "Fn") return;
+  return { ret: t.args.at(-1)!, params: t.args.slice(0, -1).map((ty, i) =>
+    ({ name: "arg" + i, ty, mode: isCopy(ty) ? undefined : "ref" })) };
+}
+
+export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty): string {
+  const sig = expected && closureSig(expected);
+  const types = sig ? sig.params.map(p => p.ty) : arrow.params.map(p =>
+    p.type ? resolveType(p.type, ctx.types) : fail("annotate the closure parameter " + p.name, p.pos));
+  const result = sig?.ret ?? callbackType(arrow, types, ctx, true);
+  const params = types.map((t, i) => {
+    const p = arrow.params[i];
+    const name = p && usesName(arrow.body, p.name) ? rustName(p.name) : "_";
+    return name + ": " + (isCopy(t) ? renderType(t) : isString(t) ? "&str" : "&" + renderType(t));
+  });
+  const body = callbackScope(arrow, types, ctx, () => arrow.body.kind === "Block"
+    ? "{\n" + indent(ctx.emitArmBlock!(arrow.body, result).join("\n")) + "\n}"
+    : arrow.body.kind === "AssignExpr" ? emitAssign(arrow.body, ctx) : emitOwned(arrow.body, ctx, result));
+  return "|" + params.join(", ") + "| " + body;
+}
+
+function callbackScope<T>(arrow: ArrowExpr, types: Ty[], ctx: Ctx, fn: () => T): T {
+  if (arrow.params.length > types.length) fail("too many callback parameters (check the value and index)", arrow.pos);
+  ctx.pushScope();
+  try {
+    arrow.params.forEach((p, i) => {
+      const t = types[i]!;
+      if (p.type && renderType(resolveType(p.type, ctx.types)) !== renderType(t))
+        fail("mismatched parameter type, expected type: " + renderType(t), p.pos);
+      ctx.declare(p.name, { rustName: rustName(p.name), ty: t, mutable: false, mode: isCopy(t) ? undefined : "ref" });
+    });
+    return fn();
+  } finally {
+    ctx.popScope();
+  }
+}
+
+export function callbackType(arrow: ArrowExpr, types: Ty[], ctx: Ctx, allowVoid = false): Ty {
+  return callbackScope(arrow, types, ctx, () => {
+    let value: Expr;
+    if (arrow.body.kind === "Block") {
+      const tail = arrow.body.body.at(-1);
+      if (allowVoid && (tail?.kind !== "ReturnStmt" || !tail.value)) return UNIT;
+      if (tail?.kind !== "ReturnStmt" || !tail.value)
+        fail("the arrow function must end with return followed by a value", arrow.pos);
+      for (const s of arrow.body.body) {
+        if (s.kind !== "LetDecl") continue;
+        const t = s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
+        ctx.declare(s.name, { rustName: rustName(s.name), ty: t, mutable: s.mutable });
+      }
+      value = tail.value;
+    } else value = arrow.body;
+    const inferred = inferType(value, ctx);
+    if (!allowVoid && inferred.name === "()") fail("the arrow function must produce a value", arrow.pos);
+    if (!arrow.returnType) return inferred;
+    const declared = resolveType(arrow.returnType, ctx.types);
+    if (fullyKnown(inferred) && renderType(declared) !== renderType(inferred) &&
+        !(value.kind === "Literal" && isFloat(declared) && isInt(inferred)))
+      fail("mismatched return type in the arrow function", arrow.pos);
+    return declared;
+  });
+}
+
+function emitArrayMethod(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx: Ctx, expected: Ty | undefined,
+  fused: boolean, iterator: boolean, sliced: boolean): string {
+  const arg = e.args[0];
+  const method = c.property;
+  if (!isKnown(item)) fail("the array needs an element type", c.pos);
+  if (method === "slice") return emitSlice(e, recv, item, ctx);
+  const standard = ctx.types.get(item.name)?.standard;
+  if (method === "sort" && !arg && standard?.order) return emitSort(e, c, recv, "sort()", ctx);
+  if (e.args.length > (method === "includes" || method === "reduce" ? 2 : 1) || (!arg && method !== "join"))
+    fail("wrong number of arguments for " + method, c.pos);
+  if (method === "join") {
+    if (arg && !isString(inferType(arg, ctx))) fail("the join separator must be a string", arg.pos);
+    const sep = !arg ? '","' : arg.kind === "Literal" ? rustStringLiteral(String(arg.value)) : "&" + wrap(arg, ctx, UNARY);
+    if (isString(item)) return `${recv}.join(${sep})`;
+    if (!isDisplay(item) && !standard?.display) fail("join requires printable elements", c.pos);
+    if (item.enum) markDisplayed(item, ctx);
+    // Format directly into one buffer instead of allocating a String per element.
+    return `{
+    use std::fmt::Write as _;
+    let (values, sep) = (&${recv}, ${sep});
+    let mut text = String::new();
+    for (i, value) in values.iter().enumerate() {
+        if i != 0 { text.push_str(sep); }
+        write!(text, "{}", value).unwrap();
+    }
+    text
+}`;
+  }
+  if (method === "includes" && arg) {
+    const t = inferType(arg, ctx);
+    if (renderType(t) !== renderType(item) && !(arg.kind === "Literal" && isInt(t) && isNumeric(item)))
+      fail("value incompatible with the array elements", arg.pos);
+    if (!isDisplay(item) && !standard?.equality) fail("includes requires primitive elements or a class with equality", c.pos);
+    const offset = e.args[1];
+    if (offset || isFloat(item)) {
+      if (offset && !isInt(inferType(offset, ctx))) fail("the start index must be an integer", offset.pos);
+      const start = offset ? wrap(offset, ctx, UNARY) + " as i64" : "0i64";
+      const needle = isString(item) && arg.kind === "Literal" ? rustStringLiteral(String(arg.value))
+        : isString(item) && arg.kind === "Identifier" && ctx.lookup(arg.name)?.mode === "ref"
+          ? emitExpr(arg, ctx) : "&" + wrap(arg, ctx, UNARY, item);
+      const test = isFloat(item)
+        ? `v == key || (${item.name}::is_nan(*v) && ${item.name}::is_nan(*key))` : "v == key";
+      return `{
+    let (values, key, start) = (&${recv}, ${needle}, ${start});
+    let from = if start < 0 { values.len().saturating_sub(start.unsigned_abs() as usize) } else { start as usize };
+    values.iter().skip(from).any(|v| ${test})
+}`;
+    }
+    if (isString(item) && arg.kind === "Literal")
+      return `${recv}.iter().any(|s| s == ${rustStringLiteral(String(arg.value))})`;
+    if (isString(item) && arg.kind === "Identifier" && ctx.lookup(arg.name)?.mode === "ref") {
+      const name = ctx.freshName("__item");
+      return `${recv}.iter().any(|${name}| ${name} == ${emitExpr(arg, ctx)})`;
+    }
+    return `${recv}.contains(&${wrap(arg, ctx, UNARY, item)})`;
+  }
+  const arrow = arrayArrow(arg!, method, ctx);
+  if (method === "map" || method === "filter") return emitArrayCallback(arrow, c, recv, item, ctx, expected, fused, iterator, sliced);
+  return emitIterator(e, c, arrow, recv, item, ctx);
+}
+
+// Adapt a named callback to the same argument binding rules as inline arrows.
+function arrayArrow(arg: Expr, method: string, ctx: Ctx): ArrowExpr {
+  if (arg.kind === "ArrowExpr") return arg;
+  const sig = closureSig(inferType(arg, ctx));
+  if (!sig || arg.kind !== "Identifier") return fail(method + " expects a callback", arg.pos);
+  const pos = arg.pos;
+  const params = sig.params.map((_, i) => ({ name: ctx.freshName("__arg" + i), type: undefined, pos }));
+  const args: Expr[] = params.map(p => ({ kind: "Identifier", name: p.name, pos }));
+  return { kind: "ArrowExpr", pos, params, body: { kind: "CallExpr", callee: arg, args, pos } };
+}
+
+function emitSlice(e: CallExpr, recv: string, item: Ty, ctx: Ctx, borrow = false): string {
+  if (e.args.length > 2) fail("slice expects at most two indices", e.pos);
+  if (!borrow && containsTrait(item)) fail("slice cannot copy trait objects", e.pos);
+  if (!borrow) requireBound(item, "Clone", ctx);
+  const bounds = e.args.map(a => {
+    if (!isInt(inferType(a, ctx))) fail("slice indices must be integers", a.pos);
+    return wrap(a, ctx, UNARY) + " as i64";
+  });
+  // Evaluate the receiver and both bounds once, before introducing local names.
+  return `{
+    let (values, start, end) = (&${recv}, ${bounds[0] ?? "0i64"}, ${bounds[1] ?? "i64::MAX"});
+    let bound = |i: i64| if i < 0 { values.len().saturating_sub(i.unsigned_abs() as usize) } else { values.len().min(i as usize) };
+    let from = bound(start);
+    ${borrow ? "&" : ""}values[from..bound(end).max(from)]${borrow ? "" : ".to_vec()"}
+}`;
+}
+
+function emitSort(e: CallExpr, c: MemberExpr, recv: string, operation: string, ctx: Ctx): string {
+  const root = rootVar(c.object, ctx);
+  if (root && !root.mutable) fail("cannot sort a constant: " + root.name, c.pos, "declare it with let");
+  if (ctx.discarded === e) return `${recv}.${operation}`;
+  if (c.object.kind === "Identifier" || c.object.kind === "MemberExpr")
+    return `{ ${recv}.${operation}; ${recv}.clone() }`;
+  const temp = ctx.freshName("__sorted");
+  return `{ let mut ${temp} = ${recv}; ${temp}.${operation}; ${temp} }`;
+}
+
+function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string, item: Ty, ctx: Ctx): string {
+  const method = c.property;
+  const reduce = method === "reduce", sort = method === "sort", each = method === "forEach";
+  const seed = e.args[1];
+  const acc = seed ? inferType(seed, ctx) : item;
+  const types = reduce ? [acc, item, I32] : sort ? [item, item] : [item, I32];
+  const output = each ? UNIT : callbackType(arrow, types, ctx);
+  if (sort) {
+    if (!isNumeric(output)) fail("sort requires a numeric comparator", arrow.pos);
+  } else if (reduce) {
+    if (!isKnown(acc) || renderType(output) !== renderType(acc)) fail("reduce must return the accumulator type", arrow.pos);
+  } else if (!each && output.name !== "bool") fail(method + " requires a boolean predicate", arrow.pos);
+
+  const names = arrow.params.map(p => usesName(arrow.body, p.name) ? rustName(p.name) : "_");
+  const index = !sort && names[reduce ? 2 : 1];
+  const indexed = index && index !== "_";
+  const lines: string[] = [];
+  applyComments(lines, arrow.comments);
+  if (indexed) lines.push(`let ${index} = ${index} as i32;`);
+  const element = (n: string) => {
+    if (n === "_") return n;
+    if (isString(item) || item.trait) lines.push(`let ${n} = ${n}.${item.trait ? "as_ref" : "as_str"}();`);
+    return isCopy(item) ? "&" + n : n;
+  };
+  const x = element(names[reduce ? 1 : 0] ?? "_");
+  const pair = indexed ? `(${index}, ${x})` : x;
+  const pattern = sort ? x + ", " + element(names[1] ?? "_")
+    : reduce ? (names[0] ?? "_") + ", " + pair : method === "find" ? "&" + pair : pair;
+  callbackScope(arrow, types, ctx, () => {
+    if (reduce && arrow.params[0]) ctx.lookup(arrow.params[0].name)!.mode = "owned";
+    const body = arrow.body;
+    if (body.kind === "Block") lines.push(...ctx.emitArmBlock!(body, output));
+    else if (each) lines.push((body.kind === "AssignExpr" ? emitAssign(body, ctx) : emitExpr(body, ctx)) + ";");
+    else lines.push(emitOwned(body, ctx, output));
+  });
+  applyComments(lines, arrow.after);
+  const block = "{\n" + indent(lines.join("\n")) + "\n}";
+  const callback = `|${pattern}| ${block}`;
+  if (sort) {
+    const zero = isFloat(output) ? "0.0" : "0";
+    const cmp = `|${pattern}| (${block}).partial_cmp(&${zero}).unwrap_or(std::cmp::Ordering::Equal)`;
+    return emitSort(e, c, recv, `sort_by(${cmp})`, ctx);
+  }
+  const iter = recv + ".iter()" + (indexed ? ".enumerate()" : "");
+  if (reduce) {
+    if (seed) return `${iter}.fold(${emitOwned(seed, ctx, acc)}, ${callback})`;
+    const values = ctx.freshName("__values");
+    requireBound(item, "Clone", ctx);
+    const first = values + '.first().expect("reduce of empty array without initial value")' + (isCopy(item) ? "" : ".clone()");
+    return `{ let ${values} = &${recv}; ${values}.iter()${indexed ? ".enumerate()" : ""}.skip(1).fold(${isCopy(item) ? "*" : ""}${first}, ${callback}) }`;
+  }
+  if (method === "find") {
+    if (containsTrait(item)) fail("find cannot copy trait objects", c.pos);
+    requireBound(item, "Clone", ctx);
+    return `${iter}.find(${callback})` + (indexed ? ".map(|(_, v)| v)" : "") + (isCopy(item) ? ".copied()" : ".cloned()");
+  }
+  if (method === "findIndex") return `${iter}.position(${callback}).map_or(-1, |i| i as i32)`;
+  return `${iter}.${each ? "for_each" : method === "some" ? "any" : "all"}(${callback})`;
+}
+
+function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty, ctx: Ctx, expected: Ty | undefined,
+  fused: boolean, iterator: boolean, sliced: boolean): string {
+  const filter = c.property === "filter";
+  const result = callbackType(arg, [item, I32], ctx);
+  if (filter && result.name !== "bool") fail("filter requires a boolean predicate", arg.pos);
+  const output = filter ? BOOL : expected?.name === "Vec" ? innerOf(expected) : result;
+  const [first, second] = arg.params;
+  const x = first && usesName(arg.body, first.name) ? rustName(first.name) : "_";
+  const i = second && usesName(arg.body, second.name) ? rustName(second.name) : undefined;
+  const lines: string[] = [];
+  applyComments(lines, arg.comments);
+  if (i) lines.push(`let ${i} = ${i} as i32;`);
+  const copy = isCopy(item);
+  if (x !== "_" && (item.trait || isString(item)))
+    lines.push(`let ${x} = ${x}.${item.trait ? "as_ref" : "as_str"}();`);
+  const body = callbackScope(arg, [item, I32], ctx, () => {
+    if (arg.body.kind === "Block") return ctx.emitArmBlock!(arg.body, output).join("\n");
+    return emitOwned(arg.body, ctx, output);
+  });
+  lines.push(body);
+  applyComments(lines, arg.after);
+  const code = lines.length === 1 && !arg.after && arg.body.kind !== "Block" ? body : "{\n" + indent(lines.join("\n")) + "\n}";
+  // At the last use of an owned vector, filter can move retained values.
+  const source = c.object;
+  const mode = source.kind === "Identifier" ? ctx.lookup(source.name)?.mode : undefined;
+  const move = filter && !copy && !sliced && (source.kind === "ArrayExpr" || source.kind === "CallExpr" ||
+    (source.kind === "Identifier" && mode !== "ref" && mode !== "mut" && !ctx.reused.has(source)));
+  const value = copy && !fused ? "&" + x : move && i && x !== "_" ? "ref " + x : x;
+  const pattern = (filter && (!move || i) ? "&" : "") + (i ? `(${i}, ${value})` : value);
+  let chain = recv + (fused ? "" : move ? ".into_iter()" : ".iter()") + (i ? ".enumerate()" : "");
+  chain += `.${c.property}(|${pattern}| ${code})`;
+  if (filter) {
+    if (!move && containsTrait(item)) fail("filter cannot copy trait objects", c.pos);
+    if (!move) requireBound(item, "Clone", ctx);
+    if (i) chain += ".map(|(_, value)| value)";
+    if (!move && !fused) chain += copy ? ".copied()" : ".cloned()";
+  }
+  return iterator ? chain : chain + ".collect::<Vec<_>>()";
+}
+
+// ---------- assignments (statements) ----------
+
+export function emitAssign(e: AssignExpr, ctx: Ctx): string {
+  const t = e.target;
+  if (t.kind === "Identifier") {
+    const v = ctx.lookup(t.name);
+    if (!v) fail(`unknown variable \`${t.name}\``, t.pos, `declare it: let ${t.name} = ...;`);
+    if (!v.mutable) fail(`cannot modify \`${t.name}\`: it is a constant`, t.pos, `declare it with \`let ${t.name}\``);
+  } else if (t.kind === "IndexExpr" || t.kind === "MemberExpr") {
+    const root = rootVar(t, ctx);
+    if (root && !root.mutable) fail(`cannot modify a field of \`${root.name}\`: it is a constant`, t.pos, `declare it with \`let ${root.name}\``);
+  }
+  const targetTy = inferType(t, ctx);
+  if (e.postfix && !isNumeric(targetTy)) fail("++ and -- require a numeric value", e.pos);
+  const narrowed = t.kind === "MemberExpr" ? narrowedField(t, ctx) : undefined;
+  const deref = (t.kind === "Identifier" && ctx.lookup(t.name)?.mode === "mut") || narrowed?.mode === "mut";
+  const link = t.kind === "MemberExpr" && isRecursiveLink(t, ctx);
+  if (link) {
+    const root = rootVar(t, ctx);
+    // Reading a scalar such as node.value does not transfer node itself.
+    const checkChild = (part: Expr): void => {
+      if (part.kind === "Identifier" && part.name === root?.name)
+        fail("cyclic recursive link", part.pos, "a node cannot own itself");
+      if (part.kind === "ObjectExpr") part.fields.forEach(f => checkChild(f.value));
+      if (part.kind === "CallExpr" && part.callee.kind === "Identifier" && part.callee.name === "Some")
+        part.args.forEach(checkChild);
+    };
+    if (root) checkChild(e.value);
+  }
+  const target = (deref && e.op === "=" ? "*" : "") + (link ? emitMember(t, ctx, true) : emitExpr(t, ctx));
+  const variantField = t.kind === "MemberExpr" ? narrowedFieldInfo(t, ctx) : undefined;
+  if (variantField && t.kind === "MemberExpr" && e.op === "=") return target + " = " + emitFieldValue(e.value, variantField, t.property, ctx);
+  if (t.kind === "MemberExpr" && e.op === "=") {
+    const owner = ctx.types.get(inferType(t.object, ctx).name);
+    const field = owner?.fields.get(t.property);
+    if (owner && !owner.isClass && field)
+      return target + " = " + emitFieldValue(e.value, field, owner.name + "." + t.property, ctx);
+  }
+
+  // s += "x"  →  s.push_str("x")
+  if (e.op === "+=" && isString(targetTy)) {
+    const v = e.value;
+    if (v.kind === "Literal" && v.litKind === "string") return `${target}.push_str(${rustStringLiteral(String(v.value))})`;
+    if (isStringy(v, ctx) && v.kind !== "BinaryExpr") return `${target}.push_str(&${wrap(v, ctx, ATOM)})`;
+    return `${target}.push_str(&${emitExpr(v, ctx, STRING)})`;
+  }
+  return `${target} ${e.op} ${emitOwned(e.value, ctx, isKnown(targetTy) ? targetTy : undefined)}`;
+}
+
+function rootVar(e: Expr, ctx: Ctx): { name: string; mutable: boolean } | undefined {
+  let cur = e;
+  while (cur.kind === "MemberExpr" || cur.kind === "IndexExpr") cur = cur.object;
+  if (cur.kind !== "Identifier") return undefined;
+  const v = ctx.lookup(cur.name);
+  return v ? { name: cur.name, mutable: v.mutable } : undefined;
+}
+
+// ---------- Option / Result ----------
+
+const innerOf = (t: Ty, i = 0): Ty => t.args[i] ?? UNKNOWN;
+
+/** Supported Option/Result methods (TS names → Rust), with their return type. */
+const WRAPPER_METHODS: Record<string, { ret: (t: Ty) => Ty; only?: "Option" | "Result" }> = {
+  try: { ret: (t) => innerOf(t) },
+  unwrap: { ret: (t) => innerOf(t) },
+  unwrapOr: { ret: (t) => innerOf(t) },
+  expect: { ret: (t) => innerOf(t) },
+  isSome: { ret: () => BOOL, only: "Option" },
+  isNone: { ret: () => BOOL, only: "Option" },
+  isOk: { ret: () => BOOL, only: "Result" },
+  isErr: { ret: () => BOOL, only: "Result" },
+};
+
+/** `Some(x)`, `Ok(x)`, `Err(e)`: the expected type guides the value (`Ok("a")` → `Ok(String::from("a"))`). */
+function emitConstructor(name: "Some" | "Ok" | "Err", e: CallExpr, ctx: Ctx, expected?: Ty): string {
+  const arg = e.args[0];
+  if (!arg || e.args.length > 1) fail(`\`${name}\` takes exactly one value`, e.pos, `${name}(value)`);
+  const family = name === "Some" ? "Option" : "Result";
+  if (expected && isKnown(expected) && expected.name !== family) {
+    fail(`\`${name}(...)\` is a \`${family}\`, but a \`${renderType(expected)}\` is expected here`, e.pos,
+      `change the expected type to ${family === "Option" ? "Option<T>" : "Result<T, E>"}`);
+  }
+  const inner = expected?.name === family ? innerOf(expected, name === "Err" ? 1 : 0) : undefined;
+  return `${name}(${emitOwned(arg, ctx, inner && isKnown(inner) ? inner : undefined)})`;
+}
+
+function emitWrapperMethod(e: CallExpr, c: MemberExpr, t: Ty, recv: string, ctx: Ctx): string {
+  const m = WRAPPER_METHODS[c.property];
+  const known = Object.keys(WRAPPER_METHODS).filter((k) => !WRAPPER_METHODS[k]?.only || WRAPPER_METHODS[k]?.only === t.name);
+  if (!m) fail(`\`${t.name}\` has no method \`${c.property}\` in rust-ts`, c.pos, `available methods: ${known.join(", ")}, or match(...)`);
+  if (m.only && m.only !== t.name) fail(`\`${c.property}\` only exists on \`${m.only}\`, not on \`${t.name}\``, c.pos, `available methods: ${known.join(", ")}`);
+  const arity = c.property === "unwrapOr" || c.property === "expect" ? 1 : 0;
+  if (e.args.length !== arity) fail(`\`${c.property}\` expects ${arity} argument(s), ${e.args.length} given`, e.pos);
+  const arg = e.args[0];
+
+  switch (c.property) {
+    case "try":
+      checkTry(t, c.pos, ctx);
+      return `${recv}?`;
+    case "unwrapOr":
+      return `${recv}.unwrap_or(${arg ? emitOwned(arg, ctx, innerOf(t)) : ""})`;
+    case "expect":
+      if (arg?.kind === "Literal" && arg.litKind === "string") return `${recv}.expect(${rustStringLiteral(String(arg.value))})`;
+      return `${recv}.expect(&${arg ? wrap(arg, ctx, ATOM) : ""})`;
+    default:
+      return `${recv}.${rustName(c.property)}()`;
+  }
+}
+
+/** `x.try()` → `x?`: the enclosing function must return the same kind of value. */
+function checkTry(t: Ty, pos: number, ctx: Ctx): void {
+  const ret = ctx.currentRet ?? UNIT;
+  const fn = ctx.currentFn || "this function";
+  const alt = "use match(...) or .unwrapOr(value) to handle the case here";
+  if (t.name === "Option" && ret.name !== "Option") {
+    fail(`\`.try()\` on an Option requires \`${fn}\` to return an Option`, pos, `${fn} returns \`${renderType(ret)}\`: ${alt}`);
+  }
+  if (t.name === "Result") {
+    if (ret.name !== "Result") fail(`\`.try()\` on a Result requires \`${fn}\` to return a Result`, pos, `${fn} returns \`${renderType(ret)}\`: ${alt}`);
+    const errHere = innerOf(t, 1);
+    const errFn = innerOf(ret, 1);
+    if (isKnown(errHere) && isKnown(errFn) && renderType(errHere) !== renderType(errFn)) {
+      fail(`mismatched error type: \`${renderType(errHere)}\` propagated in a function that returns \`${renderType(errFn)}\` errors`, pos,
+        "use the same error type, or convert the error with match(...)");
+    }
+  }
+}
+
+// ---------- match ----------
+
+export function patternBindingType(p: Pattern, subject: Ty): Ty {
+  if (p.kind === "WildcardPattern") return subject;
+  if (p.kind === "VariantPattern") return p.variant === "Err" ? innerOf(subject, 1) : innerOf(subject);
+  return UNKNOWN;
+}
+
+function patternBinding(p: Pattern): string | undefined {
+  return p.kind === "LiteralPattern" ? undefined : p.binding;
+}
+
+/** Runs `fn` with the arm's binding declared in a temporary scope. */
+function withArmScope<T>(arm: MatchArm, subjectTy: Ty, ctx: Ctx, fn: () => T): T {
+  ctx.pushScope();
+  const b = patternBinding(arm.pattern);
+  if (b) ctx.declare(b, { rustName: rustName(b), ty: patternBindingType(arm.pattern, subjectTy), mutable: false });
+  try {
+    return fn();
+  } finally {
+    ctx.popScope();
+  }
+}
+
+function armValueType(arm: MatchArm, subjectTy: Ty, ctx: Ctx): Ty {
+  return withArmScope(arm, subjectTy, ctx, () => {
+    if (arm.body.kind !== "Block") return inferType(arm.body, ctx);
+    const last = arm.body.body[arm.body.body.length - 1];
+    return last?.kind === "ReturnStmt" && last.value ? inferType(last.value, ctx) : UNIT;
+  });
+}
+
+const fullyKnown = (t: Ty): boolean => isKnown(t) && t.args.every(fullyKnown);
+
+/** Type of the value a match produces: the first arm whose type is fully known. */
+function matchResultType(e: MatchExpr, ctx: Ctx): Ty {
+  const subjectTy = inferType(e.subject, ctx);
+  const types = e.arms.map((a) => armValueType(a, subjectTy, ctx));
+  return types.find(fullyKnown) ?? types.find(isKnown) ?? UNKNOWN;
+}
+
+function usesName(body: Expr | Block, name: string): boolean {
+  let used = false;
+  forEachExpr(body.kind === "Block" ? body : [{ kind: "ExprStmt", expr: body, pos: 0 }], (x) => {
+    if (x.kind === "Identifier" && x.name === name) used = true;
+  });
+  return used;
+}
+
+function patternCode(p: Pattern, body: Expr | Block): string {
+  const bound = (b: string | undefined) => (b && usesName(body, b) ? rustName(b) : "_");
+  switch (p.kind) {
+    case "WildcardPattern":
+      return bound(p.binding);
+    case "LiteralPattern":
+      return p.literal.litKind === "string" ? rustStringLiteral(String(p.literal.value)) : String(p.literal.raw);
+    case "VariantPattern":
+      return p.variant === "None" ? "None" : `${p.variant}(${bound(p.binding)})`;
+  }
+}
+
+function patternLabel(p: Pattern): string {
+  if (p.kind === "WildcardPattern") return "_";
+  if (p.kind === "LiteralPattern") return p.literal.raw;
+  return p.variant;
+}
+
+/** Checks that the arms fit the subject's type and cover every case. */
+function checkArms(e: MatchExpr, subjectTy: Ty): void {
+  const variants = new Set<string>(e.arms.flatMap((a) => (a.pattern.kind === "VariantPattern" ? [a.pattern.variant] : [])));
+  const literals = e.arms.flatMap((a) => (a.pattern.kind === "LiteralPattern" ? [a.pattern.literal] : []));
+  const wildcard = e.arms.findIndex((a) => a.pattern.kind === "WildcardPattern");
+  const usage = "match(value, { ... })";
+
+  if (wildcard >= 0 && wildcard !== e.arms.length - 1) {
+    const arm = e.arms[wildcard + 1];
+    fail("the `_` arm must be the last one", arm?.pos ?? e.pos, "arms placed after `_` would never be reached");
+  }
+
+  // The subject's type wins when known; otherwise it is deduced from the arms.
+  const fromArms = variants.has("Some") || variants.has("None") ? "Option" : variants.has("Ok") || variants.has("Err") ? "Result" : undefined;
+  const fromSubject = subjectTy.name === "Option" || subjectTy.name === "Result" ? subjectTy.name : undefined;
+  const family = fromArms && fromSubject ? fromSubject : fromArms;
+  if (family) {
+    const other: string[] = family === "Option" ? ["Ok", "Err"] : ["Some", "None"];
+    const bad = e.arms.find((a) => a.pattern.kind === "LiteralPattern" || (a.pattern.kind === "VariantPattern" && other.includes(a.pattern.variant)));
+    if (bad) fail(`arm \`${patternLabel(bad.pattern)}\` is impossible in a match on a \`${family}\``, bad.pos);
+    if (isKnown(subjectTy) && subjectTy.name !== family) {
+      fail(`this match expects a \`${family}\`, but the value has type \`${renderType(subjectTy)}\``, e.subject.pos);
+    }
+    if (wildcard < 0) {
+      const required = family === "Option" ? ["Some", "None"] : ["Ok", "Err"];
+      const missing = required.filter((v) => !variants.has(v));
+      if (missing.length) {
+        const m = missing[0] ?? "";
+        fail(`non-exhaustive match: case \`${m}\` is missing`, e.pos, `add \`${m}: ${m === "None" ? "()" : "(x)"} => ...\` or \`_: () => ...\``);
+      }
+    }
+    return;
+  }
+
+  // Literal values
+  if (isKnown(subjectTy) && (subjectTy.name === "Option" || subjectTy.name === "Result")) {
+    const hint = subjectTy.name === "Option" ? "Some: (x) => ..., None: () => ..." : "Ok: (v) => ..., Err: (e) => ...";
+    fail(`an \`${subjectTy.name}\` is matched with its cases`, e.pos, hint);
+  }
+  if (isFloat(subjectTy)) fail("cannot match on a floating-point number", e.subject.pos, "compare with if / else");
+  for (const lit of literals) {
+    const litTy = lit.litKind === "string" ? "String" : lit.litKind === "boolean" ? "bool" : "number";
+    const subjKind = isString(subjectTy) ? "String" : subjectTy.name === "bool" ? "bool" : isNumeric(subjectTy) ? "number" : undefined;
+    if (subjKind && subjKind !== litTy) fail(`arm \`${lit.raw}\` does not match type \`${renderType(subjectTy)}\``, lit.pos);
+    if (lit.litKind === "number" && /[.eE]/.test(lit.raw)) fail("an arm cannot be a floating-point number", lit.pos);
+  }
+  const bools = new Set(literals.filter((l) => l.litKind === "boolean").map((l) => l.value));
+  if (wildcard < 0 && !(bools.has(true) && bools.has(false))) {
+    fail("non-exhaustive match: add a `_` arm for the other values", e.pos, `_: () => ...  (in ${usage})`);
+  }
+}
+
+const indent = (code: string): string => code.split("\n").map((l) => (l ? "    " + l : l)).join("\n");
+
+/**
+ * `match(x, { Some: (v) => a, None: () => { ...; return b; } })` →
+ *   match x {
+ *       Some(v) => a,
+ *       None => {
+ *           ...
+ *           b
+ *       }
+ *   }
+ * `statement`: the match is used as a statement (its value is ignored).
+ */
+export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, statement: boolean): string {
+  const subjectTy = inferType(e.subject, ctx);
+  checkArms(e, subjectTy);
+
+  const link = e.subject.kind === "MemberExpr" && isRecursiveLink(e.subject, ctx) ? e.subject : undefined;
+  let subject = link ? emitMember(link, ctx, true) + ".as_deref()"
+    : isString(subjectTy) ? wrap(e.subject, ctx, ATOM) : emitOwned(e.subject, ctx);
+  if (!(e.subject.kind === "Identifier" && ctx.lookup(e.subject.name)?.mode === "ref") && e.arms.some((a) => a.pattern.kind === "LiteralPattern" && a.pattern.literal.litKind === "string")) subject = asStr(e.subject, subject, ctx);
+  const resultTy = statement ? undefined : expected && isKnown(expected) ? expected : matchResultType(e, ctx);
+
+  const armCode = e.arms.map((arm) =>
+    withArmScope(arm, subjectTy, ctx, () => {
+      const binding = patternBinding(arm.pattern);
+      if (link && binding) ctx.lookup(binding)!.mode = "ref";
+      const pat = patternCode(arm.pattern, arm.body);
+      if (arm.body.kind === "Block") {
+        const emitBlock = ctx.emitArmBlock;
+        if (!emitBlock) throw new Error("emitArmBlock is not initialized");
+        const lines = emitBlock(arm.body, resultTy);
+        return lines.length ? `${pat} => {\n${indent(lines.join("\n"))}\n}` : `${pat} => {}`;
+      }
+      if (statement) {
+        const t = inferType(arm.body, ctx);
+        if (arm.body.kind !== "CallExpr" && arm.body.kind !== "MatchExpr") {
+          fail("the value of this arm is not used", arm.body.pos, "use the match value: const x = match(...), or call a function");
+        }
+        const code = emitExpr(arm.body, ctx);
+        return t.name === "()" || !isKnown(t) ? `${pat} => ${code},` : `${pat} => {\n    ${code};\n}`;
+      }
+      return `${pat} => ${emitOwned(arm.body, ctx, resultTy)},`;
+    }),
+  );
+  const lines: string[] = [];
+  e.arms.forEach((arm, i) => {
+    applyComments(lines, arm.comments);
+    lines.push(...(armCode[i] ?? "").split("\n"));
+    applyComments(lines, arm.after);
+  });
+  applyComments(lines, e.endComments, { blankLines: false });
+  return `match ${subject} {\n${indent(lines.join("\n"))}\n}`;
+}

@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# fichiers générés par rust-ts / rustc
+examples/**/*.rs
+*.exe
+*.pdb

@@ -1,0 +1,362 @@
+import { unifyTraits } from "./traits.js";
+import { enterGenerics, leaveGenerics } from "./generics.js";
+import type { CallExpr, Expr, Program, Stmt } from "../ast.js";
+import { consumingMethods, fail, mutators, switchCovers, type Ctx, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
+import { callSig, inferType, patternBindingType } from "./expr.js";
+import { consumesCollectionArgs, entryUpdate } from "./collections.js";
+import { tagAccess, tagTest, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
+import { I32, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
+import { iterSource, markIterated, patternTypes } from "./iteration.js";
+import { isSpawn } from "./threads.js";
+import { arrayFrom } from "./expr.js";
+
+
+// Follow calls until mutation and ownership requirements stop changing.
+export function analyzeOwnership(program: Program, ctx: Ctx): void {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    ctx.reused = new WeakSet();
+    ctx.writes = new WeakSet();
+    ctx.mutated = new WeakSet();
+    const top: Stmt[] = [];
+    for (const item of program.body) {
+      if (item.kind === "FnDecl") scan([item.body], ctx.fns.get(item.name));
+      else if (item.kind === "ClassDecl") {
+        const cls = ctx.types.get(item.name)!;
+        if (item.ctor?.body) scan([item.ctor.body], cls.ctor, cls);
+        for (const m of item.methods) {
+          if (m.body) scan([m.body], cls.methods.get(m.name), cls);
+        }
+      } else top.push(item);
+    }
+    scan(top);
+    if (unifyTraits(ctx)) changed = true;
+  }
+
+  function scan(body: Stmt[], sig?: FnSig, cls?: TypeInfo): void {
+    const typeParams = sig?.typeParams ?? cls?.typeParams;
+    enterGenerics(typeParams, ctx);
+    ctx.currentClass = cls;
+    ctx.pushScope();
+    const bindings = new Map<object, { name: string; decl: object; param?: ParamInfo; depth: number }>();
+    let depth = 0;
+    // Resolve names forwards, then walk uses backwards. Exclusive branches
+    // share their continuation but do not consume one another's values.
+    type Use = (live: Set<object>) => void;
+    let uses: Use[] = [];
+    function branches(paths: (() => void)[]) {
+      const parent = uses;
+      const alternatives = paths.map(path => {
+        uses = [];
+        path();
+        return uses.reverse();
+      });
+      uses = parent;
+      uses.push(live => {
+        const after = new Set(live);
+        live.clear();
+        for (const path of alternatives) {
+          const before = new Set(after);
+          for (const use of path) use(before);
+          for (const binding of before) live.add(binding);
+        }
+      });
+    }
+    let armDepth = 0;
+    let callbackDepth = 0;
+    const spawnStack: { depth: number; crossing: Set<string> }[] = [];
+    const closures: { arrow: Expr; depth: number }[] = [];
+    let checking = false;
+    const liveOnExit = new Set<object>();
+    function bind(name: string, ty: Ty, decl: object, param?: ParamInfo) {
+      const v = { rustName: name, ty, mutable: true };
+      bindings.set(v, { name, decl, param, depth });
+      ctx.declare(name, v);
+    }
+    for (const p of sig?.params ?? []) {
+      if (!isCopy(p.ty)) p.mode ??= "ref";
+      bind(p.name, p.ty, p, p);
+    }
+    function visit(e: Expr, mode?: ParamInfo["mode"]): void {
+      if (mode === "mut") ctx.writes.add(e);
+      if (checking && (mode === "mut" || e.kind === "AssignExpr"))
+        fail("a contract cannot modify a value", e.pos);
+      switch (e.kind) {
+        case "ArrayExpr": e.items.forEach(item => visit(item.value, "owned")); break;
+        case "ObjectExpr": e.fields.forEach(field => visit(field.value, "owned")); break;
+        case "TemplateExpr": e.spans.forEach(span => visit(span.expr)); break;
+        case "Identifier": {
+          const v = ctx.lookup(e.name);
+          const b = v && bindings.get(v);
+          if (!b) return;
+          // Values defined before a loop must survive the next iteration.
+          if (depth > b.depth) ctx.reused.add(e);
+          const spawning = spawnStack.at(-1);
+          if (spawning && b.depth < spawning.depth) spawning.crossing.add(b.name);
+          // A parameter captured by a thread is taken by value: the caller hands it over, no copy here.
+          if (spawning && b.depth <= spawning.depth && b.param && !b.param.input && b.param.mode === "ref" && !isCopy(b.param.ty)) {
+            b.param.mode = "owned";
+            changed = true;
+          }
+          uses.push(live => {
+            if (live.has(b)) ctx.reused.add(e);
+            live.add(b);
+          });
+          if (mode === "mut") ctx.mutated.add(b.decl);
+          if (mode === "mut") for (const closure of closures) {
+            if (b.depth < closure.depth) ctx.mutated.add(closure.arrow);
+          }
+          const p = b.param;
+          if (p?.mode && !p.input && mode && mode !== "ref" && p.mode !== mode && p.mode !== "mut") {
+            p.mode = mode;
+            changed = true;
+          }
+          break;
+        }
+        case "ThisExpr":
+          if (mode === "mut" && sig && "receiver" in sig && sig.receiver === "ref") {
+            sig.receiver = "mut";
+            changed = true;
+          }
+          break;
+        case "MemberExpr": visit(e.object, mode === "mut" ? "mut" : "ref"); break;
+        case "IndexExpr":
+          visit(e.object, mode === "mut" ? "mut" : "ref");
+          visit(e.index);
+          break;
+        case "ArrowExpr": {
+          ctx.pushScope();
+          depth++;
+          closures.push({ arrow: e, depth });
+          callbackDepth++;
+          armDepth++;
+          e.params.forEach(p => bind(p.name, p.type ? resolveType(p.type, ctx.types) : UNKNOWN, p));
+          if (e.body.kind === "Block") stmt(e.body);
+          else visit(e.body, "owned");
+          closures.pop();
+          armDepth--;
+          callbackDepth--;
+          depth--;
+          ctx.popScope();
+          break;
+        }
+        case "AssignExpr":
+          visit(e.target, "mut");
+          visit(e.value, e.op === "=" ? "owned" : "ref");
+          break;
+        case "ConditionalExpr":
+          visit(e.test);
+          branches([() => visit(e.then, "owned"), () => visit(e.else, "owned")]);
+          break;
+        case "BinaryExpr":
+          if (e.op === "??") {
+            visit(e.left, "owned");
+            branches([() => visit(e.right, "owned"), () => {}]);
+          } else {
+            visit(e.left);
+            visit(e.right);
+          }
+          break;
+        case "UnaryExpr": visit(e.operand); break;
+        case "CastExpr": visit(e.value); break;
+        case "NewExpr":
+        case "CallExpr": {
+          // `m.set(k, (m.get(k) ?? 0) + 1)` becomes `*m.entry(k).or_insert(0) += 1`: the key is used once.
+          const update = e.kind === "CallExpr" ? entryUpdate(e, ctx) : undefined;
+          if (update) {
+            visit(update.map, "mut");
+            visit(update.key, "owned");
+            visit(update.delta);
+            break;
+          }
+          const from = e.kind === "CallExpr" ? arrayFrom(e, ctx) : undefined;
+          if (from) markIterated(iterSource(from, ctx), ctx);
+          const fn = e.kind === "NewExpr" ? ctx.types.get(e.className)?.ctor : callSig(e, ctx);
+          if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
+            const { object, property } = e.callee;
+            if (callbackDepth && property === "try") fail("propagation is not allowed in an arrow function", e.pos);
+            if (checking && property === "try") fail("propagation is not allowed in a contract", e.pos);
+            const recvTy = inferType(object, ctx);
+            const mut = fn && "receiver" in fn ? fn.receiver === "mut" : mutators.has(property) && recvTy.name !== "Mutex";
+            // Joining a thread consumes its handle.
+            const consumes = consumingMethods.has(property) || (property === "join" && recvTy.name === "JoinHandle");
+            visit(object, mut ? "mut" : consumes ? "owned" : "ref");
+          }
+          const consumesArg = e.kind === "CallExpr" && (
+            (e.callee.kind === "Identifier" && ["Some", "Ok", "Err"].includes(e.callee.name)) ||
+            (e.callee.kind === "MemberExpr" && e.callee.property === "push" && inferType(e.callee.object, ctx).name === "Vec") ||
+            consumesCollectionArgs(e, ctx)
+          );
+          const held: object[] = [];
+          // spawn(() => ...): which captured variables are used again after the call or by the next iteration.
+          const spawn = e.kind === "CallExpr" && isSpawn(e, ctx) ? { call: e, crossing: new Set<string>() } : undefined;
+          if (spawn && e.args[0]?.kind === "ArrowExpr") {
+            const spawnDepth = depth;
+            spawnStack.push({ depth: spawnDepth, crossing: spawn.crossing });
+          }
+          e.args.forEach((a, i) => {
+            if (a.kind === "ArrowExpr" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
+              const item = inferType(e.callee.object, ctx).args[0] ?? UNKNOWN;
+              ctx.pushScope();
+              depth++;
+              callbackDepth++;
+              armDepth++;
+              const method = e.callee.property;
+              const types = method === "reduce" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
+                : method === "sort" ? [item, item] : [item, I32];
+              a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
+              if (a.body.kind === "Block") stmt(a.body);
+              else visit(a.body, "owned");
+              armDepth--;
+              callbackDepth--;
+              depth--;
+              ctx.popScope();
+              return;
+            }
+            const passing = consumesArg ? "owned" : fn?.params[i]?.mode;
+            visit(a, passing);
+            // A shared reference remains live through evaluation of sibling arguments.
+            if (passing === "ref") {
+              let base = a;
+              while (base.kind === "MemberExpr") base = base.object;
+              const v = base.kind === "Identifier" && ctx.lookup(base.name);
+              const b = v && bindings.get(v);
+              if (b) held.push(b);
+            }
+          });
+          if (held.length) uses.push(live => held.forEach(b => live.add(b)));
+          if (spawn && e.args[0]?.kind === "ArrowExpr") {
+            spawnStack.pop();
+            const call = spawn.call as CallExpr;
+            uses.push(live => ctx.spawns.set(call, { live: new Set([...live].map(b => (b as { name: string }).name)), crossing: spawn.crossing }));
+          }
+          break;
+        }
+        case "MatchExpr": {
+          const t = inferType(e.subject, ctx);
+          visit(e.subject, t.name === "String" ? "ref" : "owned");
+          armDepth++;
+          branches(e.arms.map(arm => () => {
+            ctx.pushScope();
+            const p = arm.pattern;
+            if ("binding" in p && p.binding) bind(p.binding, patternBindingType(p, t), p);
+            if (arm.body.kind === "Block") stmt(arm.body);
+            else visit(arm.body, mode);
+            ctx.popScope();
+          }));
+          armDepth--;
+          break;
+        }
+      }
+    }
+    // A statement list; a destructuring `let` remembers the statements after it.
+    function each(list: Stmt[]): void {
+      list.forEach((s, i) => {
+        if (s.kind === "LetDecl" && s.pattern) ctx.following.set(s, list.slice(i + 1));
+        stmt(s);
+      });
+    }
+    function stmt(s: Stmt): void {
+      switch (s.kind) {
+        case "LoopStmt":
+        case "ForOfStmt": {
+          ctx.pushScope();
+          if (s.kind === "LoopStmt" && s.init) stmt(s.init);
+          const source = s.kind === "ForOfStmt" ? iterSource(s.iterable, ctx) : undefined;
+          markIterated(source, ctx);
+          const item = source?.item ?? UNKNOWN;
+          // Loop variables, with the declaration that records their mutation.
+          const vars: [string, Ty, object][] = s.kind !== "ForOfStmt" ? []
+            : s.pattern ? patternTypes(s.pattern, item, ctx).map(([b, t]) => [b.name, t, b])
+            : [[s.name, item, s]];
+          if (s.kind === "ForOfStmt") visit(s.iterable);
+          depth++;
+          branches([() => {
+            if (s.kind === "ForOfStmt") vars.forEach(([name, t, decl]) => bind(name, t, decl));
+            else if (s.test) visit(s.test);
+            stmt(s.body);
+            if (s.kind === "LoopStmt" && s.update) visit(s.update);
+          }, () => {}]);
+          depth--;
+          ctx.popScope();
+          // Elements modified in place: the collection is borrowed mutably.
+          if (s.kind === "ForOfStmt" && s.mutable && source &&
+              vars.some(([, t, decl]) => ctx.mutated.has(decl) && !isCopy(t) && !isString(t))) visit(source.collection, "mut");
+          break;
+        }
+        case "Block": ctx.pushScope(); each(s.body); ctx.popScope(); break;
+        case "LetDecl": {
+          const place = s.pattern && s.init && ["Identifier", "MemberExpr", "IndexExpr", "ThisExpr"].includes(s.init.kind);
+          if (s.init) visit(s.init, place ? "ref" : "owned");
+          const t = s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
+          if (s.pattern) patternTypes(s.pattern, t, ctx).forEach(([b, bt]) => bind(b.name, bt, b));
+          else bind(s.name, t, s);
+          break;
+        }
+        case "ThrowStmt":
+        case "ReturnStmt":
+          if (s.kind === "ThrowStmt") visit(s.message, "ref");
+          else if (s.value) visit(s.value, "owned");
+          if (!armDepth) uses.push(live => {
+            live.clear();
+            for (const b of liveOnExit) live.add(b);
+          });
+          break;
+        case "ExprStmt": visit(s.expr); break;
+        case "SwitchStmt": {
+          visit(s.subject);
+          // `switch (s.kind)`: a case with one label sees the fields of its variant.
+          const access = tagAccess(s.subject, ctx);
+          if (access) ctx.unionSwitches.set(s, access.union);
+          const paths = s.cases.map(c => () => {
+            ctx.pushScope();
+            const test = c.tests.length === 1 ? c.tests[0] : undefined;
+            const narrowing = access && test ? typeNarrowing(access.object, access, variantOf(access, test), ctx) : undefined;
+            withNarrowing(narrowing, ctx, () => each(c.body));
+            ctx.popScope();
+          });
+          branches(switchCovers(s, ctx) ? paths : [...paths, () => {}]);
+          break;
+        }
+        case "IfStmt":
+          visit(s.test);
+          {
+            const test = tagTest(s.test, ctx);
+            const narrowing = test && !test.negated ? typeNarrowing(test.access.object, test.access, test.variant, ctx) : undefined;
+            branches([() => withNarrowing(narrowing, ctx, () => stmt(s.then)), () => { if (s.else) stmt(s.else); }]);
+          }
+          break;
+      }
+    }
+    for (const p of sig?.params ?? []) {
+      if (p.defaultValue) visit(p.defaultValue, "owned");
+    }
+    const contracts = body[0]?.kind === "Block" && sig ? body[0].contracts ?? [] : [];
+    checking = true;
+    for (const c of contracts) {
+      if (c.kind === "requires") visit(c.condition);
+    }
+    const entry = uses;
+    uses = [];
+    for (const c of contracts) {
+      if (!c.result) continue;
+      ctx.pushScope();
+      bind(c.result.name, sig!.ret, c.result);
+      visit(c.condition);
+      // A check may inspect an owned result, but it must still be returned.
+      const result = bindings.get(ctx.lookup(c.result.name)!)!;
+      liveOnExit.add(result);
+      ctx.popScope();
+    }
+    for (const use of uses.reverse()) use(liveOnExit);
+    uses = entry;
+    checking = false;
+    each(body);
+    const live = new Set(liveOnExit);
+    for (const use of uses.reverse()) use(live);
+    ctx.popScope();
+    ctx.currentClass = undefined;
+    leaveGenerics(typeParams, ctx);
+  }
+}

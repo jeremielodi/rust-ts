@@ -1,0 +1,445 @@
+// rust-ts AST. Every node carries `pos`: its offset in the source, used for error reporting.
+
+// ---------- Comments ----------
+
+/** A source comment, preserved in the generated Rust. */
+export interface Comment {
+  /** Raw text, delimiters included (a `//` line comment or a block comment). */
+  text: string;
+  pos: number;
+  /** Column of the comment start (to re-indent multi-line block comments). */
+  col: number;
+  /** On the same line as the code before it: `x = 1; // note`. */
+  trailing: boolean;
+  /** Followed by a blank line in the source. */
+  blankAfter: boolean;
+}
+
+/** Comments written before a node (and trailing comments of the code before it). */
+export interface Commented {
+  comments?: Comment[];
+  /** Comments placed after the node, on its last line (`x: int; // note`). */
+  after?: Comment[];
+}
+
+// ---------- Types ----------
+
+export type TypeNode = TypeRef | ArrayType | LiteralType | TupleType
+  | { kind: "FunctionType"; args: TypeNode[]; result: TypeNode; pos: number };
+
+/** `[int, string]` → `(i32, String)` */
+export interface TupleType {
+  kind: "TupleType";
+  elems: TypeNode[];
+  pos: number;
+}
+
+/** `int`, `string`, `Point`, `Result<int, string>` */
+export interface TypeRef {
+  kind: "TypeRef";
+  name: string;
+  args: TypeNode[];
+  pos: number;
+}
+
+/** `int[]` */
+export interface ArrayType {
+  kind: "ArrayType";
+  elem: TypeNode;
+  pos: number;
+}
+
+/** `"circle"`: a string literal type, only allowed as the tag field of a union member. */
+export interface LiteralType {
+  kind: "LiteralType";
+  value: string;
+  pos: number;
+}
+
+export interface Param {
+  optional?: boolean;
+  defaultValue?: Expr;
+  name: string;
+  type: TypeNode | undefined;
+  pos: number;
+}
+
+// ---------- Expressions ----------
+
+export type Expr =
+  | ArrowExpr
+  | ObjectExpr
+  | TemplateExpr
+  | { kind: "ArrayExpr"; items: (Commented & { value: Expr })[]; endComments?: Comment[]; pos: number }
+  | Literal
+  | Identifier
+  | ThisExpr
+  | BinaryExpr
+  | { kind: "CastExpr"; value: Expr; target: TypeNode; pos: number }
+  | { kind: "ConditionalExpr"; test: Expr; then: Expr; else: Expr; pos: number }
+  | UnaryExpr
+  | AssignExpr
+  | CallExpr
+  | NewExpr
+  | MemberExpr
+  | { kind: "IndexExpr"; object: Expr; index: Expr; pos: number }
+  | MatchExpr;
+
+export interface ObjectExpr {
+  kind: "ObjectExpr";
+  fields: (Commented & { name: string; value: Expr; pos: number })[];
+  endComments?: Comment[];
+  pos: number;
+}
+
+/** Cooked literal fragments interleaved with interpolation expressions. */
+export interface TemplateExpr {
+  kind: "TemplateExpr";
+  head: string;
+  spans: (Commented & { expr: Expr; text: string })[];
+  pos: number;
+}
+
+/** Inline callback or local closure. */
+export interface ArrowExpr extends Commented {
+  kind: "ArrowExpr";
+  params: Param[];
+  returnType?: TypeNode;
+  body: Expr | Block;
+  pos: number;
+}
+
+export interface Literal {
+  kind: "Literal";
+  litKind: "number" | "string" | "boolean";
+  value: number | string | boolean;
+  /** Original source text (`1.50`, `0xff`): tells integers and decimals apart. */
+  raw: string;
+  pos: number;
+}
+
+export interface Identifier {
+  kind: "Identifier";
+  name: string;
+  pos: number;
+}
+
+export interface ThisExpr {
+  kind: "ThisExpr";
+  pos: number;
+}
+
+export interface BinaryExpr {
+  kind: "BinaryExpr";
+  op: string; // + - * / % == != === !== < > <= >= && || ??
+  left: Expr;
+  right: Expr;
+  pos: number;
+}
+
+export interface UnaryExpr {
+  kind: "UnaryExpr";
+  op: string; // ! - +
+  operand: Expr;
+  pos: number;
+}
+
+export interface AssignExpr {
+  kind: "AssignExpr";
+  postfix?: boolean;
+  op: string; // = += -= *= /= %=
+  target: Expr;
+  value: Expr;
+  pos: number;
+}
+
+export interface CallExpr {
+  typeArgs?: TypeNode[];
+  kind: "CallExpr";
+  callee: Expr;
+  args: Expr[];
+  pos: number;
+}
+
+/** `new Point(1, 2)` → `Point::new(1, 2)` */
+export interface NewExpr {
+  kind: "NewExpr";
+  className: string;
+  /** `new Map<string, int>()` → [string, int] */
+  typeArgs?: TypeNode[];
+  args: Expr[];
+  pos: number;
+}
+
+/**
+ * `match(r, { Ok: (v) => ..., Err: (e) => { ... }, _: () => ... })` — valid TypeScript
+ * (a call with an object of arrow functions), translated to `match r { ... }`.
+ */
+export interface MatchExpr {
+  kind: "MatchExpr";
+  subject: Expr;
+  arms: MatchArm[];
+  pos: number;
+  /** Comments after the last arm, before the closing `}`. */
+  endComments?: Comment[];
+}
+
+export interface MatchArm extends Commented {
+  pattern: Pattern;
+  /** Arrow function body: an expression, or a block whose final `return` gives the arm's value. */
+  body: Expr | Block;
+  pos: number;
+}
+
+export type Pattern =
+  /** `Some: (x) =>`, `None: () =>`, `Ok: (v) =>`, `Err: (e) =>` */
+  | { kind: "VariantPattern"; variant: "Some" | "None" | "Ok" | "Err"; binding: string | undefined }
+  /** `1: () =>`, `"abc": () =>`, `true: () =>` */
+  | { kind: "LiteralPattern"; literal: Literal }
+  /** `_: () =>` or `_: (x) =>` (binds the whole value) */
+  | { kind: "WildcardPattern"; binding: string | undefined };
+
+export interface MemberExpr {
+  kind: "MemberExpr";
+  object: Expr;
+  property: string;
+  pos: number;
+}
+
+// ---------- Statements ----------
+
+export type Stmt =
+  | FnDecl
+  | LetDecl
+  | InterfaceDecl
+  | ClassDecl
+  | ReturnStmt
+  | ({ kind: "ThrowStmt"; message: Expr; pos: number } & Commented)
+  | IfStmt
+  | LoopStmt
+  | ForOfStmt
+  | (Commented & { kind: "LoopControl"; op: "break" | "continue"; pos: number })
+  | Block
+  | EnumDecl
+  | UnionDecl
+  | SwitchStmt
+  | ExprStmt;
+
+export interface LoopStmt extends Commented {
+  kind: "LoopStmt";
+  init?: LetDecl | ExprStmt;
+  test?: Expr;
+  update?: Expr;
+  body: Stmt;
+  pos: number;
+}
+
+export interface ForOfStmt extends Commented {
+  kind: "ForOfStmt";
+  /** Empty when `pattern` is set. */
+  name: string;
+  /** `for (const [k, v] of m)` */
+  pattern?: BindingPattern;
+  mutable: boolean;
+  iterable: Expr;
+  body: Stmt;
+  pos: number;
+}
+
+export interface ImportDecl extends Commented {
+  kind: "ImportDecl";
+  source: string;
+  bindings: { name: string; local: string; typeOnly: boolean; pos: number }[];
+  pos: number;
+}
+
+export interface Program {
+  imports?: ImportDecl[];
+  kind: "Program";
+  body: Stmt[];
+  /** Comments after the last statement. */
+  endComments?: Comment[];
+}
+
+export interface TypeParam {
+  name: string;
+  bound?: string;
+  pos: number;
+}
+
+export interface FnDecl extends Commented {
+  /** A top-level test is a zero-argument function run by the Rust test harness. */
+  testName?: string;
+  typeParams?: TypeParam[];
+  kind: "FnDecl";
+  name: string;
+  params: Param[];
+  returnType: TypeNode | undefined;
+  body: Block;
+  exported: boolean;
+  pos: number;
+}
+
+/** A name bound by a destructuring pattern. */
+export interface Binding {
+  name: string;
+  pos: number;
+}
+
+/** `[a, , b]` (tuple or array) or `{ x, y: other }` (struct fields). */
+export type BindingPattern =
+  | { kind: "ArrayPattern"; elems: (Binding | undefined)[]; pos: number }
+  | { kind: "ObjectPattern"; props: (Binding & { key: string })[]; pos: number };
+
+export interface LetDecl extends Commented {
+  kind: "LetDecl";
+  /** Empty when `pattern` is set. */
+  name: string;
+  /** `const [a, b] = pair;` / `const { x, y } = point;` */
+  pattern?: BindingPattern;
+  type: TypeNode | undefined;
+  init: Expr | undefined;
+  /** `let` → true (mutable); `const` → false. */
+  mutable: boolean;
+  pos: number;
+}
+
+export interface FieldDecl extends Commented {
+  name: string;
+  type: TypeNode | undefined;
+  optional: boolean;
+  init: Expr | undefined;
+  isPrivate: boolean;
+  pos: number;
+}
+
+export interface MethodDecl extends Commented {
+  name: string;
+  params: Param[];
+  returnType: TypeNode | undefined;
+  /** Absent for a method signature inside an interface. */
+  body: Block | undefined;
+  isStatic: boolean;
+  isPrivate: boolean;
+  pos: number;
+}
+
+/** Fields only → struct; methods only → trait (decided during codegen). */
+export interface InterfaceDecl extends Commented {
+  kind: "InterfaceDecl";
+  name: string;
+  fields: FieldDecl[];
+  methods: MethodDecl[];
+  exported: boolean;
+  pos: number;
+  /** Comments before the closing `}`. */
+  endComments?: Comment[];
+}
+
+export interface ClassDecl extends Commented {
+  typeParams?: TypeParam[];
+  kind: "ClassDecl";
+  name: string;
+  implements: string[];
+  fields: FieldDecl[];
+  ctor: MethodDecl | undefined;
+  methods: MethodDecl[];
+  exported: boolean;
+  pos: number;
+  /** Comments before the closing `}`. */
+  endComments?: Comment[];
+}
+
+export interface ReturnStmt extends Commented {
+  kind: "ReturnStmt";
+  value: Expr | undefined;
+  pos: number;
+}
+
+export interface IfStmt extends Commented {
+  kind: "IfStmt";
+  test: Expr;
+  then: Stmt;
+  else: Stmt | undefined;
+  pos: number;
+}
+
+export interface Contract extends Commented {
+  kind: "requires" | "ensures";
+  result?: Param;
+  condition: Expr;
+  source: string;
+  pos: number;
+}
+
+export interface Block extends Commented {
+  kind: "Block";
+  contracts?: Contract[];
+  body: Stmt[];
+  pos: number;
+  /** Comments before the closing `}`. */
+  endComments?: Comment[];
+}
+
+export interface ExprStmt extends Commented {
+  kind: "ExprStmt";
+  expr: Expr;
+  pos: number;
+}
+
+/** `enum Color { Red, Green = 5 }` or `enum Mode { Fast = "fast" }` → Rust `enum`. */
+export interface EnumDecl extends Commented {
+  kind: "EnumDecl";
+  name: string;
+  members: EnumMember[];
+  exported: boolean;
+  /** Comments before the closing `}`. */
+  endComments?: Comment[];
+  pos: number;
+}
+
+export interface EnumMember extends Commented {
+  name: string;
+  /** Explicit initializer: a number (possibly negative) or a string. */
+  value?: number | string;
+  pos: number;
+}
+
+/**
+ * `type Shape = { kind: "circle"; r: double } | Rect;` (a discriminated union) → Rust `enum` with data.
+ * Inline members become struct variants, named interfaces become tuple variants wrapping the struct.
+ */
+export interface UnionDecl extends Commented {
+  kind: "UnionDecl";
+  name: string;
+  members: UnionMember[];
+  exported: boolean;
+  pos: number;
+}
+
+/** A named interface (`ref`) or an inline object type (`fields`, tag field included). */
+export interface UnionMember extends Commented {
+  ref?: string;
+  fields?: FieldDecl[];
+  /** Comments before the closing `}` of an inline member. */
+  endComments?: Comment[];
+  pos: number;
+}
+
+/** `switch (x) { case A: ...; break; default: ... }` → `match x { A => ..., _ => ... }`. */
+export interface SwitchStmt extends Commented {
+  kind: "SwitchStmt";
+  subject: Expr;
+  cases: SwitchCase[];
+  endComments?: Comment[];
+  pos: number;
+}
+
+/** Consecutive labels sharing one body: `case A: case B: body` → `A | B => body`. */
+export interface SwitchCase extends Commented {
+  /** Values of the `case` labels (empty for a lone `default:`). */
+  tests: Expr[];
+  isDefault: boolean;
+  body: Stmt[];
+  pos: number;
+}

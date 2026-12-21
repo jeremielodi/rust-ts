@@ -1,0 +1,662 @@
+// Oxc owns TypeScript syntax. Lower only the subset with defined rust-ts semantics.
+import { parseSync, rawTransferSupported, type Comment as OxcComment } from "oxc-parser";
+import type * as O from "oxc-parser";
+import type {
+  ArrowExpr, Binding, BindingPattern, Block, ClassDecl, Commented, Contract, EnumDecl, EnumMember, Expr, FieldDecl, InterfaceDecl, SwitchCase, SwitchStmt, UnionDecl, UnionMember,
+  LetDecl, Literal, MatchArm, MatchExpr, MethodDecl, ObjectExpr, Param, Pattern, Program, Stmt, TypeNode,
+} from "./ast.js";
+import { CompileError } from "./diagnostics.js";
+import { SourceComments } from "./sourceComments.js";
+import { syntaxError } from "./oxcDiagnostics.js";
+
+export function parse(source: string, file = "input.ts"): Program {
+  const result = parseSync(file, source, {
+    lang: "ts", sourceType: "module", preserveParens: false,
+    showSemanticErrors: true, rawTransfer: rawTransferSupported(),
+  });
+  const error = result.errors[0];
+  if (error) throw syntaxError(source, error);
+  return new Lowering(source, result.comments).program(result.program);
+}
+
+type Statement = O.Statement | O.Directive;
+
+function isTest(s: Statement): s is O.ExpressionStatement & { expression: O.CallExpression } {
+  return s.type === "ExpressionStatement" && s.expression.type === "CallExpression" &&
+    s.expression.callee.type === "Identifier" && s.expression.callee.name === "test";
+}
+
+function bindsTest(body: O.Program["body"]): boolean {
+  return body.some(s => {
+    if (s.type === "ImportDeclaration") return s.specifiers.some(b => b.local.name === "test");
+    const d = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+    if (d?.type === "VariableDeclaration") return d.declarations.some(v => v.id.type === "Identifier" && v.id.name === "test");
+    return d?.type === "FunctionDeclaration" && d.id?.name === "test";
+  });
+}
+
+/** Discovery only inspects top-level calls. Strings, comments and imported test frameworks do not count. */
+export function hasTests(source: string, file: string): boolean {
+  if (!source.includes("test")) return false;
+  const { program, errors } = parseSync(file, source, { lang: "ts", sourceType: "module" });
+  // A fatal syntax error can leave Oxc with an empty program. Let the full
+  // parser diagnose the broken suite instead of silently skipping its file.
+  if (errors.length && !program.body.length && /(?:^|[;}])\s*test\s*\(/m.test(source)) return true;
+  return !bindsTest(program.body) && program.body.some(isTest);
+}
+type FunctionLike = O.Function | O.TSMethodSignature | O.ArrowFunctionExpression;
+const binary = new Set(["+", "-", "*", "/", "%", "==", "!=", "===", "!==", "<", ">", "<=", ">=", "&&", "||", "??"]);
+const assignments = new Set(["=", "+=", "-=", "*=", "/=", "%="]);
+
+function fail(node: O.Span, message: string, hint?: string): never {
+  throw new CompileError(message, node.start, hint);
+}
+
+function unsupported(node: O.Span & { type: string }): never {
+  fail(node, "TypeScript syntax not supported by rust-ts: " + node.type);
+}
+
+function named(key: O.PropertyKey): string {
+  if (key.type === "Identifier") return key.name;
+  if (key.type === "Literal" && typeof key.value === "string") return key.value;
+  return fail(key, "field name expected", "use an identifier or a string");
+}
+
+function returnType(t?: TypeNode): TypeNode | undefined {
+  return t?.kind === "TypeRef" && t.name === "void" ? undefined : t;
+}
+
+function typeNode(n: O.TSType): TypeNode {
+  const pos = n.start;
+  switch (n.type) {
+    case "TSFunctionType": {
+      if (n.typeParameters) return unsupported(n);
+      const args = n.params.map(p => {
+        if (p.type !== "Identifier" || !p.typeAnnotation || p.optional) return unsupported(p);
+        return typeNode(p.typeAnnotation.typeAnnotation);
+      });
+      return { kind: "FunctionType", args, result: typeNode(n.returnType.typeAnnotation), pos };
+    }
+    case "TSTypeReference":
+      if (n.typeName.type !== "Identifier") return unsupported(n.typeName);
+      return { kind: "TypeRef", name: n.typeName.name, args: n.typeArguments?.params.map(typeNode) ?? [], pos };
+    case "TSArrayType": return { kind: "ArrayType", elem: typeNode(n.elementType), pos };
+    case "TSTupleType":
+      return { kind: "TupleType", pos, elems: n.elementTypes.map(t => {
+        if (t.type === "TSOptionalType" || t.type === "TSRestType" || t.type === "TSNamedTupleMember")
+          return fail(t, "optional, rest and named tuple elements are not supported", "write the element types: [int, string]");
+        return typeNode(t);
+      }) };
+    case "TSNumberKeyword": case "TSStringKeyword": case "TSBooleanKeyword": case "TSVoidKeyword":
+      return { kind: "TypeRef", name: n.type.slice(2, -7).toLowerCase(), args: [], pos };
+    case "TSAnyKeyword": case "TSUnknownKeyword": case "TSNullKeyword": case "TSUndefinedKeyword":
+      return fail(n, "the type `" + n.type.slice(2, -7).toLowerCase() + "` is not allowed in rust-ts",
+        "use a precise type or Option<T>");
+    case "TSIntersectionType":
+      return fail(n, "no `&` in rust-ts source", "write just the type: the compiler chooses the borrow");
+    case "TSLiteralType":
+      if (n.literal.type === "Literal" && typeof n.literal.value === "string") return { kind: "LiteralType", value: n.literal.value, pos };
+      return fail(n, "only string literal types are supported, as the tag of a union member", 'e.g. kind: "circle"');
+    case "TSUnionType":
+      if (n.types.some(t => t.type === "TSNullKeyword" || t.type === "TSUndefinedKeyword"))
+        return fail(n, "`null` and `undefined` are not allowed in rust-ts", "for a missing value, use Option<T>");
+      if (primitiveUnion(n)) return fail(n, "unions of primitive types are not supported yet", "use an enum, or a union of object types with a tag field");
+      return fail(n, "a union type must be declared with a name", 'type Shape = { kind: "circle"; r: double } | { kind: "rect"; w: double };');
+    case "TSTypeLiteral":
+      return fail(n, "an object type must be declared with a name", "declare an interface, or a union: type Shape = { ... } | { ... };");
+    default: return unsupported(n);
+  }
+}
+
+const PRIMITIVES = new Set(["number", "int", "long", "short", "byte", "float", "double", "boolean", "bool", "char", "string"]);
+
+/** `int | string`: no tag to tell the members apart. */
+function primitiveUnion(n: O.TSUnionType): boolean {
+  return n.types.every(t => t.type.endsWith("Keyword") || t.type === "TSLiteralType" ||
+    (t.type === "TSTypeReference" && t.typeName.type === "Identifier" && PRIMITIVES.has(t.typeName.name)));
+}
+
+/** `[a, , b]` or `{ x, y: other }`: one level, plain names, no default values nor rest. */
+function bindingPattern(p: O.BindingPattern): BindingPattern {
+  const name = (b: O.BindingPattern | null): Binding | undefined => {
+    if (!b) return undefined;
+    if (b.type === "AssignmentPattern") return fail(b, "default values in destructuring are not supported", "check the value after destructuring");
+    if (b.type !== "Identifier") return fail(b, "nested destructuring is not supported", "destructure in two steps");
+    return { name: b.name, pos: b.start };
+  };
+  if (p.type === "ArrayPattern") {
+    return { kind: "ArrayPattern", pos: p.start, elems: p.elements.map(el => {
+      if (el?.type === "RestElement") return fail(el, "rest elements in destructuring are not supported", "use slice() or index the elements");
+      return name(el);
+    }) };
+  }
+  if (p.type === "ObjectPattern") {
+    return { kind: "ObjectPattern", pos: p.start, props: p.properties.map(prop => {
+      if (prop.type === "RestElement") return fail(prop, "rest properties in destructuring are not supported", "list the fields");
+      if (prop.computed) return unsupported(prop);
+      return { key: named(prop.key), ...name(prop.value)! };
+    }) };
+  }
+  return fail(p, "unsupported destructuring pattern");
+}
+
+function annotation(a?: O.TSTypeAnnotation | null): TypeNode | undefined {
+  return a ? typeNode(a.typeAnnotation) : undefined;
+}
+
+function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
+  if (!list) return {};
+  const names = new Set<string>();
+  const typeParams = list.params.map(p => {
+    const name = p.name.name;
+    if (names.has(name)) fail(p, "duplicate type parameter " + name);
+    names.add(name);
+    if (p.default || p.const || p.in || p.out) return unsupported(p);
+    const bound = p.constraint;
+    if (bound && (bound.type !== "TSTypeReference" || bound.typeName.type !== "Identifier" || bound.typeArguments))
+      return fail(bound, "a type parameter bound must name a method interface");
+    return { name, pos: p.start, ...(bound?.type === "TSTypeReference" && bound.typeName.type === "Identifier" && { bound: bound.typeName.name }) };
+  });
+  return { typeParams };
+}
+
+function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
+  if (n.typeParameters && n.type !== "FunctionDeclaration") fail(n, "declare type parameters on a function or class");
+  if ("async" in n && (n.async || n.generator)) fail(n, "async functions and generators are not supported yet");
+  const seen = new Set<string>();
+  let optional = false;
+  const params = n.params.map(param => {
+    const p = param.type === "AssignmentPattern" ? param.left : param;
+    if (p.type !== "Identifier" || p.decorators?.length)
+      return fail(p, "unsupported parameter", "use a plain parameter: name: type");
+    if (!lower && (p.optional || param.type === "AssignmentPattern"))
+      fail(p, "optional and default parameters require a function or method declaration");
+    if (optional && !p.optional && param.type !== "AssignmentPattern")
+      fail(p, "a required parameter cannot follow an optional parameter");
+    optional ||= !!p.optional;
+    if (seen.has(p.name)) fail(p, "parameters must have distinct names");
+    seen.add(p.name);
+    return { name: p.name, type: annotation(p.typeAnnotation), pos: p.start,
+      ...(p.optional ? { optional: true } : {}),
+      ...(param.type === "AssignmentPattern" && { defaultValue: lower!(param.right) }) };
+  });
+  return { params, returnType: returnType(annotation(n.returnType)) };
+}
+
+class Lowering {
+  private comments: SourceComments;
+
+  constructor(private source: string, comments: OxcComment[]) {
+    this.comments = new SourceComments(source, comments);
+  }
+
+  program(n: O.Program): Program {
+    const body: Stmt[] = [];
+    const builtinTest = !bindsTest(n.body);
+    const tests = new Set<string>();
+    const ids = new Set<string>();
+    const imports: NonNullable<Program["imports"]> = [];
+    for (const s of n.body) {
+      if (s.type === "ImportDeclaration") {
+        if (!s.specifiers.length || s.attributes?.length)
+          fail(s, "only named imports are supported", 'import { add } from "./math"');
+        const bindings = s.specifiers.map(b => {
+          if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
+            return fail(b, "only named imports are supported", 'import { add } from "./math"');
+          return { name: b.imported.name, local: b.local.name, pos: b.start,
+            typeOnly: s.importKind === "type" || b.importKind === "type" };
+        });
+        imports.push({ kind: "ImportDecl", source: s.source.value, bindings, pos: s.start,
+          comments: this.comments.take(s.start) });
+      } else if (builtinTest && isTest(s)) {
+        const call = s.expression;
+        const [label, fn] = call.arguments;
+        if (call.optional || call.typeArguments || call.arguments.length !== 2 ||
+            label?.type !== "Literal" || typeof label.value !== "string" || !label.value.trim() ||
+            fn?.type !== "ArrowFunctionExpression" || fn.params.length || fn.async || fn.typeParameters)
+          return fail(call, 'expected test("name", () => { ... })');
+        if (tests.has(label.value)) fail(label, "duplicate test name: " + label.value);
+        tests.add(label.value);
+        const slug = label.value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+          .replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+        const base = "rust_ts_test_" + (slug || tests.size);
+        let name = base;
+        for (let i = 2; ids.has(name); i++) name = base + "_" + i;
+        ids.add(name);
+        const comments = this.comments.take(s.start);
+        const block: Block = fn.body.type === "BlockStatement" ? this.block(fn.body) : {
+          kind: "Block", pos: fn.body.start,
+          body: [{ kind: "ExprStmt", expr: this.expr(fn.body), pos: fn.body.start }],
+        };
+        body.push({ kind: "FnDecl", name, testName: label.value, params: [], returnType: undefined,
+          body: block, exported: false, pos: s.start, comments });
+      } else if (s.type !== "EmptyStatement") body.push(this.statement(s));
+    }
+    return { kind: "Program", body, ...(imports.length && { imports }), endComments: this.comments.take(this.source.length) };
+  }
+
+  private block(n: O.FunctionBody, functionBody = false): Block {
+    const body: Stmt[] = [];
+    const contracts: Contract[] = [];
+    for (const s of n.body) {
+      if (s.type === "EmptyStatement") continue;
+      const call = s.type === "ExpressionStatement" && s.expression.type === "CallExpression" ? s.expression : undefined;
+      const name = call?.callee.type === "Identifier" ? call.callee.name : undefined;
+      if (call && (name === "requires" || name === "ensures")) {
+        if (!functionBody || body.length) fail(s, "a contract must be at the start of the function body");
+        const comments = this.comments.take(s.start, contracts.at(-1));
+        const arg = call.arguments[0];
+        if (!arg || call.arguments.length !== 1 || arg.type === "SpreadElement" || call.typeArguments)
+          fail(call, "a contract takes a single condition");
+        let condition: O.Expression = arg;
+        let result: Param | undefined;
+        if (name === "ensures") {
+          if (arg.type !== "ArrowFunctionExpression" || arg.params.length !== 1 || arg.body.type === "BlockStatement")
+            fail(arg, "ensures takes a single result parameter", "ensures((result) => condition)");
+          result = signature(arg).params[0];
+          condition = arg.body;
+        }
+        contracts.push({ kind: name, result, condition: this.expr(condition), comments, pos: s.start,
+          source: this.source.slice(condition.start, condition.end) });
+      } else {
+        body.push(this.statement(s, !body.length ? contracts.at(-1) : undefined));
+      }
+    }
+    const endComments = this.comments.take(n.end - 1, body.length ? undefined : contracts.at(-1));
+    return { kind: "Block", body, pos: n.start, contracts: contracts.length ? contracts : undefined, endComments };
+  }
+
+  private statement(s: Statement, prev?: Commented): Stmt {
+    const comments = this.comments.take(s.start, prev);
+    const stmt = this.lowerStatement(s);
+    if (comments) stmt.comments = comments;
+    return stmt;
+  }
+
+  private variable(s: O.VariableDeclaration): LetDecl {
+    if (s.kind !== "const" && s.kind !== "let" && s.kind !== "var" || s.declare) return unsupported(s);
+    const v = s.declarations[0];
+    if (!v || s.declarations.length !== 1) fail(s, "one variable per declaration");
+    if (v.definite) return unsupported(v);
+    const pattern = v.id.type === "Identifier" ? undefined : bindingPattern(v.id);
+    return { kind: "LetDecl", name: v.id.type === "Identifier" ? v.id.name : "", pattern, type: annotation(v.id.typeAnnotation),
+      mutable: s.kind !== "const", init: v.init ? this.expr(v.init) : undefined, pos: s.start };
+  }
+
+  private lowerStatement(s: Statement): Stmt {
+    const pos = s.start;
+    switch (s.type) {
+      case "ExportNamedDeclaration": {
+        if (!s.declaration) return unsupported(s);
+        const decl = this.lowerStatement(s.declaration);
+        if (decl.kind !== "FnDecl" && decl.kind !== "ClassDecl" && decl.kind !== "InterfaceDecl" && decl.kind !== "EnumDecl" && decl.kind !== "UnionDecl")
+          fail(s, "export can only precede function, interface, class, enum or type");
+        decl.exported = true;
+        return decl;
+      }
+      case "FunctionDeclaration": {
+        if (!s.id || !s.body || s.declare) return unsupported(s);
+        return { kind: "FnDecl", name: s.id.name, ...generics(s.typeParameters), ...signature(s, e => this.expr(e)), body: this.block(s.body, true), exported: false, pos };
+      }
+      case "ClassDeclaration": case "TSInterfaceDeclaration": return this.structure(s);
+      case "BlockStatement": return this.block(s);
+      case "VariableDeclaration": return this.variable(s);
+      case "ReturnStatement": return { kind: "ReturnStmt", value: s.argument ? this.expr(s.argument) : undefined, pos };
+      case "ThrowStatement": {
+        const error = s.argument;
+        if (error.type !== "NewExpression" || error.callee.type !== "Identifier" || error.callee.name !== "Error" ||
+            error.typeArguments || error.arguments.length > 1) return fail(s, "use throw new Error(message)");
+        const arg = error.arguments[0];
+        if (arg?.type === "SpreadElement") return unsupported(arg);
+        return { kind: "ThrowStmt", pos, message: arg ? this.expr(arg) :
+          { kind: "Literal", litKind: "string", value: "", raw: '""', pos } };
+      }
+      case "ExpressionStatement": return { kind: "ExprStmt", expr: this.expr(s.expression), pos };
+      case "IfStatement": return { kind: "IfStmt", test: this.expr(s.test), then: this.statement(s.consequent),
+        else: s.alternate ? this.statement(s.alternate) : undefined, pos };
+      case "WhileStatement": return { kind: "LoopStmt", test: this.expr(s.test), body: this.statement(s.body), pos };
+      case "ForStatement": {
+        const init = !s.init ? undefined : s.init.type === "VariableDeclaration" ? this.variable(s.init)
+          : { kind: "ExprStmt" as const, expr: this.expr(s.init), pos: s.init.start };
+        return { kind: "LoopStmt", init, test: s.test ? this.expr(s.test) : undefined,
+          update: s.update ? this.expr(s.update) : undefined, body: this.statement(s.body), pos };
+      }
+      case "ForOfStatement": {
+        if (s.await || s.left.type !== "VariableDeclaration") return fail(s, "use for (const x of xs)");
+        const v = this.variable(s.left);
+        return { kind: "ForOfStmt", name: v.name, pattern: v.pattern, mutable: v.mutable, iterable: this.expr(s.right), body: this.statement(s.body), pos };
+      }
+      case "BreakStatement": case "ContinueStatement":
+        if (s.label) return unsupported(s.label);
+        return { kind: "LoopControl", op: s.type === "BreakStatement" ? "break" : "continue", pos };
+      case "TSEnumDeclaration": return this.enumeration(s);
+      case "TSTypeAliasDeclaration": return this.union(s);
+      case "SwitchStatement": return this.switchStatement(s);
+      case "TryStatement": return fail(s, "try/catch is not supported", "return a Result<T, E>");
+      default: return unsupported(s);
+    }
+  }
+
+  private enumeration(s: O.TSEnumDeclaration): EnumDecl {
+    if (s.declare) return unsupported(s);
+    if (s.const) fail(s, "`const enum` is not supported", "write a plain enum");
+    const members: EnumMember[] = [];
+    const seen = new Set<string>();
+    for (const m of s.body.members) {
+      const comments = this.comments.take(m.start, members.at(-1));
+      if (m.computed || m.id.type === "TemplateLiteral") return unsupported(m);
+      const name = m.id.type === "Identifier" ? m.id.name : String(m.id.value);
+      if (seen.has(name)) fail(m, "enum member declared twice: " + name);
+      seen.add(name);
+      let value: number | string | undefined;
+      const init = m.initializer;
+      if (init) {
+        const negative = init.type === "UnaryExpression" && init.operator === "-" && init.argument.type === "Literal";
+        const lit = negative ? (init as O.UnaryExpression).argument : init;
+        if (lit.type !== "Literal" || (typeof lit.value !== "number" && typeof lit.value !== "string") ||
+            (typeof lit.value === "string" && negative))
+          fail(init, "an enum member value must be a number or string literal", "e.g. Red = 1 or Red = \"red\"");
+        if (typeof lit.value === "number" && !Number.isInteger(lit.value))
+          fail(init, "an enum member value must be an integer");
+        value = typeof lit.value === "number" && negative ? -lit.value : lit.value as number | string;
+      }
+      members.push({ name, value, pos: m.start, comments });
+    }
+    const kinds = new Set(members.filter(m => m.value !== undefined).map(m => typeof m.value));
+    if (kinds.size > 1) fail(s, "an enum cannot mix numbers and strings", "use only numeric values or only string values");
+    if (!members.length) fail(s, "an enum needs at least one member");
+    return { kind: "EnumDecl", name: s.id.name, members, exported: false, pos: s.start,
+      endComments: this.comments.take(s.body.end - 1, members.at(-1)) };
+  }
+
+  private switchStatement(s: O.SwitchStatement): SwitchStmt {
+    const subject = this.expr(s.discriminant);
+    const cases: SwitchCase[] = [];
+    let pending: { tests: O.Expression[]; isDefault: boolean; start: number; comments: SwitchCase["comments"] } | undefined;
+    let seenDefault = false;
+    for (const c of s.cases) {
+      if (!c.test) {
+        if (seenDefault) fail(c, "a switch can only have one default");
+        seenDefault = true;
+      }
+      if (!pending) pending = { tests: [], isDefault: false, start: c.start, comments: this.comments.take(c.start, cases.at(-1)) };
+      if (c.test) pending.tests.push(c.test);
+      else pending.isDefault = true;
+      // `case A: case B: body`: labels without statements share the next body.
+      if (!c.consequent.length && c !== s.cases.at(-1)) continue;
+      const body: SwitchCase["body"] = [];
+      for (const st of c.consequent) {
+        if (st.type !== "EmptyStatement") body.push(this.statement(st, body.at(-1)));
+      }
+      cases.push({ tests: pending.tests.map(t => this.expr(t)), isDefault: pending.isDefault, body, pos: pending.start, comments: pending.comments });
+      pending = undefined;
+    }
+    return { kind: "SwitchStmt", subject, cases, pos: s.start,
+      endComments: this.comments.take(s.end - 1, cases.at(-1)) };
+  }
+
+  private structure(s: O.Class | O.TSInterfaceDeclaration): ClassDecl | InterfaceDecl {
+    if (s.declare || (s.type === "TSInterfaceDeclaration" && s.typeParameters)) return unsupported(s);
+    if (s.type === "TSInterfaceDeclaration") {
+      if (s.extends.length) fail(s, "extends is not supported on an interface");
+    } else {
+      if (s.superClass) fail(s, "inheritance (extends) is not supported", "use an interface and implements");
+      if (s.abstract || s.decorators.length) return unsupported(s);
+    }
+    const fields: FieldDecl[] = [];
+    const methods: MethodDecl[] = [];
+    let ctor: MethodDecl | undefined;
+    let prev: Commented | undefined;
+    for (const m of s.body.body) {
+      const pos = m.start;
+      const comments = this.comments.take(pos, prev);
+      if (m.type !== "TSMethodSignature" && m.type !== "TSPropertySignature" &&
+          m.type !== "PropertyDefinition" && m.type !== "MethodDefinition") return unsupported(m);
+      if (m.computed || ("decorators" in m && m.decorators.length)) return unsupported(m);
+      const name = named(m.key);
+      const isPrivate = m.accessibility === "private" || m.accessibility === "protected";
+      if (m.type === "TSPropertySignature" || m.type === "PropertyDefinition") {
+        if (m.static || ("declare" in m && m.declare)) return unsupported(m);
+        const field: FieldDecl = { name, isPrivate, type: this.fieldType(m.typeAnnotation, s.type === "TSInterfaceDeclaration"), optional: !!m.optional,
+          init: m.type === "PropertyDefinition" && m.value ? this.expr(m.value) : undefined, comments, pos };
+        fields.push(field);
+        prev = field;
+      } else {
+        if (!("kind" in m) || m.kind === "get" || m.kind === "set" || m.optional) return unsupported(m);
+        const fn = "params" in m ? m : m.value;
+        const method: MethodDecl = { name, ...signature(fn, e => this.expr(e)), isPrivate, isStatic: m.static,
+          body: "body" in fn && fn.body ? this.block(fn.body, true) : undefined, comments, pos };
+        if (m.type === "MethodDefinition" && !method.body) fail(m, "method body expected");
+        if (m.kind === "constructor") {
+          if (ctor) fail(m, "only one constructor per class");
+          ctor = method;
+        } else methods.push(method);
+        prev = method;
+      }
+    }
+    const endComments = this.comments.take(s.body.end - 1, prev);
+    if (!s.id) return unsupported(s);
+    const common = { name: s.id.name, fields, methods, exported: false, pos: s.start, endComments };
+    if (s.type === "TSInterfaceDeclaration") return { kind: "InterfaceDecl", ...common };
+    const traits = (s.implements ?? []).map(t => {
+      if (t.expression.type !== "Identifier" || t.typeArguments) return unsupported(t);
+      return t.expression.name;
+    });
+    return { kind: "ClassDecl", ...common, ...generics(s.typeParameters), ctor, implements: traits };
+  }
+
+  /** A field type. A string literal type (`kind: "circle"`) is a tag: only interface and union members may declare one. */
+  private fieldType(a: O.TSTypeAnnotation | null | undefined, tagAllowed: boolean): FieldDecl["type"] {
+    const t = annotation(a);
+    if (t?.kind === "LiteralType" && !tagAllowed) fail(a!, "a class field cannot have a string literal type", "use string, or an enum");
+    return t;
+  }
+
+  /** `type Shape = { kind: "circle"; r: double } | Rect;` */
+  private union(s: O.TSTypeAliasDeclaration): UnionDecl {
+    if (s.declare) return unsupported(s);
+    if (s.typeParameters) fail(s, "generic type aliases are not supported yet");
+    const t = s.typeAnnotation;
+    if (t.type !== "TSUnionType")
+      fail(t, "a type alias must be a union of object types", 'type Shape = { kind: "circle"; r: double } | { kind: "rect"; w: double };');
+    if (primitiveUnion(t)) fail(t, "unions of primitive types are not supported yet", "use an enum, or a union of object types with a tag field");
+    const members: UnionMember[] = [];
+    for (const m of t.types) {
+      const comments = this.comments.take(m.start, members.at(-1));
+      if (m.type === "TSTypeReference") {
+        if (m.typeName.type !== "Identifier" || m.typeArguments) return unsupported(m);
+        members.push({ ref: m.typeName.name, comments, pos: m.start });
+      } else if (m.type === "TSTypeLiteral") {
+        const fields: FieldDecl[] = [];
+        for (const p of m.members) {
+          const fieldComments = this.comments.take(p.start, fields.at(-1));
+          if (p.type !== "TSPropertySignature" || p.computed) fail(p, "a union member can only declare fields", "move methods to a class");
+          fields.push({ name: named(p.key), type: annotation(p.typeAnnotation), optional: p.optional, init: undefined,
+            isPrivate: false, comments: fieldComments, pos: p.start });
+        }
+        members.push({ fields, comments, pos: m.start, endComments: this.comments.take(m.end - 1, fields.at(-1)) });
+      } else {
+        fail(m, "a union member must be an object type or an interface name", 'e.g. { kind: "circle"; r: double }');
+      }
+    }
+    return { kind: "UnionDecl", name: s.id.name, members, exported: false, pos: s.start };
+  }
+
+  private literal(n: Extract<O.Expression, { type: "Literal" }>): Literal {
+    const pos = n.start;
+    const raw = this.source.slice(pos, n.end);
+    const value = n.value;
+    if (value === null && raw === "null")
+      fail(n, "`null` is not allowed in rust-ts", "use `Option<T>`: `None` for no value, `Some(x)` for a value");
+    if (typeof value === "string") return { kind: "Literal", litKind: "string", value, raw, pos };
+    if (typeof value === "boolean") return { kind: "Literal", litKind: "boolean", value, raw, pos };
+    if (typeof value === "number") return { kind: "Literal", litKind: "number", value, raw, pos };
+    return unsupported(n);
+  }
+
+  private object(n: O.ObjectExpression): ObjectExpr {
+    const fields: ObjectExpr["fields"] = [];
+    const seen = new Set<string>();
+    for (const f of n.properties) {
+      if (f.type === "SpreadElement") fail(f, "object spread is not supported yet", "list the fields");
+      if (f.method || f.computed || f.kind !== "init") return unsupported(f);
+      const name = named(f.key);
+      if (seen.has(name)) fail(f, "field given twice: " + name);
+      seen.add(name);
+      const comments = this.comments.take(f.start, fields.at(-1));
+      fields.push({ name, value: this.expr(f.value), pos: f.start, comments });
+    }
+    return { kind: "ObjectExpr", fields, endComments: this.comments.take(n.end - 1, fields.at(-1)), pos: n.start };
+  }
+
+  private arrow(n: O.ArrowFunctionExpression): ArrowExpr {
+    const comments = this.comments.take(n.start);
+    const sig = signature(n);
+    const body = n.body.type === "BlockStatement" ? this.block(n.body) : this.expr(n.body);
+    return { kind: "ArrowExpr", ...sig, body, comments, pos: n.start };
+  }
+
+  private match(n: O.CallExpression): MatchExpr {
+    const [arg, object] = n.arguments;
+    const hint = "match(value, { Ok: (v) => ..., Err: (e) => ... })";
+    if (n.arguments.length !== 2 || !arg || arg.type === "SpreadElement" || object?.type !== "ObjectExpression" || !object.properties.length)
+      fail(n, "match takes a value and an object of arms", hint);
+    const subject = this.expr(arg);
+    const seen = new Set<string>();
+    const arms: MatchArm[] = [];
+    for (const prop of object.properties) {
+      if (prop.type !== "Property" || prop.computed || prop.method || prop.value.type !== "ArrowFunctionExpression")
+        fail(prop, "each arm must be an arrow function", hint);
+      const { key, value } = prop;
+      const comments = this.comments.take(prop.start);
+      const params = signature(value).params;
+      if (params.length > 1) fail(value, "a match arm takes at most one parameter");
+      const param = params[0];
+      const binding = param?.name === "_" ? undefined : param?.name;
+      let pattern: Pattern;
+      let name: string;
+      if (key.type === "Identifier") {
+        name = key.name;
+        switch (name) {
+          case "Some": case "None": case "Ok": case "Err":
+            if (name === "None" && param) fail(value, "None holds no value", "write None: () => ...");
+            pattern = { kind: "VariantPattern", variant: name, binding };
+            break;
+          case "_": pattern = { kind: "WildcardPattern", binding }; break;
+          case "true": case "false":
+            pattern = { kind: "LiteralPattern", literal: { kind: "Literal", litKind: "boolean", value: name === "true", raw: name, pos: key.start } };
+            break;
+          default: return fail(key, "unknown match arm `" + name + "`", "possible arms: Some, None, Ok, Err, a literal or _");
+        }
+      } else if (key.type === "Literal") {
+        const literal = this.literal(key);
+        name = JSON.stringify(literal.value);
+        pattern = { kind: "LiteralPattern", literal };
+      } else return unsupported(key);
+      if (pattern.kind === "LiteralPattern" && param) fail(value, "a literal arm receives no value");
+      if (seen.has(name)) fail(key, "the arm " + name + " appears twice");
+      seen.add(name);
+      const body = value.body.type === "BlockStatement" ? this.block(value.body) : this.expr(value.body);
+      arms.push({ pattern, body, pos: key.start, comments });
+    }
+    return { kind: "MatchExpr", subject, arms, pos: n.start, endComments: this.comments.take(object.end - 1) };
+  }
+
+  private arguments(args: O.Argument[]): Expr[] {
+    return args.map(a => a.type === "SpreadElement" ? unsupported(a)
+      : a.type === "Identifier" && a.name === "undefined" ? { kind: "Identifier", name: a.name, pos: a.start }
+      : this.expr(a));
+  }
+
+  private target(n: O.AssignmentTarget): Expr {
+    if (n.type !== "Identifier" && n.type !== "MemberExpression")
+      return fail(n, "only a variable, a field or an index can be assigned");
+    return this.expr(n);
+  }
+
+  private expr(n: O.Expression): Expr {
+    const pos = n.start;
+    switch (n.type) {
+      case "Identifier":
+        if (n.name === "undefined") fail(n, "`undefined` is not allowed in rust-ts", "use Option<T>");
+        return { kind: "Identifier", name: n.name, pos };
+      case "ThisExpression": return { kind: "ThisExpr", pos };
+      case "TSAsExpression":
+        if (n.typeAnnotation.type === "TSAnyKeyword") return unsupported(n);
+        return { kind: "CastExpr", value: this.expr(n.expression), target: typeNode(n.typeAnnotation), pos };
+      case "Literal": return this.literal(n);
+      case "TemplateLiteral": {
+        const head = n.quasis[0]!.value.cooked;
+        if (head == null) fail(n, "invalid escape in string");
+        if (!n.expressions.length)
+          return { kind: "Literal", litKind: "string", value: head, raw: this.source.slice(pos, n.end), pos };
+        const spans = n.expressions.map((part, i) => {
+          const comments = this.comments.take(part.start);
+          const expr = this.expr(part);
+          const tail = n.quasis[i + 1]!;
+          const text = tail.value.cooked;
+          if (text == null) fail(tail, "invalid escape in string");
+          return { expr, text, comments, after: this.comments.take(tail.start) };
+        });
+        return { kind: "TemplateExpr", head, spans, pos };
+      }
+      case "ObjectExpression": return this.object(n);
+      case "ArrayExpression": {
+        // `[...x]`: a copy of an iterable, like Array.from(x).
+        const only = n.elements[0];
+        if (n.elements.length === 1 && only?.type === "SpreadElement") {
+          const array: Expr = { kind: "Identifier", name: "Array", pos };
+          return { kind: "CallExpr", callee: { kind: "MemberExpr", object: array, property: "from", pos }, args: [this.expr(only.argument)], pos };
+        }
+        const items: (Commented & { value: Expr })[] = [];
+        for (const el of n.elements) {
+          if (!el || el.type === "SpreadElement") fail(n, "each array element must have an explicit value");
+          const comments = this.comments.take(el.start, items.at(-1));
+          items.push({ comments, value: this.expr(el) });
+        }
+        return { kind: "ArrayExpr", items, pos, endComments: this.comments.take(n.end - 1, items.at(-1)) };
+      }
+      case "MemberExpression": {
+        if (n.optional || n.property.type === "PrivateIdentifier") return unsupported(n);
+        const object = this.expr(n.object);
+        if (n.computed) return { kind: "IndexExpr", object, index: this.expr(n.property), pos };
+        return { kind: "MemberExpr", object, property: n.property.name, pos: n.property.start };
+      }
+      case "CallExpression": {
+        if (n.optional || (n.typeArguments && n.callee.type !== "Identifier")) return unsupported(n);
+        if (n.callee.type === "Identifier") {
+          if (n.callee.name === "match") return this.match(n);
+          if (n.callee.name === "requires" || n.callee.name === "ensures")
+            fail(n, "a contract must be at the start of the function body");
+        }
+        const callee = this.expr(n.callee);
+        const args = this.arguments(n.arguments);
+        const last = args.at(-1);
+        if (last?.kind === "ArrowExpr") last.after = this.comments.take(n.end - 1);
+        return { kind: "CallExpr", callee, args, pos,
+          ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) };
+      }
+      case "NewExpression":
+        if (n.callee.type !== "Identifier") return unsupported(n);
+        return { kind: "NewExpr", className: n.callee.name, args: this.arguments(n.arguments), pos,
+          ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) };
+      case "ArrowFunctionExpression": return this.arrow(n);
+      case "ConditionalExpression":
+        return { kind: "ConditionalExpr", test: this.expr(n.test), then: this.expr(n.consequent), else: this.expr(n.alternate), pos };
+      case "LogicalExpression": case "BinaryExpression":
+        if (!binary.has(n.operator) || n.left.type === "PrivateIdentifier") return unsupported(n);
+        return { kind: "BinaryExpr", op: n.operator, left: this.expr(n.left), right: this.expr(n.right), pos };
+      case "UnaryExpression":
+        if (!["!", "+", "-"].includes(n.operator)) return unsupported(n);
+        return { kind: "UnaryExpr", op: n.operator, operand: this.expr(n.argument), pos };
+      case "AssignmentExpression":
+        if (!assignments.has(n.operator)) return unsupported(n);
+        return { kind: "AssignExpr", op: n.operator, target: this.target(n.left), value: this.expr(n.right), pos };
+      case "UpdateExpression":
+        if (n.prefix) return fail(n, "prefix increment is not supported", "use x++ or x--");
+        return { kind: "AssignExpr", op: n.operator === "++" ? "+=" : "-=", target: this.target(n.argument),
+          postfix: true, value: { kind: "Literal", litKind: "number", raw: "1", value: 1, pos }, pos };
+      default: return unsupported(n);
+    }
+  }
+}

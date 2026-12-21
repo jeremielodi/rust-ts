@@ -1,0 +1,71 @@
+import type { Program } from "../ast.js";
+import { fail, type Ctx } from "./context.js";
+import { isCopy, renderType, type Ty } from "./types.js";
+
+export function checkTraits(program: Program, ctx: Ctx): void {
+  for (const s of program.body) {
+    if (s.kind === "InterfaceDecl" && s.methods.length) {
+      if (s.fields.length) fail("an interface cannot mix fields and methods", s.pos);
+      for (const m of s.methods) {
+        if (m.isStatic || m.isPrivate) fail("a trait requires public instance methods", m.pos);
+        for (const p of ctx.types.get(s.name)!.methods.get(m.name)!.params) {
+          if (!p.input && !isCopy(p.ty)) p.mode = "ref";
+        }
+      }
+    }
+    if (s.kind !== "ClassDecl") continue;
+    const cls = ctx.types.get(s.name)!;
+    const seen = new Set<string>();
+    for (const name of s.implements) {
+      const trait = ctx.types.get(name);
+      if (!trait?.isTrait) fail(name + " is not a trait", s.pos, "use an interface of methods");
+      for (const [key, required] of trait.methods) {
+        if (seen.has(key)) fail("ambiguous method in the traits: " + key, s.pos);
+        seen.add(key);
+        const actual = cls.methods.get(key);
+        const label = name + "." + key;
+        if (!actual) fail("missing method: " + label, s.pos);
+        const pos = s.methods.find(m => m.name === key)!.pos;
+        if (actual.receiver === "none" || cls.privateMembers.has(key))
+          fail(label + " must be a public instance method", pos);
+        if (actual.params.length !== required.params.length ||
+            actual.params.some((p, i) => {
+              const q = required.params[i]!;
+              return !!p.input !== !!q.input || renderType(p.input ?? p.ty) !== renderType(q.input ?? q.ty);
+            }) ||
+            renderType(actual.ret) !== renderType(required.ret))
+          fail("signature incompatible with " + label, pos);
+      }
+    }
+  }
+}
+
+// One dispatch slot needs the same Rust signature for every implementation.
+// Propagate stronger requirements back into the ownership fixed point.
+export function unifyTraits(ctx: Ctx): boolean {
+  let changed = false;
+  for (const cls of ctx.types.values()) {
+    if (ctx.importedTypes.has(cls.name)) continue;
+    for (const name of cls.traits) {
+      for (const [key, spec] of ctx.types.get(name)!.methods) {
+        const impl = cls.methods.get(key)!;
+        if (spec.receiver !== impl.receiver) {
+          spec.receiver = impl.receiver = "mut";
+          changed = true;
+        }
+        spec.params.forEach((p, i) => {
+          const q = impl.params[i]!;
+          if (p.mode === q.mode) return;
+          p.mode = q.mode = p.mode === "mut" || q.mode === "mut" ? "mut" : "owned";
+          changed = true;
+        });
+      }
+    }
+  }
+  return changed;
+}
+
+export function checkImplementation(actual: Ty, trait: Ty, pos: number, ctx: Ctx): void {
+  if (actual.name !== trait.name && !ctx.types.get(actual.name)?.traits.has(trait.name))
+    fail(actual.name + " does not implement " + trait.name, pos, "declare implements " + trait.name);
+}

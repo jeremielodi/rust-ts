@@ -1,0 +1,310 @@
+// Generator context: symbol tables (functions, classes, interfaces), scopes, Rust naming.
+
+import type { Block, CallExpr, Expr, LetDecl, Stmt, SwitchStmt, TypeParam } from "../ast.js";
+import type { SpawnInfo } from "./threads.js";
+import { CompileError } from "../diagnostics.js";
+import type { Ty } from "./types.js";
+
+export interface ParamInfo {
+  genericRef?: boolean;
+  /** At the call boundary, an omissible argument is passed as Option<input>. */
+  input?: Ty;
+  defaultValue?: Expr;
+  mode?: "ref" | "mut" | "owned";
+  name: string;
+  ty: Ty;
+}
+
+export interface FnSig {
+  typeParams?: TypeParam[];
+  params: ParamInfo[];
+  ret: Ty;
+}
+
+export type Receiver = "none" | "ref" | "mut"; // associated function, &self, &mut self
+
+export interface MethodInfo extends FnSig {
+  receiver: Receiver;
+}
+
+export interface FieldInfo {
+  boxedLink?: boolean; // Rust storage only. The source type stays Option<T>.
+  ty: Ty; // already wrapped in Option<...> when the field is optional
+  optional: boolean;
+}
+
+/** Field interface (→ struct) or class (→ struct + impl). */
+export interface TypeInfo {
+  standard?: import("./standard.js").StandardTraits;
+  typeParams?: TypeParam[];
+  parameter?: TypeParam;
+  bounds?: Set<string>;
+  name: string;
+  isClass: boolean;
+  isTrait: boolean;
+  traits: Set<string>;
+  privateMembers: Set<string>;
+  fields: Map<string, FieldInfo>;
+  methods: Map<string, MethodInfo>;
+  ctor: FnSig | undefined;
+  /** Present for an `enum` (no fields, methods or constructor). */
+  enumInfo?: EnumInfo;
+  /** Present for a discriminated union (`type Shape = A | B`): a Rust enum with data. */
+  unionInfo?: UnionInfo;
+  /** Fields of an interface with a string literal type (`kind: "circle"`): constant, absent from the Rust struct. */
+  tags?: Map<string, string>;
+}
+
+export interface UnionInfo {
+  /** The discriminant field, shared by every member (`kind`). */
+  tag: string;
+  /** Tag value → variant. */
+  variants: Map<string, VariantInfo>;
+  /** Variants created somewhere (the others trigger rustc's dead_code lint). */
+  constructed: Set<string>;
+}
+
+export interface VariantInfo {
+  /** Rust variant name (`"circle"` → `Circle`). */
+  variant: string;
+  tagValue: string;
+  /** Fields of an inline member (tag excluded). Empty for a named member. */
+  fields: Map<string, FieldInfo>;
+  /** Named member: the interface (and Rust struct) wrapped by the tuple variant. */
+  struct?: string;
+}
+
+/**
+ * Inside `case "circle":` (or `if (s.kind === "circle")`), the variable `s` is narrowed to one variant.
+ * Inline variant: `s.r` reads the pattern binding. Named variant: `s` itself is the wrapped struct.
+ */
+export interface Narrowing {
+  v: VarInfo;
+  union: string;
+  variant: VariantInfo;
+  /** Named variant: `s` rebound to the struct (same Rust name, shadowed by the pattern). */
+  whole?: VarInfo;
+  /** Inline variant: field → pattern binding (only the fields the code reads). */
+  fields: Map<string, VarInfo>;
+}
+
+export interface EnumInfo {
+  /** Numeric enum (printed as its value, like TS) or string enum (printed as its text). */
+  kind: "number" | "string";
+  /** TS member name → Rust variant name and TS value. */
+  members: Map<string, { variant: string; value: number | string }>;
+  /** A value of the enum is formatted: a `Display` implementation is needed. */
+  displayed: boolean;
+  /** Variants created somewhere (the others trigger rustc's dead_code lint). */
+  constructed: Set<string>;
+}
+
+/** `RED_LIGHT` → `RedLight`, `red` → `Red`: Rust variants are UpperCamelCase. */
+export function variantName(name: string): string {
+  if (/^[A-Z][a-z0-9]*([A-Z][a-z0-9]*)*$/.test(name) && /[a-z]/.test(name)) return name;
+  const words = name.split(/[^A-Za-z0-9]+|_/).filter(Boolean)
+    .flatMap(w => w.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(" "));
+  const camel = words.map(w => w[0]!.toUpperCase() + w.slice(1).toLowerCase()).join("");
+  return /^[0-9]/.test(camel) ? "V" + camel : camel || "Variant";
+}
+
+/** Labels of a `switch` cover every value: all members of an enum, or both booleans. */
+export function switchCovers(s: SwitchStmt, ctx: Ctx): boolean {
+  if (s.cases.some(c => c.isDefault)) return true;
+  const tests = s.cases.flatMap(c => c.tests);
+  const union = ctx.unionSwitches.get(s) ?? ctx.tagUnion?.(s.subject);
+  if (union) {
+    const labels = new Set(tests.map(t => (t.kind === "Literal" ? t.value : undefined)));
+    return [...union.variants.keys()].every(tag => labels.has(tag));
+  }
+  const bools = new Set(tests.map(t => (t.kind === "Literal" && t.litKind === "boolean" ? t.value : undefined)));
+  if (bools.has(true) && bools.has(false)) return true;
+  const first = tests[0];
+  if (first?.kind !== "MemberExpr" || first.object.kind !== "Identifier") return false;
+  const owner = first.object.name;
+  const info = !ctx.lookup(owner) ? ctx.types.get(owner)?.enumInfo : undefined;
+  if (!info) return false;
+  const covered = new Set(tests.map(t => t.kind === "MemberExpr" && t.object.kind === "Identifier" && t.object.name === owner ? t.property : ""));
+  return [...info.members.keys()].every(m => covered.has(m));
+}
+
+export interface VarInfo {
+  mode?: ParamInfo["mode"];
+  rustName: string;
+  ty: Ty;
+  /** Declared mutable (`let`); `const` → false. */
+  mutable: boolean;
+}
+
+const RUST_KEYWORDS = new Set([
+  "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for",
+  "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct",
+  "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final",
+  "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try", "gen",
+]);
+
+/** `fullName` → `full_name`, `HTTPServer` → `http_server`. CONSTANTS are kept as is. */
+export function snakeCase(name: string): string {
+  if (/^[A-Z0-9_]+$/.test(name) && /[A-Z]/.test(name)) return name;
+  return name
+    .replace(/\$/g, "_")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase();
+}
+
+/** A valid Rust value name (snake_case, reserved words escaped as `r#`). */
+export function rustName(name: string): string {
+  const s = snakeCase(name);
+  if (s === "self" || s === "super" || s === "crate") return `${s}_`;
+  return RUST_KEYWORDS.has(s) ? `r#${s}` : s;
+}
+
+export class Ctx {
+  readonly inferredBounds = new Map<FnSig, Map<string, Set<string>>>();
+  readonly boundLinks: { source: Set<string>; target: Set<string> }[] = [];
+  readonly genericHeaders: (() => void)[] = [];
+  readonly types = new Map<string, TypeInfo>();
+  readonly typeOnly = new Set<string>();
+  readonly importedTypes = new Set<string>();
+  readonly fns = new Map<string, FnSig>();
+  readonly uses = new Set<string>();
+  private scopes: Map<string, VarInfo>[] = [];
+
+  /** Class whose method is being generated (for `this`). */
+  currentClass: TypeInfo | undefined;
+  /** Inside a constructor: fields already assigned, turned into local variables. */
+  ctorLocals: Set<string> | undefined;
+  /** Variables mutated in the current function (so `mut` is only emitted when needed). */
+  mutated = new WeakSet<object>();
+  reused = new WeakSet<Expr>();
+  writes = new WeakSet<Expr>();
+  readonly loops: { armDepth: number; update?: string; needsLabel: boolean; hasBreak: boolean }[] = [];
+  /** Return type of the current function (to check `.try()`). */
+  currentRet: Ty | undefined;
+  /** Name of the current function (for error messages). */
+  currentFn = "";
+  /** Call used as a statement: its value is discarded (`m.delete(k);`). */
+  discarded: Expr | undefined;
+  /** For each enclosing `switch`: number of loops open when it started (a `break` there ends the case). */
+  readonly switches: number[] = [];
+  /** Variables narrowed to a union variant (innermost last). */
+  readonly narrowings: Narrowing[] = [];
+  /** The union whose tag `e` reads (`s.kind`); provided by unions.ts, used by switchCovers. */
+  tagUnion: ((e: Expr) => UnionInfo | undefined) | undefined;
+  /** Union of each `switch (s.kind)`, recorded by the ownership pass (where every local is in scope). */
+  readonly unionSwitches = new WeakMap<SwitchStmt, UnionInfo>();
+  /** Nesting depth of `match` arms: inside an arm, `return` is only allowed as the last statement. */
+  armDepth = 0;
+  /** Collections the program iterates (`HashMap` / `HashSet`): rendered as insertion-ordered ones. */
+  readonly iterated = new Set<string>();
+  /** Statements after a destructuring `let` in its block (where its bindings live). */
+  readonly following = new WeakMap<LetDecl, Stmt[]>();
+  /** Liveness of the variables captured by each `spawn` (from the ownership pass). */
+  readonly spawns = new WeakMap<CallExpr, SpawnInfo>();
+  /**
+   * Emits a match arm block (provided by stmt.ts, to avoid a circular
+   * dependency expr.ts ↔ stmt.ts). Returns unindented lines.
+   */
+  emitArmBlock: ((block: Block, resultTy: Ty | undefined) => string[]) | undefined;
+
+
+  pushScope(): void {
+    this.scopes.push(new Map());
+  }
+  popScope(): void {
+    this.scopes.pop();
+  }
+  declare(name: string, info: VarInfo): void {
+    const scope = this.scopes[this.scopes.length - 1];
+    if (!scope) throw new Error("no open scope");
+    scope.set(name, info);
+  }
+  lookup(name: string): VarInfo | undefined {
+    for (let i = this.scopes.length - 1; i >= 0; i--) {
+      const v = this.scopes[i]?.get(name);
+      if (v) return v;
+    }
+    return undefined;
+  }
+  freshName(base: string, avoid: Iterable<string> = []): string {
+    const taken = new Set([...this.fns.keys()].map(rustName));
+    for (const name of avoid) taken.add(name);
+    for (const scope of this.scopes) for (const v of scope.values()) taken.add(v.rustName);
+    while (taken.has(base)) base += "_";
+    return base;
+  }
+
+  /** Method `name` of the given class. */
+  findMethod(typeName: string | undefined, name: string): MethodInfo | undefined {
+    if (typeName) return this.types.get(typeName)?.methods.get(name);
+    return undefined;
+  }
+
+}
+
+/** Visits every expression in a block (including nested statements). */
+export function forEachExpr(node: Block | Stmt[], visit: (e: Expr) => void): void {
+  const visitExpr = (e: Expr): void => {
+    visit(e);
+    switch (e.kind) {
+      case "ArrowExpr":
+        if (e.body.kind === "Block") visitStmt(e.body);
+        else visitExpr(e.body);
+        break;
+      case "ArrayExpr": e.items.forEach(item => visitExpr(item.value)); break;
+      case "ObjectExpr": e.fields.forEach(field => visitExpr(field.value)); break;
+      case "TemplateExpr": e.spans.forEach(span => visitExpr(span.expr)); break;
+      case "BinaryExpr": visitExpr(e.left); visitExpr(e.right); break;
+      case "ConditionalExpr": visitExpr(e.test); visitExpr(e.then); visitExpr(e.else); break;
+      case "UnaryExpr": visitExpr(e.operand); break;
+      case "CastExpr": visitExpr(e.value); break;
+      case "AssignExpr": visitExpr(e.target); visitExpr(e.value); break;
+      case "CallExpr": visitExpr(e.callee); e.args.forEach(visitExpr); break;
+      case "NewExpr": e.args.forEach(visitExpr); break;
+      case "MemberExpr": visitExpr(e.object); break;
+      case "IndexExpr": visitExpr(e.object); visitExpr(e.index); break;
+      case "MatchExpr":
+        visitExpr(e.subject);
+        for (const arm of e.arms) {
+          if (arm.body.kind === "Block") arm.body.body.forEach(visitStmt);
+          else visitExpr(arm.body);
+        }
+        break;
+      default: break;
+    }
+  };
+  const visitStmt = (s: Stmt): void => {
+    switch (s.kind) {
+      case "LetDecl": if (s.init) visitExpr(s.init); break;
+      case "ReturnStmt": if (s.value) visitExpr(s.value); break;
+      case "ThrowStmt": visitExpr(s.message); break;
+      case "IfStmt": visitExpr(s.test); visitStmt(s.then); if (s.else) visitStmt(s.else); break;
+      case "LoopStmt":
+        if (s.init) visitStmt(s.init);
+        if (s.test) visitExpr(s.test);
+        visitStmt(s.body);
+        if (s.update) visitExpr(s.update);
+        break;
+      case "ForOfStmt": visitExpr(s.iterable); visitStmt(s.body); break;
+      case "SwitchStmt":
+        visitExpr(s.subject);
+        for (const c of s.cases) {
+          c.tests.forEach(visitExpr);
+          c.body.forEach(visitStmt);
+        }
+        break;
+      case "Block": s.body.forEach(visitStmt); break;
+      case "ExprStmt": visitExpr(s.expr); break;
+      default: break; // nested declarations: ignored here
+    }
+  };
+  (Array.isArray(node) ? node : node.body).forEach(visitStmt);
+}
+
+export function fail(message: string, pos: number, hint?: string): never {
+  throw new CompileError(message, pos, hint);
+}
+
+export const mutators = new Set(["push", "pop", "set", "clear", "add", "delete", "shift", "unshift", "splice", "sort", "reverse"]);
+export const consumingMethods = new Set(["try", "unwrap", "unwrapOr", "expect"]);

@@ -1,0 +1,335 @@
+# rust-ts — Next steps
+
+As of 2026-12-21, **steps 1–13, steps 15–26 and the Oxc migration are complete** (step 14 is deferred). Step 27 (faster development builds) is next. The last test run passed 572 Vitest tests.
+
+## Proposed order for the next steps
+
+Step 14 (runtime benchmarks) is deferred at the user's request (2026-12-21). Step 15 is done. **Decision (2026-12-21): steps 16–26 cover the core Rust features still missing, and all of them come before the [Node.js compatibility roadmap](#nodejs-compatibility-roadmap).** Step 27 (faster development builds) was added on 2026-12-21 at the user's request; it also comes before Node.js. Lifetimes written in the source, macros, `unsafe` and const generics stay out of scope, because they contradict the no-complex-Rust-syntax rule.
+
+| Step | Scope | Completion check |
+| --- | --- | --- |
+| 12 | Map and Set | Compile and run a word counter and a duplicate detector. See the checklist below. |
+| 13 | Enums and switch | Match enum variants in Rust, test default branches and diagnose unsupported fallthrough. |
+| 14 | Runtime benchmarks (deferred) | Compare release binaries against hand-written Rust and record the first ratios in `bench/RESULTS.md`. |
+| 15 ✅ | Rattle-inspired verification | Run `rust-ts verify` on the identity example below and distinguish a proof, a counterexample and an unproved obligation. |
+| 16 ✅ | Discriminated unions → Rust enums with data | `type Shape = { kind: "circle"; r: double } \| { kind: "rect"; w: double; h: double }` becomes `enum Shape { Circle { r: f64 }, Rect { .. } }`. Object literals build variants, `switch (s.kind)` and `if (s.kind === ...)` narrow to a `match` / `if let` with field bindings. An exhaustive example runs with the same output as Node.js. |
+| 17 ✅ | Tuples, destructuring, Map/Set iteration | `[int, string]` → `(i32, String)`, `const { x, y } = p`, `const [a, b] = pair`, `for (const [k, v] of m)`, `keys()`, `values()`, `entries()`, `new Map([...])`. Iteration over a Map follows the insertion order, like Node.js. |
+| 18 ✅ | Recursive types | Optional recursive interface links use `Option<Box<T>>`. The linked list and binary tree in `examples/recursive.ts` print `6 14`. |
+| 19 ✅ | Closures and iterator methods | See `examples/iterators.ts` for named callbacks, captures and the eight new array methods. |
+| 20 ✅ | Conditions, errors and parameters | See `examples/defaults.ts` for ternaries, `throw new Error(msg)`, optional and default parameters. |
+| 21 ✅ | Generics | Generic functions and classes, `<T extends X>` → `<T: X>`, monomorphized by rustc. See `examples/generics.ts`. |
+| 22 ✅ | Standard traits | `Display`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash` and `Default` for classes. See `examples/standard.ts`. |
+| 23 ✅ | Numeric types, conversions, strings | Test casts, checked integer conversions, Unicode and unsigned verification with `examples/conversions.ts`. |
+| 24 ✅ | Modules | Relative named imports compile to inline Rust modules and `use crate::...` paths. See `examples/modules/main.ts`. |
+| 25 ✅ | Built-in tests | `test("name", () => { ... })` → `#[test]`, run by `rust-ts test`. See `examples/modules/checks.ts`. |
+| 26 ✅ | Concurrency | `spawn(() => ...)` / `join()` → `thread::spawn(move || ...)`, `Mutex<T>` → `Arc<Mutex<T>>` with `get`, `set`, `update`, `lock`. See `examples/threads.ts`. Channels and async stay for v0.2. |
+| 27 | Faster development builds | `rust-ts run --dev` compiles without heavy optimization, and an unchanged program is not recompiled (cache keyed by a hash of the source, the rust-ts version and the flags). Measure the time of `run` before and after on the examples and record it. The release build stays unchanged. |
+
+### Step 27 — Faster development builds (planned)
+
+Context (2026-12-21): the user asked whether rust-ts could compile TypeScript directly, without the `.rs` file, to save time. Translating to Rust takes milliseconds; almost all the time is spent in rustc, mostly in LLVM optimizations. Today `build` and `run` always use the slowest settings (`opt-level=3`, `lto=fat`, `codegen-units=1`). A direct TS → machine-code compiler would still need LLVM to reach the 5% performance target, and it would lose rustc's borrow checker as a safety net, so the plan keeps Rust as the target and speeds up the development loop instead.
+
+- [ ] `--dev` for `build` and `run`: `opt-level=0` or `1`, default codegen units, no LTO, debug assertions on (overflow checks, like the tests). The default stays the optimized release build.
+- [ ] Cache: skip rustc when the executable was built from the same generated Rust and the same flags (hash stored beside the executable, or in a cache folder). Never run a stale binary.
+- [ ] Measure the time of `rust-ts run` (cold, cached, `--dev`, release) on the examples and record it in the step.
+- [ ] To explore: precompile the runtime support (`OrderedMap`, `OrderedSet`, later helpers) as an `.rlib` linked to every program; Cranelift as the `--dev` backend once it is available on stable Rust.
+- Reminder: rust-ts sources are valid TypeScript, so `node --experimental-strip-types app.ts` already runs them instantly for quick checks, with known differences (int overflow, panics, integer division).
+
+### Step 26 — Threads and Mutex ✅
+
+Decisions (2026-12-21, chosen by the user):
+- Threads are started with `spawn(() => ...)`, which returns a `JoinHandle<T>`; `h.join()` gives the result. The same shape can later target `tokio::spawn` for async (v0.2).
+- Shared mutable state is an explicit `Mutex<T>` class (Rust `Arc<Mutex<T>>`); rust-ts adds the `Arc` clones. Channels are not part of this step.
+- Captures follow the usual ownership rule: a value no longer used is moved into the thread, a value still used afterwards is cloned first. A thread cannot modify a captured variable (diagnostic suggesting a Mutex).
+
+- [x] Prelude: `spawn<T>(body: () => T): JoinHandle<T>`, `interface JoinHandle<T> { join(): T }`, `class Mutex<T>` with `get`, `set`, `update`, `lock`. Rust types `thread::JoinHandle<T>` and `Arc<Mutex<T>>` (`use std::thread;`, `use std::sync::{Arc, Mutex}`).
+- [x] `src/codegen/threads.ts`: `thread::spawn(move || ...)`. The ownership pass records which captured variables are used after the call or by the next loop iteration; those are cloned in a block before the closure (`thread::spawn({ let m = m.clone(); move || ... })`). A capture used once inside the thread is moved, not cloned again. A non-Copy parameter captured by a thread becomes an owned parameter, so callers hand values over without a copy. `this` and modified captures are refused.
+- [x] `h.join()` → `h.join().unwrap()` (the thread's panic is propagated); joining twice is refused. `for (const h of handles)` consumes the array (`for h in handles`).
+- [x] Mutex: `new Mutex(v)` → `Arc::new(Mutex::new(v))`; `get()` → `*m.lock().unwrap()` (or `.clone()`); `set(v)`; `update(n => ...)` locks once, copies the value (`std::mem::take` for strings and collections) and stores the result; `lock(xs => ...)` gives `&mut *guard` (or `&*guard` when only read) and returns the callback's value. A Mutex needs no `let`. Printing a Mutex or a handle, or storing them in a struct field, gets a diagnostic.
+- [x] Fixed on the way: a declared return type on the spawned arrow (`(): int =>`) is kept when the body ends with `throw`.
+- [x] `tests/threads.test.ts` (28 tests). `examples/threads.ts` (parallel sum, shared list and counter) compiles without rustc warnings and prints the expected totals. Node.js has no `spawn`/`Mutex`, so this example is checked natively only.
+
+Not yet: channels (`channel<T>()` with send/recv), Mutex or handles as struct fields, read-write locks and atomics, scoped threads that borrow locals without cloning, `for...of` over an array that is consumed when it is no longer used (currently `parts.iter()` + clone), and formal verification of threaded code.
+
+### Step 25 — Built-in tests ✅
+
+- [x] Compile top-level synchronous tests to Rust test functions. Validate names, callback signatures and `assert(condition, message?)`.
+- [x] Run native test binaries in temporary directories. Accept a file, a directory or the current working directory. Forward filters and options after `--`.
+- [x] Include dependencies in file mode and avoid duplicate tests during directory discovery. Check failures, exit codes, filters and normal execution in `tests/builtinTests.test.ts` and `tests/cli.test.ts`.
+
+### Step 24 — Local modules ✅
+
+- [x] Resolve relative paths from each importer, including extensionless imports, directory indexes and explicit `.ts` or `.js` paths. Emit each dependency once in a standalone Rust file.
+- [x] Expose named declarations with `export`. Preserve module-local names, function aliases, type-only imports, ownership signatures and shared collection representations.
+- [x] Diagnose missing files, cycles, private names and unsupported imports. Protect imported sources from output collisions. See `tests/modules.test.ts` and `tests/cli.test.ts`.
+- Multi-file verification, module initialization statements, re-exports, type aliases in imports and package resolution remain deferred.
+
+### Step 23 — Numeric types, conversions and strings ✅
+
+- [x] Use numeric `as` casts and checked `tryInto<T>` conversions. Strict `parseInt<T>` defaults to `i32` and returns a Result.
+- [x] Add string `split`, `slice`, `charAt` and `chars`. UTF-16 indexing replaces isolated surrogates with U+FFFD. See `tests/conversions.test.ts`.
+- [x] Verify signed and unsigned integer operations at their declared widths, including integer casts, overflow and counterexamples. Pointer-sized integers follow the Node.js host. Strings, Result and floating-point expressions remain outside verification.
+
+### Step 22 — Standard traits ✅
+
+- [x] Use public `toString` for Rust formatting, `equals` for equality and `compareTo` for ordering and comparator-free sorting. Fall back to comparison with zero for equality when only `compareTo` exists.
+- [x] Infer hashes from direct comparisons of hashable fields. Support `hashCode(): int` for custom equality. Class keys use value equality, which differs from Node.js object identity. Users must keep equality, ordering and hashing consistent.
+- [x] Generate `Default` from a public static `default()` factory or a public constructor callable without arguments. Check signatures and borrowing and run `tests/standard.test.ts`.
+
+### Step 21 — Generics ✅
+
+- [x] Parse type parameters on functions and classes. Resolve explicit and inferred type arguments, including nested arrays and class fields.
+- [x] Lower a single method-interface constraint to a Rust trait bound with static dispatch. Check arity, incompatible bindings and missing implementations.
+- [x] Infer Rust bounds for cloning, comparison and debug printing. Keep inferred method bounds local and propagate them to generic callers. See `tests/generics.test.ts`.
+- Deferred features include method-specific type parameters, generic interfaces, multiple constraints, default type arguments and formal verification of generic functions.
+
+### Step 20 — Conditions, errors and parameters ✅
+
+- [x] Lower a boolean ternary to a Rust `if` expression. Track branch ownership separately and check verification obligations under each branch condition.
+- [x] Treat `throw new Error(message)` as a terminating statement and emit `panic!`. Use `Result` for recoverable errors.
+- [x] Pass optional and default arguments to declared functions, methods and constructors as `Option<T>`. Evaluate missing defaults in declaration order before contracts. Test cases live in `tests/defaults.test.ts`.
+- Remaining limits include optional and default parameters on arrows, catching exceptions and formal verification of throws or optional and default parameters.
+
+### Step 19 — Closures and iterator methods ✅
+
+- [x] Support local function values, captures, named callbacks, function parameters and returned closures with `impl Fn`. Mutable captures work in local callbacks. Higher-order parameters require a shared-callable function.
+- [x] Add `reduce` with an optional seed, `find`, `findIndex`, `some`, `every`, comparator-based `sort`, `slice` and `forEach`. Borrow slices of local arrays in read-only method chains and copy standalone slices.
+- [x] Fuse simple expression-only `map` and `filter` stages over Copy values. Preserve eager evaluation around blocks and function calls. Check generated code and runtime behavior in `tests/iterators.test.ts`.
+
+### Step 18 — Recursive types ✅
+
+- [x] Detect direct and mutual recursion in interface fields. Box optional links and explicit `Option<T>` links. Keep vector elements and unrelated fields unchanged.
+- [x] Support nested literals, link assignment and borrowed traversal with `match`. Extracting an owned value can clone the subtree.
+- [x] Use single ownership. Diagnose required cycles, direct self-links and direct reuse of a child binding. General alias analysis, shared graphs, recursive class links and destructuring boxed links remain unsupported.
+- [x] Run native examples and regression tests in `tests/recursive.test.ts`.
+
+### Step 17 — Tuples, destructuring, Map/Set iteration ✅
+
+Decisions (2026-12-21, chosen by the user):
+- Map and Set iterate in insertion order, like Node.js. When a program iterates a Map (or a Set), every Map (or Set) of the program becomes a small ordered table generated at the end of the `.rs` file (`OrderedMap` / `OrderedSet`: a `Vec` of entries plus a `HashMap` index, no crate). Programs that never iterate keep `HashMap` / `HashSet`.
+- `const [a, b] = xs` on an array (not a tuple) is allowed: it reads `xs[0]`, `xs[1]` and panics if the array is too short.
+
+- [x] Oxc adapter: tuple types (no optional, rest or named elements), one-level `[a, , c]` and `{ x, label: name }` patterns in `const`/`let` and `for...of` (no defaults, rest or nesting), `[...x]` → `Array.from(x)`.
+- [x] Tuples: `(i32, String)`, Copy when every element is. `[1, "a"]` where a tuple is expected → `(1, String::from("a"))` with arity and element checks; `t[0]` → `t.0` (constant, bounds-checked index); `t.length` → constant. An array literal with mixed types suggests a tuple.
+- [x] Destructuring (`src/codegen/iteration.ts`): a value no longer used is moved into the pattern; a place still in use, or a borrowed parameter, binds Copy parts by copy and the others with `ref` (`let &Point { x, ref label, .. } = p;`, `let Rect { w, h, .. } = *self;`). When the rest of the block modifies the source, each part is copied out (`let label = p.label.clone();`) so no borrow outlives the write. A computed array is stored in a temporary first.
+- [x] `for...of` over arrays, Sets, `m.keys()`, `m.values()` (`values_mut` when values are modified in place) and `for (const [k, v] of m)` (`for (k, &v) in m.iter()`, `iter_mut` when needed, `&(mut v)` for a modified Copy copy, `keys()` when the value is not bound). Element patterns: `for &(ref k, v) in pairs.iter()`. Modifying the iterated collection in the loop is refused, with a hint to iterate over a copy.
+- [x] `new Map([[k, v], ...])` / `new Set(xs)` → `collect` (types inferred from the values; a mapped array is collected directly, a borrowed array is copied element by element). `Array.from(x)` / `[...x]` copy an array, a Set, keys, values or entries into a `Vec`.
+- [x] Fixed on the way: a counter starting from `0` no longer emits `0 + x`.
+- [x] `tests/destructuring.test.ts` (54 tests). `examples/inventory.ts` prints exactly the same output as Node.js, with no rustc warning.
+
+Not yet: nested patterns, defaults and rest elements, `for (const e of m)` without a `[k, v]` pattern, `forEach` on a Map, printing a tuple like Node.js (`console.log(t)` uses Rust's `(1, "a")` format), and `entries()` of an array.
+
+### Step 16 — Discriminated unions ✅
+
+Decisions (2026-12-21, chosen by the user):
+- Both forms are accepted. Inline object types (`type Shape = { kind: "circle"; r: double } | ...`) become struct variants (`Circle { r: f64 }`). Named interfaces (`type Shape = Circle | Rect`) become tuple variants wrapping the struct (`Circle(Circle)`), so a `Circle` can also be used on its own.
+- The discriminant is any field that every member declares with a distinct string literal type (`kind`, `type`, `tag`...), as in TypeScript. It disappears in Rust: its value names the variant (UpperCamelCase).
+- Unions of primitive types (`int | string` narrowed by `typeof`) are not part of this step; they keep a clear diagnostic.
+
+- [x] Oxc adapter: `type X = A | B` → `UnionDecl` (inline `TSTypeLiteral` members with their fields, named members as references). String literal types → `LiteralType`, allowed only as tag fields (interfaces and union members). Other aliases, anonymous object types, primitive unions and literal types elsewhere get diagnostics.
+- [x] `src/codegen/unions.ts`: the tag is the first literal field common to every member; values must be distinct and give distinct UpperCamelCase variants. Inline members → struct variants (`Circle { radius: f64 }`, unit variant when only the tag remains), named members → `Circle(Circle)`; an interface's tag field is left out of its struct. Same derive as structs (`Debug, Clone, PartialEq`). Non-exported unions with variants never constructed get `#[allow(dead_code)]`.
+- [x] Object literals pick their variant from the tag (`Shape::Circle { radius: 2.0 }`, `Shape::Square(Square { .. })`). A named member value where the union is expected is wrapped (`Shape::Square(sq)`). Tag values are checked.
+- [x] `switch (s.kind)` → `match` (`match s` for a borrowed parameter, `match &s` / `&mut s` otherwise, mutable when a case writes to `s`). A one-label case narrows `s`: inline variants bind only the fields read (Copy fields read through `*`, others stay borrowed and are cloned when a value is needed; bindings are renamed to avoid shadowing); named variants rebind `s` to the struct. Several labels → or-pattern without bindings. Exhaustiveness follows TS (tail `match`, all-paths return, `default` dropped when unreachable).
+- [x] `if (s.kind === "circle")` (and `else if` chains) → `if let` with the same narrowing. Other tag comparisons → `matches!(...)` / `!matches!(...)`.
+- [x] Fixed on the way: the exhaustiveness check of a switch on a local variable ran before the variable was in scope (the ownership pass now records each switch's union).
+- [x] `tests/unions.test.ts` (42 tests). `examples/unions.ts` prints exactly the same output as Node.js, with no rustc warning.
+
+Not yet: narrowing a non-variable subject (`switch (this.shape.kind)` matches, but its fields need `const s = this.shape;`), narrowing after an early return (`if (s.kind !== "circle") return;`) or inside `&&`, fields common to every member read without narrowing, reading the tag as a value (`console.log(s.kind)`), and `match(...)` on unions.
+
+### Step 12 — Map and Set ✅
+
+- [x] Resolve `Map<K, V>` and `Set<T>` to Rust types and generate the corresponding imports in `src/codegen/types.ts`.
+- [x] Preserve type arguments for `new Map<string, int>()` and `new Set<string>()` in the Oxc adapter and rust-ts AST (`NewExpr.typeArgs`). Empty collections become `HashMap::new()` / `HashSet::new()`. The type comes from the type arguments or from the context (annotation, field, parameter). An unannotated `let` gets an explicit Rust type.
+- [x] `size` → `len() as i32`. `has` → `contains_key` / `contains`. `delete` → `remove` (`.is_some()` on a Map only when the value is used). Map `get` → `get(&k).copied()` (`.cloned()` for non-Copy values), Map `set` / Set `add` → `insert`, `clear`. Keys are borrowed (`&k`, a literal stays `"a"`) and inserted keys and values follow the ownership analysis: moved on last use, cloned otherwise. `set`/`add` used as a value or chained is rejected.
+- [x] `counts.get(word) ?? 0` goes through `Option` (`unwrap_or` for a literal fallback, `match` otherwise, so the fallback runs only for missing keys). Counters `m.set(k, (m.get(k) ?? d) op x)` become `*m.entry(k).or_insert(d) op= x` (one lookup). When the key would have to be copied (borrowed `&str`, reused variable), they become `get_mut` plus an `insert` only for new keys, so there is no allocation on hits.
+- [x] Mutation of a `const` collection is reported. Keys and Set elements require `Eq + Hash`. Integers, booleans, characters, strings, enums and classes with suitable equality and hashing are supported. Floating-point keys remain unsupported.
+- [x] `tests/collections.test.ts`: 28 tests (frontend, generated Rust, 14 diagnostics, native runs). `examples/wordcount.ts` and `examples/duplicates.ts` run through `rust-ts run`. For `a, b, a`: `a: 2`, two distinct words.
+
+Not yet: `new Map([...])` initial entries, iteration (`for (const [k, v] of m)`, `keys()`, `values()`), `forEach`, and Map/Set as `map`/`filter` sources. Printing a whole collection uses `{:?}`, in unspecified hash order.
+
+### Step 13 — Enums and switch ✅
+
+- [x] `enum` → Rust `enum` with `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]`: values are copied, compared with `==`, and usable as Map/Set keys. Explicit numeric values become discriminants (TS and Rust both continue with +1). String enums keep their text. Members are renamed to UpperCamelCase variants (`FAST_LANE` → `FastLane`).
+- [x] Printing follows TypeScript: a `Display` impl prints a numeric enum's value and a string enum's text. It is generated only when a value is formatted. Non-exported enums with members never constructed get `#[allow(dead_code)]`, because TS does not report unused members.
+- [x] An enum is neither a number nor a string: implicit conversions, comparisons with other types, `<`/`>` and arithmetic are rejected with hints. `const enum`, computed members, mixed or non-integer values are rejected as well.
+- [x] `switch` → `match` on enums, integers, strings (`.as_str()`, or directly on a borrowed `&str`), booleans and chars. Consecutive labels share an arm (`A | B`). `default` becomes the last arm `_`, and is dropped when the labels already cover every value (it would be unreachable). `_ => {}` is added when needed. The final `break` disappears, and single-statement arms use the short form.
+- [x] A final switch whose cases all end with their only `return` becomes the function's tail `match` (`Light::Red => Light::Green,`). An exhaustive switch where every case returns counts as returning on all paths, as in TypeScript.
+- [x] Diagnosed: fallthrough (a non-empty case that does not end with break/return/continue), `break` in the middle of a case, non-constant or duplicate labels, labels of another enum, float subjects. `continue` and breaks of loops nested in a case work.
+- [x] `tests/enums.test.ts` (37 tests). `examples/enums.ts` prints exactly the same output as the same file run by Node.js.
+- [x] Fixed on the way: `match`/`switch` on a borrowed string parameter no longer emits `.as_str()` on `&str`.
+
+Known limit: `let total = 0;` followed by a switch (or if/else) that assigns `total` in every branch triggers rustc's `unused_assignments` warning. Detecting it would require definite-assignment analysis to emit `let total;`.
+
+## Oxc migration ✅
+
+- [x] All commands use [oxc-parser](https://oxc.rs/docs/guide/usage/parser) 0.163.0 with TypeScript module syntax and semantic diagnostics. Use raw AST transfer where supported and Oxc's normal transfer otherwise. Node versions follow `^20.19.0 || >=22.12.0`.
+- [x] The adapter in `src/parser.ts` lowers the supported subset to the existing rust-ts AST. For new syntax, inspect Oxc node types and add lowering, ownership analysis, code generation and tests. Unsupported constructs produce diagnostics. TypeScript remains a development dependency.
+- [x] Replaced the old scanner tests with equivalent frontend coverage. Rechecked generated Rust against the pre-migration fingerprints for all 12 examples on Windows. All matched.
+- [x] Local parsing measurement on Node 24.15.0, median of nine batches of 30 passes over 12 in-memory examples. The old parser took 72.7 ms per batch. Oxc with raw transfer, semantic checks and AST lowering took 27.4 ms. The measurement excludes file I/O, Rust generation, rustc and program execution.
+
+## Ground rules (already decided)
+
+- **Source files are valid TypeScript.** VS Code must show no errors in rust-ts files. Anything that isn't TS syntax gets rejected with a migration hint. That covers C-style `int x`, `let mut` and `pub`.
+- **No complex Rust syntax in the source**: no `&` / `&mut` / lifetimes, no `trait` / `impl`. The compiler infers borrows, clones and `&self` / `&mut self`.
+- `number` → `i32` (integer division), `double` → `f64`. Precise types are aliases declared in `prelude/rust-ts.d.ts`.
+- `let` = mutable, `const` = immutable, `export` = `pub`, `function main(): int` = process exit code.
+- `null`, `any`, `unknown`, class inheritance and `try/catch` are compile errors. Allow `extends` for generic bounds and `undefined` as a placeholder for an optional or default argument.
+- The output must be idiomatic Rust that compiles **without warnings**. Every feature gets unit tests (rust-ts → expected Rust) plus an end-to-end `rustc` test.
+- **English everywhere in code**: comments in the compiler, the tests, the prelude and the examples (identifiers and strings included in examples). User-facing text is English too: errors, hints (`= help:`), CLI usage, the `verify` report and contract panic messages.
+- **Source comments are kept in the generated Rust**: `//` and `/* */` are copied as they are. `/** */` and `///` stay doc comments on items (fn, struct, field, method) and become plain comments elsewhere. Trailing comments stay on their line. Every new construct must carry its comments too (see `Commented` in `src/ast.ts` and `src/codegen/comments.ts`).
+- Work proceeds one step at a time, and the user confirms ("OK, continue") before the next step.
+
+## Rust-inspired syntax (decided, all valid TypeScript)
+
+Every construct is declared in the prelude, so the editor type-checks it.
+
+| Feature | rust-ts syntax | Generated Rust | Status |
+|---|---|---|---|
+| Pattern matching | `match(r, { Ok: (v) => ..., Err: (e) => ... })` | `match r { Ok(v) => ..., Err(e) => ... }` | done |
+| Error propagation | `f().try()` (`f()!` was rejected: the editor would type it wrongly) | `f()?` | done |
+| Precondition | `requires(b != 0);` (first lines of the body) | `assert!(b != 0);` | done |
+| Postcondition | `ensures((result) => result >= 0);` | `debug_assert!` on the returned value | done |
+
+In a block arm `(x) => { ...; return v; }`, the final `return` gives the **arm's value** (TypeScript arrow semantics). A `return` anywhere else inside an arm is a compile error.
+
+## Step 4 — Option / Result / match ✅
+
+- [x] Prelude: `Option<T>`, `Result<T, E>`, `Some`, `None`, `Ok`, `Err`, `match` overloads, and the methods `try`, `unwrap`, `unwrapOr`, `expect`, `isSome`/`isNone`/`isOk`/`isErr`.
+- [x] Parser/AST: `match(subject, { Arm: (x) => expr, ... })` with arms `Some`, `None`, `Ok`, `Err`, int/string/bool literals, and `_` (optionally binding the value).
+- [x] Codegen: constructors with expected-type propagation (`Ok("x")` → `Ok(String::from("x"))`, `Some(2)` → `Some(2.0)` for `Option<double>`).
+- [x] Codegen: `match` as a statement (no `;`) and as an expression. Block arms are supported, string subjects use `.as_str()`, and unused bindings become `_`.
+- [x] `.try()` → `?`. The compiler checks that the enclosing function returns an Option/Result with the same error type.
+- [x] Checks: exhaustiveness, `_` must come last, arm/subject type agreement, no matching on floats, and `let r = None` without a type annotation.
+- [x] End-of-step test: `examples/divide.ts`, compiled with `rustc -O` and run, with zero warnings.
+- [ ] Extend inline arrow support from arrays to `Option.map` and `andThen`. Also add `?.` on Option and `main(): Result<void, string>`.
+
+## Step 5 — Automatic borrows and mutability ✅
+
+`&self` / `&mut self` inference is already in place (step 3). Step 5 extends it to parameters and call sites.
+- [x] Move/clone analysis: a non-Copy value (`String`, `Vec`, structs) passed by value and used again later gets `.clone()`. A last use gets moved.
+- [x] Parameter borrowing: a `string` parameter that is only read becomes `&str`, and other non-Copy read-only parameters become `&T`. Call sites get `&` inserted automatically.
+- [x] Mutated parameters of non-Copy types → `&mut T`, and call sites get `&mut`.
+- [x] Fields read through `self` in value position → `.clone()` (can't move out of a borrow).
+- [x] Extend mutation analysis to the mutating built-ins (`push`, `pop`, `set`, `clear`...), so that `const xs = []; xs.push(1)` is reported.
+- [x] End-of-step test: `function lengthOf(s: string): int { return s.length; }` called twice with the same variable in `examples/borrow.ts`.
+
+Limitations: ownership is tracked per binding, so unrelated fields can trigger conservative clones. Complex overlapping borrows may still require rustc diagnostics.
+
+## Step 6 — Traits and visibility ✅
+
+- [x] Method-only interfaces generate traits. Receivers default to `&self` and become `&mut self` if any implementation mutates the receiver.
+- [x] `class X implements Y` → `impl Y for X` for the trait's methods, and `impl X` for the rest.
+- [x] Borrowed trait parameters use `&dyn Trait` or `&mut dyn Trait`. Owned trait values use `Box<dyn Trait>`. Array literals and single-value `push` box concrete elements of `Y[]` automatically.
+- [x] Visibility: `export` on interfaces/classes → `pub` struct/trait, and `private` members stay private.
+- [x] End-of-step test: `examples/traits.ts` dispatches to two implementations and stores both in a vector.
+
+Current limits: declare `implements` explicitly. Interfaces cannot mix fields and methods. Multiple traits on one class must have distinct method names. Boxed trait objects cannot be implicitly cloned.
+
+## Step 6 bis — Contracts (inspired by Rattle) ✅
+
+- [x] Prelude declarations for `requires` and `ensures`. The editor defaults the callback parameter to `number`. Annotate other result types.
+- [x] `requires` emits an entry assertion with a diagnostic naming the condition in all builds. Constructors support preconditions on their inputs.
+- [x] `ensures` checks one evaluated result with `debug_assert!`, including early returns and `.try()` propagation. Requires a value-returning function or method.
+- [x] Reject misplaced contracts, non-boolean conditions, direct mutation and propagation inside conditions. Calls to helpers are not proven free of side effects.
+- [x] Inspected `rustc examples/contracts.rs -O --crate-type lib --emit=llvm-ir -o -` with rustc 1.100.1. The optimized division used `udiv` after the entry checks, with no redundant zero-divisor panic or postcondition code.
+
+### Rattle-inspired verification roadmap
+
+Step 6 bis supplies runtime checks. Step 15 proposes a separate verifier for pure functions. Loop proofs and backend verification follow later.
+
+- [x] `rust-ts verify app.ts` (`src/verify/`) uses Z3 through the `z3-solver` npm package (WebAssembly, chosen by the user on 2026-12-21). It is loaded only by `verify`, never by emit/build/run. It covers pure top-level functions whose parameters and result are signed or unsigned integers or `bool`. Each path is executed symbolically (let, reassignment, if/else, blocks, switch, early returns, `&&`/`||` short-circuit). The function assumes its own `requires`. Obligations: each `ensures` on every return path, the `requires` of every callee at each call, division and remainder by zero, and overflow of `+ - *`, unary `-` and `MIN / -1`. Overflow must be proved absent, as decided by the user (Rust debug builds panic). Calls are modular: the callee's `ensures` is assumed under its `requires`, so recursion gives partial correctness.
+- [x] Each obligation is reported as `proved`, `counterexample` (parameter values, with a note when it relies on callee contracts that may be too weak) or `unproved`, with `file:line:col`. Unsupported code makes the whole function `non prouvé` with the reason: loops, side effects, strings, floats, methods, non-verifiable callees. So do solver timeouts (10 s per obligation) and files with nothing to prove. The exit code is 0 only when everything is proved.
+- [x] Identity test: proved with `requires(x >= 0)`, a negative counterexample without it. The runtime checks of step 6 bis are unchanged. `examples/verify.ts` has 10 proved obligations and 2 intentional refutations. `tests/verify.test.ts` has 25 tests, including the CLI.
+- [ ] Extend the verifier to existing loops and arrays with loop invariants, index bounds and reusable library specifications.
+- [ ] Investigate independently checkable proofs and a verified backend. Document the trusted components and assumptions for each guarantee.
+
+[Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md) connects proofs over its intermediate representation to executables under [documented assumptions](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). Our initial verifier would cover source semantics only. Rust generation, rustc and LLVM would remain trusted.
+
+## Step 7 — CLI and full workflow ✅
+
+- [x] `rust-ts app.ts` writes `app.rs`, with `-o out.rs` and `--ast` available.
+- [x] `rust-ts build app.ts` generates Rust and invokes rustc with the release profile below. Supports `--native` and `-o` for the binary.
+- [x] `rust-ts run app.ts` builds, executes and forwards standard streams, arguments after `--` and the exit code.
+- [x] Print the generated Rust path on rustc failure. Mapping diagnostics to TypeScript lines remains future work.
+- [x] Packaged CLI and prelude tested with a local tarball and `npx rust-ts run hello.ts` on Node 20.20.2.
+- [x] Native tests verify `Hello, world!`, exit code 42, paths with spaces and failed rebuilds.
+
+## Performance (cross-cutting requirement)
+
+Goal: **rust-ts programs run within 5% of equivalent hand-written, idiomatic Rust.** rust-ts already compiles to native code through `rustc`/LLVM, the same execution model as Rattle. No published Rattle speed figures are known, so the measurable target is hand-written Rust.
+
+Levers, in order of impact:
+1. **Review copies.** Read-only parameters can use `&str` or `&T`, including `&Vec<T>` for vectors. Evaluate slice parameters (`&[T]`) and measure conservative clones caused by tracking whole bindings.
+2. **Precise numeric types.** Keep `int` = `i32` and `double` = `f64`. Use `usize` for indices and loop counters internally to avoid casts in hot loops, and never silently widen to `f64`.
+3. **Efficient data structures.** Use `Vec::with_capacity` when the size is known, stack values rather than `Box`, `&str` literals instead of `String::from` when nothing needs ownership. Consider a faster hasher for `HashMap` (e.g. `rustc-hash`/FxHash). That is an external crate, so it needs user approval.
+4. **Release build profile (step 7):** `-C opt-level=3 -C codegen-units=1 -C lto=fat -C panic=abort`, plus an opt-in `--native` flag for `-C target-cpu=native`.
+5. **Check optimization effects.** Inspect optimized IR to see when entry assertions let LLVM eliminate bounds checks. The loop example below provides a baseline.
+6. **Measure continuously.**
+   - [ ] `bench/` folder with representative programs (numeric loop, string building, `Map` word count, struct-heavy simulation, later an HTTP handler), each written in rust-ts **and** in hand-written Rust.
+   - [ ] `npm run bench`: compile both with the release profile, run N times, and report the ratio. Fail if the rust-ts version is more than 5% slower.
+   - [ ] Re-run the benchmark at the end of every step, and track results in `bench/RESULTS.md`.
+   - [ ] Optional: compare against Rattle on Linux/WSL (Rattle is x86-64 Linux only).
+- [ ] Codegen review checklist for every new feature: no unneeded `clone()`, no needless allocation, no `as` casts in loops, no `Box`/`dyn` when static dispatch works.
+
+## Language features for v0.1
+
+- [x] Optional fields support `??` with lazy fallback evaluation. Arithmetic tests cover precedence, parentheses, integer totals and fractional discounts. See `examples/arithmetic.ts`.
+- [x] Loops: `while`, `for (;;)`, `for...of`, `break` and `continue`. Simple increasing counters with stable bounds use Rust ranges. Other loops recheck the condition and run the update on `continue`.
+- [x] Indexed reads and writes, postfix `++` and `--` as statements. See `examples/loops.ts`. Index-only counters over vector lengths use native Rust indices. An optimized IR inspection of the example with inlining disabled for `double_values` showed a vectorized loop without a bounds panic path.
+- [x] Array `map`, `filter`, `includes` with optional start index and `join` with optional separator. See `examples/arrays.ts`. Named callbacks and conservative fusion landed in step 19. Early callback returns, `.try()` in callbacks and filtering borrowed trait objects remain unsupported.
+- [x] Object literals with a contextual field interface become Rust struct literals. Supports nested objects, shorthand fields, optional fields, quoted keys and field diagnostics. Object spread and anonymous structural inference are deferred. See `examples/objects.ts`.
+- [x] Template literals support multiline text, escaping and nested interpolation. Stored strings use `format!` and console calls format directly. See `examples/templates.ts`.
+- [x] `enum` → Rust `enum` and `switch` → `match` (step 13). See `examples/enums.ts`.
+- [x] Ternaries, `throw new Error(msg)` and optional/default parameters (step 20).
+- [x] Generics on functions and classes (`<T extends X>` → `<T: X>`) (step 21).
+- [x] Multi-file programs with relative named imports (step 24).
+
+## Node.js compatibility roadmap
+
+The goal is to compile supported Node.js applications into native executables that run without Node.js. The compiler itself still uses Node.js. Keep the existing single-file workflow available throughout. Versions and commands below are proposals.
+
+### v0.2 — Project builds and async functions
+
+- [ ] Extend the local module graph from step 24 to package resolution and module initialization. Evaluate Oxc resolver and semantic analysis for package paths, bindings and references.
+- [ ] Extend the rust-ts AST with type and ownership information across modules. Resolve calls by their bindings so a local function named `readFile` cannot accidentally become a Node.js API call.
+- [ ] Generate a Cargo project with explicit Rust dependencies. Lower a documented subset of `Promise<T>`, `async` and `await` to Rust futures and Tokio.
+- [ ] Compile a two-module example that awaits a function and test both success and error paths.
+
+### v0.3 — First Node.js command-line application
+
+- [ ] Start with `process.argv`, `node:path`, UTF-8 reads through `node:fs/promises` and typed JSON via Serde. Document supported signatures, encodings and error behavior.
+- [ ] Run the same TypeScript fixture under Node.js and as a native binary. Read a JSON file from a relative path, count words and print the result. Compare stdout, stderr and exit status for valid input, a missing file and malformed JSON.
+- [ ] Test the compiled binary in an environment without Node.js. Track `Buffer` and `fetch` separately with binary-data and HTTP error tests.
+
+### v0.4 — HTTP and Express routes
+
+- [ ] Add an Axum backend and a prelude for HTTP handlers. Support a first Express subset with `app.get`, `res.json` and `app.listen`.
+- [ ] Compare the Node.js and native responses for `GET /hello` and an unknown route. Check status, content type and response body. Diagnose unsupported middleware at its source location.
+
+### v0.5 — Databases and WebSockets
+
+- [ ] Evaluate SQLx for parameterized queries and transactions. Test a successful write and a rollback. Document supported database operations before considering ORM adapters.
+- [ ] Test WebSocket message exchange, disconnects and error handling against a Node.js fixture.
+
+### v0.6 — Project migration
+
+- [ ] Design `rust-ts migrate ./my-node-project` to inspect the entry point and dependencies, report unsupported features with file locations and generate a separate Rust project while preserving the source tree.
+- [ ] Design `rust-ts build ./my-node-project --node` for direct native builds of compatible projects. Test both workflows with the CLI and HTTP fixtures.
+- [ ] Report unsupported npm packages, dynamic module loading, `eval` and prototype mutations explicitly. Stop the build when the compiler cannot preserve required behavior.
+
+### v1.0 — Stable compatibility target
+
+- [ ] Publish a compatibility matrix for TypeScript features, Node.js APIs, package versions and platforms. Document differences in number semantics, object identity and async execution order.
+- [ ] Run the Node.js and native fixtures in CI on each supported platform. Include negative tests for unsupported programs and keep the existing rust-ts test suite passing.
+
+## Other work deferred to v0.2+
+
+- Advanced generics, `where` clauses, lifetimes (only if they can stay invisible in the source).
+- Frontend / WASM target.
+- VS Code extension: show rust-ts compile errors inline (the TS editor errors are already solved by the prelude).
+
+## Housekeeping
+
+- [ ] `npm install` reports audit warnings coming from vitest 2.x dev dependencies → upgrade to vitest 3 (pending user OK).
+- [ ] Expand the README setup instructions with a standalone project example that resolves `prelude/rust-ts.d.ts` outside this repository. Consider `rust-ts init`.
+- [ ] The root `index.ts` is an empty leftover from before the project structure. Decide whether to remove it.
