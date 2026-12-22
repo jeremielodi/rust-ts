@@ -5,6 +5,18 @@ import { compileAndRun, hasRustc, rust } from "./helpers.js";
 const native = it.skipIf(!hasRustc());
 const example = readFileSync("examples/conversions.ts", "utf8");
 
+native("distinguishes integer wrapping, float saturation and checked conversion", () => {
+  const result = compileAndRun(`
+    const low = -1;
+    const high = 256;
+    const fraction = 3.75;
+    const large = 300.5;
+    console.log(low as u8, high as u8, fraction as u8, large as u8);
+    console.log(tryInto<u8>(low).isErr(), tryInto<u8>(high).isErr());
+  `);
+  expect(result.stdout).toBe("255 0 3 255\ntrue true\n");
+});
+
 native("casts, checks range, parses numbers and counts Unicode correctly", () => {
   expect(compileAndRun(example)).toMatchObject({
     code: 0, warnings: "", stdout: "44 300 true 9\ngreen 42 255\ntrue true\n4 3 🌍 é\n",

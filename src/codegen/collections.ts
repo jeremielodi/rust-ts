@@ -3,6 +3,7 @@
 import type { CallExpr, Expr, MemberExpr, NewExpr } from "../ast.js";
 import { type Ctx, type FnSig, fail } from "./context.js";
 import { checkHashable } from "./types.js";
+import { requireBound } from "./generics.js";
 import { ATOM, UNARY, cheapDefault, checkFieldValue, emitExpr, emitOwned, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { BOOL, I32, UNIT, UNKNOWN, collectionName, containsTrait, isCopy, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
@@ -54,6 +55,7 @@ export function emitCollectionNew(e: NewExpr, ctx: Ctx, expected?: Ty): string {
   renderType(t, ctx.uses);
   if (t.args[0] && isKnown(t.args[0])) checkHashable(t.args[0], e.pos, rust, ctx.types);
   const name = collectionName(rust);
+  if (name !== rust && t.args[0]) requireBound(t.args[0], "Clone", ctx);
   const init = e.args[0];
   if (!init) return `${name}::new()`;
   // `new Map([["a", 1]])` → `vec![(String::from("a"), 1)].into_iter().collect::<HashMap<_, _>>()`
@@ -66,6 +68,7 @@ export function emitCollectionNew(e: NewExpr, ctx: Ctx, expected?: Ty): string {
   const borrowed = init.kind === "Identifier" && (v?.mode === "ref" || v?.mode === "mut" || ctx.reused.has(init));
   const values = !borrowed ? emitOwned(init, ctx, items)
     : wrap(init, ctx, ATOM) + (isCopy(items.args[0] ?? UNKNOWN) ? ".iter().copied()" : ".iter().cloned()");
+  if (borrowed) requireBound(items, "Clone", ctx);
   // An iterator collected into a Vec (`xs.map(...)`) is collected directly into the collection.
   const iter = /\.collect::<Vec<_>>\(\)$/.test(values) ? values.replace(/\.collect::<Vec<_>>\(\)$/, "") : values + ".into_iter()";
   return `${iter}.collect::<${name}<${isMap ? "_, _" : "_"}>>()`;
@@ -189,6 +192,7 @@ export function emitCollectionCall(e: CallExpr, c: MemberExpr, recv: string, t: 
     case "get": {
       if (containsTrait(valueTy)) fail("cannot copy a trait object read from a Map", c.pos);
       const read = `${recv}.get(${emitKey(first!, keyTy, keyLabel, ctx)})`;
+      requireBound(valueTy, "Clone", ctx);
       return read + (isCopy(valueTy) ? ".copied()" : ".cloned()");
     }
     case "has":

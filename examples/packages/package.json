@@ -1,0 +1,9 @@
+{
+  "name": "@demo/cart",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./cart.ts",
+    "./fees": "./fees.ts"
+  }
+}

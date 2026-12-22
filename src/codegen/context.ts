@@ -16,6 +16,7 @@ export interface ParamInfo {
 }
 
 export interface FnSig {
+  async?: boolean;
   typeParams?: TypeParam[];
   params: ParamInfo[];
   ret: Ty;
@@ -161,6 +162,17 @@ export function rustName(name: string): string {
 }
 
 export class Ctx {
+  readonly features = new Set<import("../cargo.js").CargoFeature>();
+  readonly jsonTypes = new Set<string>();
+  initializer?: string;
+  startup?: string;
+  readonly derives = new Map<string, Set<string>>();
+  readonly finishStructs: (() => void)[] = [];
+  readonly namespaces = new Map<string, { module: string; name: string; source?: string; functions: Map<string, FnSig> }>();
+  readonly importedFns = new Map<string, { name: string; source: string; rust: string }>();
+  unbound(name: string): boolean {
+    return !this.lookup(name) && !this.fns.has(name) && !this.namespaces.has(name) && !this.types.has(name);
+  }
   readonly inferredBounds = new Map<FnSig, Map<string, Set<string>>>();
   readonly boundLinks: { source: Set<string>; target: Set<string> }[] = [];
   readonly genericHeaders: (() => void)[] = [];
@@ -177,6 +189,8 @@ export class Ctx {
   ctorLocals: Set<string> | undefined;
   /** Variables mutated in the current function (so `mut` is only emitted when needed). */
   mutated = new WeakSet<object>();
+  consumed = new WeakSet<object>();
+  readonly iteratedAccess = new WeakMap<Expr, string>();
   reused = new WeakSet<Expr>();
   writes = new WeakSet<Expr>();
   readonly loops: { armDepth: number; update?: string; needsLabel: boolean; hasBreak: boolean }[] = [];
@@ -184,6 +198,7 @@ export class Ctx {
   currentRet: Ty | undefined;
   /** Name of the current function (for error messages). */
   currentFn = "";
+  inAsync = false;
   /** Call used as a statement: its value is discarded (`m.delete(k);`). */
   discarded: Expr | undefined;
   /** For each enclosing `switch`: number of loops open when it started (a `break` there ends the case). */
@@ -227,8 +242,15 @@ export class Ctx {
     }
     return undefined;
   }
+  functionPath(name: string): string {
+    const rust = this.importedFns.get(name)?.rust ?? rustName(name);
+    // A different TS spelling can shadow the same snake_case Rust identifier.
+    for (const scope of this.scopes) for (const v of scope.values())
+      if (v.rustName === rust) return "self::" + rust;
+    return rust;
+  }
   freshName(base: string, avoid: Iterable<string> = []): string {
-    const taken = new Set([...this.fns.keys()].map(rustName));
+    const taken = new Set([...this.fns.keys()].map(name => this.importedFns.get(name)?.rust ?? rustName(name)));
     for (const name of avoid) taken.add(name);
     for (const scope of this.scopes) for (const v of scope.values()) taken.add(v.rustName);
     while (taken.has(base)) base += "_";

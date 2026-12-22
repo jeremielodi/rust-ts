@@ -116,7 +116,8 @@ describe("classes and interfaces", () => {
 
   it("struct + impl, new(), &self / &mut self inferred (including through calls)", () => {
     const out = rust(counter);
-    expect(out).toContain("#[derive(Debug, Clone, PartialEq)]\nstruct Counter {\n    count: i32,\n    name: String,\n}");
+    expect(out).not.toContain("#[derive(");
+    expect(out).toContain("struct Counter {\n    count: i32,\n    name: String,\n}");
     expect(out).toContain("fn new(name: String) -> Self {\n        Self { count: 0, name }\n    }");
     expect(out).toContain("fn increment(&mut self) {\n        self.count += 1;\n    }");
     expect(out).toContain("fn twice(&mut self) {");

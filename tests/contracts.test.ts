@@ -5,6 +5,12 @@ import { compileAndRun, hasRustc, rust } from "./helpers.js";
 const example = readFileSync("examples/contracts.ts", "utf8");
 const native = it.skipIf(!hasRustc());
 
+native("runs the verification example in both profiles", () => {
+  const source = readFileSync("examples/verify.ts", "utf8");
+  for (const profile of ["debug", "release"] as const)
+    expect(compileAndRun(source, profile)).toMatchObject({ code: 0, stdout: "4 5 3 3 4 3\n" });
+});
+
 it("emits entry checks and one shared set of exit checks", () => {
   const out = rust(example);
   expect(out).toContain('assert!(b > 0, "{}", "precondition violated: b > 0");');
@@ -60,6 +66,9 @@ native("checks both return paths in debug mode", () => {
 });
 
 native("retains preconditions in release builds", () => {
+  expect(compileAndRun(example, "release")).toMatchObject({ stdout: "0 3\n", code: 0 });
+  const debug = compileAndRun(example.replace("2, 3", "2, 0"), "debug");
+  expect(debug.stderr).toContain("precondition violated: b > 0");
   const run = compileAndRun(example.replace("2, 3", "2, 0"));
   expect(run.code).not.toBe(0);
   expect(run.stderr).toContain("precondition violated: b > 0");

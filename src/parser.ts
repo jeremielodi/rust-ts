@@ -162,7 +162,8 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
 
 function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
   if (n.typeParameters && n.type !== "FunctionDeclaration") fail(n, "declare type parameters on a function or class");
-  if ("async" in n && (n.async || n.generator)) fail(n, "async functions and generators are not supported yet");
+  if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration")))
+    fail(n, "async methods, async callbacks and generators are not supported yet");
   const seen = new Set<string>();
   let optional = false;
   const params = n.params.map(param => {
@@ -196,9 +197,26 @@ class Lowering {
     const tests = new Set<string>();
     const ids = new Set<string>();
     const imports: NonNullable<Program["imports"]> = [];
+    const namespaces: NonNullable<Program["namespaces"]> = [];
     for (const s of n.body) {
+      const decl = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+      if (decl?.type === "TSModuleDeclaration") {
+        if (decl.declare || decl.kind !== "namespace" || decl.id.type !== "Identifier" ||
+            decl.body?.type !== "TSModuleBlock") return unsupported(decl);
+        const body: Stmt[] = [];
+        for (const member of decl.body.body) {
+          if (member.type === "EmptyStatement") continue;
+          const stmt = this.statement(member);
+          if (stmt.kind !== "FnDecl" || stmt.name === "main")
+            fail(member, "namespaces support function declarations other than main");
+          body.push(stmt);
+        }
+        namespaces.push({ name: decl.id.name, exported: s.type === "ExportNamedDeclaration",
+          pos: decl.start, program: { kind: "Program", body, endComments: this.comments.take(decl.end) } });
+        continue;
+      }
       if (s.type === "ImportDeclaration") {
-        if (!s.specifiers.length || s.attributes?.length)
+        if (s.attributes?.length || (!s.specifiers.length && s.importKind === "type"))
           fail(s, "only named imports are supported", 'import { add } from "./math"');
         const bindings = s.specifiers.map(b => {
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
@@ -232,7 +250,8 @@ class Lowering {
           body: block, exported: false, pos: s.start, comments });
       } else if (s.type !== "EmptyStatement") body.push(this.statement(s));
     }
-    return { kind: "Program", body, ...(imports.length && { imports }), endComments: this.comments.take(this.source.length) };
+    return { kind: "Program", body, ...(imports.length && { imports }),
+      ...(namespaces.length && { namespaces }), endComments: this.comments.take(this.source.length) };
   }
 
   private block(n: O.FunctionBody, functionBody = false): Block {
@@ -296,7 +315,15 @@ class Lowering {
       }
       case "FunctionDeclaration": {
         if (!s.id || !s.body || s.declare) return unsupported(s);
-        return { kind: "FnDecl", name: s.id.name, ...generics(s.typeParameters), ...signature(s, e => this.expr(e)), body: this.block(s.body, true), exported: false, pos };
+        const sig = signature(s, e => this.expr(e));
+        if (s.async) {
+          const t = sig.returnType;
+          if (t?.kind !== "TypeRef" || t.name !== "Promise" || t.args.length !== 1)
+            fail(s, "an async function requires an explicit Promise<T> return type");
+          sig.returnType = returnType(t.args[0]);
+        }
+        return { kind: "FnDecl", name: s.id.name, ...generics(s.typeParameters), ...sig,
+          ...(s.async && { async: true }), body: this.block(s.body, true), exported: false, pos };
       }
       case "ClassDeclaration": case "TSInterfaceDeclaration": return this.structure(s);
       case "BlockStatement": return this.block(s);
@@ -577,6 +604,12 @@ class Lowering {
   private expr(n: O.Expression): Expr {
     const pos = n.start;
     switch (n.type) {
+      case "AwaitExpression": {
+        if (n.argument.type !== "CallExpression") fail(n, "await requires a direct async function call");
+        const call = this.expr(n.argument);
+        if (call.kind !== "CallExpr") fail(n, "await requires a direct async function call");
+        return { ...call, awaited: true, pos };
+      }
       case "Identifier":
         if (n.name === "undefined") fail(n, "`undefined` is not allowed in rust-ts", "use Option<T>");
         return { kind: "Identifier", name: n.name, pos };

@@ -1,4 +1,8 @@
-// Resolve relative imports once and keep a distinct symbol table per source file.
+// Resolve imports once and keep a distinct symbol table per source file.
+import { isBuiltin } from "node:module";
+import { ResolverFactory } from "oxc-resolver";
+import { bindPath } from "./codegen/nodePath.js";
+import { STRING } from "./codegen/types.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ImportDecl, Program } from "./ast.js";
@@ -15,6 +19,7 @@ interface Unit {
   name: string;
   ctx: Ctx;
   deps: Unit[];
+  runtimeDeps?: Unit[];
 }
 
 function atSource<T>(unit: Unit, action: () => T): T {
@@ -26,10 +31,22 @@ function atSource<T>(unit: Unit, action: () => T): T {
   }
 }
 
-function resolveLocal(file: string, imp: ImportDecl): string {
+function resolveImport(file: string, imp: ImportDecl, resolver: ResolverFactory): string {
   const spec = imp.source;
-  if (!/^\.\.?\//.test(spec) || /[\0\r\n]/.test(spec))
-    fail("only relative module paths are supported: " + spec, imp.pos, 'use "./math" or "../math"');
+  if (isBuiltin(spec) || spec.startsWith("node:"))
+    fail("Node.js built-ins are not supported yet: " + spec, imp.pos);
+  if (/[\0\r\n\\?#:]/.test(spec)) fail("invalid module path: " + spec, imp.pos);
+  if (!/^\.\.?\//.test(spec)) {
+    if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[^/]+)*$/.test(spec) ||
+        spec.split("/").some(part => part === "." || part === ".."))
+      fail("invalid package path: " + spec, imp.pos);
+    const result = resolver.sync(dirname(file), spec);
+    if (!result.path) fail("cannot resolve package " + spec, imp.pos, result.error);
+    if (!result.path.endsWith(".ts") || result.path.endsWith(".d.ts"))
+      fail("package " + spec + " must expose a TypeScript source file", imp.pos,
+        "use a .ts entry in package.json exports or main; JavaScript and declarations cannot be compiled");
+    return realpathSync(result.path);
+  }
   const base = resolve(dirname(file), spec);
   const candidates = base.endsWith(".ts") ? [base] : base.endsWith(".js") ? [base.slice(0, -3) + ".ts"]
     : [base + ".ts", join(base, "index.ts")];
@@ -39,13 +56,19 @@ function resolveLocal(file: string, imp: ImportDecl): string {
   return fail("cannot find module " + spec, imp.pos, "looked for " + candidates.join(" and "));
 }
 
-function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl): void {
+function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>): void {
   const lines: string[] = [];
   applyComments(lines, imp.comments);
   for (const b of imp.bindings) {
+    if (ctx.namespaces.has(b.local) || ctx.fns.has(b.local) || ctx.types.has(b.local))
+      fail("duplicate import " + b.local, b.pos);
+    if (dep.program.namespaces?.some(ns => ns.exported && ns.name === b.name)) {
+      if (b.typeOnly) fail("a namespace cannot be imported as a type", b.pos);
+      ctx.namespaces.set(b.local, { ...dep.ctx.namespaces.get(b.name)!, source: dep.path });
+      continue;
+    }
     const decl = dep.program.body.find(s => "exported" in s && s.exported && s.name === b.name);
     if (!decl) fail(`${imp.source} does not export ${b.name}`, b.pos, "add export to its declaration");
-    if (ctx.fns.has(b.local) || ctx.types.has(b.local)) fail("duplicate import " + b.local, b.pos);
     let name = b.name;
     let local = b.local;
     if (decl.kind === "FnDecl") {
@@ -53,6 +76,9 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl): void {
       ctx.fns.set(local, dep.ctx.fns.get(name)!);
       name = rustName(name);
       local = rustName(local);
+      while (reserved.has(local)) local += "_";
+      reserved.add(local);
+      ctx.importedFns.set(b.local, { name: b.name, source: dep.path, rust: local });
     } else {
       if (local !== name) fail("type aliases in imports are not supported", b.pos, "import " + name + " under its original name");
       ctx.types.set(local, dep.ctx.types.get(name)!);
@@ -61,12 +87,17 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl): void {
     }
     lines.push(`use crate::${dep.name}::${name}${name === local ? "" : " as " + local};`);
   }
-  ctx.uses.add(lines.join("\n"));
+  if (lines.length) ctx.uses.add(lines.join("\n"));
 }
 
 export function compileModules(source: string, file: string, program: Program, entryTestsOnly = false) {
+  // Scope Oxc's filesystem cache to one compilation so edits to manifests are visible.
+  const resolver = new ResolverFactory({
+    conditionNames: ["node", "import"], mainFields: ["main"], extensions: [".ts"],
+  });
   let testCount = 0;
   const units = new Map<string, Unit>();
+  const emission: Unit[] = [];
   const active = new Set<string>();
   const names = new Set<string>();
   const ordered = new Set<string>();
@@ -82,7 +113,7 @@ export function compileModules(source: string, file: string, program: Program, e
 
   function visit(path: string, text: string, entry?: Program): Unit {
     const unit: Unit = { path, source: text, program: entry ?? { kind: "Program", body: [] },
-      name: entry ? "" : moduleName(path), ctx: new Ctx(), deps: [] };
+      name: "", ctx: new Ctx(), deps: [] };
     active.add(path);
     atSource(unit, () => {
       if (!entry) {
@@ -90,34 +121,94 @@ export function compileModules(source: string, file: string, program: Program, e
         // Directory discovery runs each source as an entry point exactly once.
         if (entryTestsOnly) unit.program.body = unit.program.body.filter(s => s.kind !== "FnDecl" || !s.testName);
         for (const stmt of unit.program.body) {
-          if (!("exported" in stmt))
-            fail("an imported module can only contain declarations", stmt.pos, "move executable code into an exported function");
+          if (!("exported" in stmt) && stmt.kind !== "ExprStmt")
+            fail("an imported module can only contain declarations and expression statements", stmt.pos,
+              "move local variables and control flow into a function");
           if (stmt.kind === "FnDecl" && stmt.name === "main")
             fail("only the entry file can declare main", stmt.pos);
         }
       }
+      const reserved = new Set(unit.program.body.flatMap(s => s.kind === "FnDecl" ? [rustName(s.name)] : []));
+      reserved.add("main");
       for (const imp of unit.program.imports ?? []) {
-        const target = resolveLocal(path, imp);
+        if (imp.source === "node:buffer" || imp.source === "buffer") {
+          for (const b of imp.bindings) {
+            if (b.name !== "Buffer" || b.local !== "Buffer")
+              fail('use import { Buffer } from "node:buffer"', b.pos);
+            if (b.typeOnly) unit.ctx.typeOnly.add("Buffer");
+          }
+          continue;
+        }
+        if (imp.source === "node:fs/promises" || imp.source === "fs/promises") {
+          for (const b of imp.bindings) {
+            if (b.name !== "readFile" || b.typeOnly) fail("only named readFile imports are supported from node:fs/promises", b.pos);
+            if (!unit.ctx.unbound(b.local)) fail("duplicate import " + b.local, b.pos);
+            unit.ctx.importedFns.set(b.local, { source: "node:fs/promises", name: b.name, rust: "tokio::fs::read" });
+            unit.ctx.fns.set(b.local, { async: true, ret: STRING,
+              params: ["path", "encoding"].map(name => ({ name, ty: STRING, mode: "ref" })) });
+          }
+          continue;
+        }
+        if (imp.source === "node:path" || imp.source === "path") {
+          bindPath(imp, unit.ctx, reserved);
+          continue;
+        }
+        const target = resolveImport(path, imp, resolver);
         if (active.has(target)) fail("cyclic import: " + [...active, target].map(p => basename(p)).join(" -> "), imp.pos);
         const dep = units.get(target) ?? visit(target, readFileSync(target, "utf8"));
-        bindImports(unit.ctx, dep, imp);
+        bindImports(unit.ctx, dep, imp, reserved);
         unit.deps.push(dep);
+        if (!imp.bindings.length || imp.bindings.some(b => !b.typeOnly))
+          (unit.runtimeDeps ??= []).push(dep);
       }
+      for (const ns of unit.program.namespaces ?? []) {
+        if (unit.ctx.namespaces.has(ns.name) || unit.ctx.fns.has(ns.name) || unit.ctx.types.has(ns.name) ||
+            unit.program.body.some(s => "name" in s && s.name === ns.name))
+          fail("duplicate namespace " + ns.name, ns.pos);
+        const child: Unit = { path, source: text, program: ns.program, name: moduleName(ns.name),
+          ctx: new Ctx(), deps: [] };
+        prepare(child.program, child.ctx);
+        for (const kind of child.ctx.iterated) ordered.add(kind);
+        const functions = new Map<string, import("./codegen/context.js").FnSig>();
+        for (const s of child.program.body)
+          if (s.kind === "FnDecl" && s.exported) functions.set(s.name, child.ctx.fns.get(s.name)!);
+        unit.ctx.namespaces.set(ns.name, { module: child.name, name: ns.name, functions });
+        unit.deps.push(child);
+        emission.push(child);
+      }
+      if (!entry && unit.program.body.length) unit.name = moduleName(path);
       testCount += unit.program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
       prepare(unit.program, unit.ctx);
       for (const kind of unit.ctx.iterated) ordered.add(kind);
     });
     active.delete(path);
     units.set(path, unit);
+    if (entry || unit.name) emission.push(unit);
     return unit;
   }
 
   const root = visit(existsSync(file) ? realpathSync(file) : resolve(file), source, program);
+  // Traverse value imports independently: a type-only edge must neither run a
+  // module nor move it ahead of its first value import.
+  const seen = new Set<Unit>();
+  const calls: string[] = [];
+  function initialize(unit: Unit): void {
+    if (seen.has(unit)) return;
+    seen.add(unit);
+    for (const dep of unit.runtimeDeps ?? []) initialize(dep);
+    if (unit !== root && unit.program.body.some(s => s.kind === "ExprStmt")) {
+      unit.ctx.initializer = unit.ctx.freshName("rust_ts_init", unit.ctx.types.keys());
+      calls.push(`crate::${unit.name}::${unit.ctx.initializer}();`);
+    }
+  }
+  initialize(root);
+  const startup = calls.length ? root.ctx.freshName("rust_ts_startup", [...names, ...root.ctx.types.keys()]) : undefined;
+  if (startup) for (const unit of emission) unit.ctx.startup = startup;
   const modules: string[] = [];
   let rust = "";
   // Dependencies precede their users. All modules must agree on collection
   // representations, including collections iterated only in the entry file.
-  for (const unit of units.values()) {
+  for (const unit of emission) {
     const library = unit !== root;
     const code = atSource(unit, () => {
       for (const dep of unit.deps) {
@@ -133,5 +224,12 @@ export function compileModules(source: string, file: string, program: Program, e
       modules.push(`mod ${unit.name} {\n${body}\n}`);
     } else rust = code;
   }
-  return { rust: rust + "\n" + modules.join("\n\n") + "\n", files: [...units.keys()], testCount };
+  if (startup) modules.push(`fn ${startup}() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        ${calls.join("\n        ")}
+    });
+}`);
+  for (const unit of emission) for (const feature of unit.ctx.features) root.ctx.features.add(feature);
+  return { rust: rust + "\n" + modules.join("\n\n") + "\n", files: [...units.keys()], testCount, program, features: root.ctx.features };
 }

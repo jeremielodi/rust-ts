@@ -2,23 +2,29 @@
 // rust-ts CLI. `rust-ts app.ts` writes app.rs next to the source file.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { compileProject } from "./compiler.js";
 import { CompileError, formatError } from "./diagnostics.js";
 import { parse } from "./parser.js";
 import { runTests } from "./testRunner.js";
+import { buildCache } from "./buildCache.js";
+import { writeCargoProject, type Features } from "./cargo.js";
 
-const USAGE = `Usage: rust-ts <file.ts> [-o output.rs] [--ast]
-        rust-ts build <file.ts> [-o executable] [--native]
-        rust-ts run <file.ts> [-o executable] [--native] [-- arguments...]
+const USAGE = `Usage: rust-ts <file.ts> [-o output.rs | --ast | --typed-ast]
+        rust-ts build <file.ts> [-o executable] [--native] [--dev]
+        rust-ts cargo <file.ts> [-o directory]
+        rust-ts run <file.ts> [-o executable] [--native] [--dev] [-- arguments...]
         rust-ts verify <file.ts>
         rust-ts test [file.ts | directory] [-- filter or rust test options...]
 
 Options:
-  -o <file>     path of the Rust file or of the executable, depending on the command
+  -o <path>     output Rust file, executable or Cargo project directory
   --native      optimize the binary for this machine's processor
+  --dev         compile without optimization, with debug assertions and overflow checks
   --ast         print the syntax tree (AST) as JSON instead of generating Rust
+  --typed-ast   print the entry AST with resolved function calls, types and passing modes
 
 verify proves the contracts (requires/ensures) of pure int/bool functions,
 and the absence of division by zero and overflow (Z3 solver).`;
@@ -49,13 +55,35 @@ function sameFile(a: string, b: string): boolean {
   return x.dev === y.dev && x.ino === y.ino;
 }
 
-function build(rs: string, exe: string, native: boolean): void {
-  const flags = ["opt-level=3", "codegen-units=1", "lto=fat", "panic=abort"];
+function build(rs: string, exe: string, rust: string, native: boolean, dev: boolean, features: Features): void {
+  const flags = dev ? ["opt-level=0", "debug-assertions=yes", "overflow-checks=yes"]
+    : ["opt-level=3", "codegen-units=1", "lto=fat", "panic=abort"];
   if (native) flags.push("target-cpu=native");
   // An explicit crate name also accepts input paths containing spaces and dots.
-  const args = [rs, "--crate-name", "rust_ts_app", ...flags.flatMap(flag => ["-C", flag]), "-o", exe];
+  const args = [rs, "--edition=2021", "--crate-name", "rust_ts_app", ...flags.flatMap(flag => ["-C", flag]), "-o", exe];
+  if (features.size) {
+    const dir = mkdtempSync(join(tmpdir(), "rust-ts-async-"));
+    let result;
+    try {
+      writeCargoProject(dir, rust, features);
+      const target = join(dir, "target");
+      const command = ["rustc", "--quiet", "--target-dir", target];
+      if (!dev) command.push("--release");
+      if (native) command.push("--", "-C", "target-cpu=native");
+      result = spawnSync("cargo", command, { cwd: dir, stdio: "inherit" });
+      if (result.status === 0)
+        copyFileSync(join(target, dev ? "debug" : "release", "rust_ts_app" + (process.platform === "win32" ? ".exe" : "")), exe);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    if (result.error || result.status !== 0) fail(result.error?.message ?? "Cargo build failed", "check Cargo and the Rust dependencies");
+    return;
+  }
+  const cache = buildCache(rust, exe, args, native);
+  if (cache?.hit) return;
   const code = invoke("rustc", args, "install Rust and check that rustc is in the PATH");
   if (code !== 0) fail(`rustc failed on the generated file: ${rs}`);
+  cache?.save();
 }
 
 export function main(argv: string[]): void {
@@ -67,15 +95,20 @@ export function main(argv: string[]): void {
     return;
   }
 
-  const command = ["build", "run", "verify", "test"].includes(args[0]!) ? args.shift() : "emit";
+  const command = ["build", "run", "cargo", "verify", "test"].includes(args[0]!) ? args.shift() : "emit";
   let input: string | undefined;
   let output: string | undefined;
   let native = false;
-  let showAst = false;
+  let dev = false;
+  let showAst: "--ast" | "--typed-ast" | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "--ast") showAst = true;
+    if (arg === "--ast" || arg === "--typed-ast") {
+      if (showAst) fail("choose one AST output mode");
+      showAst = arg;
+    }
     else if (arg === "--native") native = true;
+    else if (arg === "--dev") dev = true;
     else if (arg === "-o") {
       if (output) fail("option -o given twice");
       output = args[++i];
@@ -84,6 +117,7 @@ export function main(argv: string[]): void {
     else if (input) fail(`unexpected argument: ${arg}`, "rust-ts run app.ts -- arguments");
     else input = arg;
   }
+  if (dev && command !== "build" && command !== "run") fail("--dev requires build or run");
   if (command === "test") {
     if (native || output || showAst) fail("test accepts a file or directory and test arguments after --");
     try {
@@ -94,9 +128,9 @@ export function main(argv: string[]): void {
     return;
   }
   if (separator >= 0 && command !== "run") fail("arguments after -- are only for run and test");
-  if (native && command === "emit") fail("--native requires build or run");
+  if (native && command !== "build" && command !== "run") fail("--native requires build or run");
   if (command === "verify" && (native || output || showAst)) fail("verify only takes the source file", "rust-ts verify app.ts");
-  if (showAst && (command !== "emit" || output)) fail("--ast is used alone with the source file");
+  if (showAst && (command !== "emit" || output)) fail(showAst + " is used alone with the source file");
   if (!input) fail("no input file", "rust-ts <file.ts>");
 
   const path = resolve(input);
@@ -106,12 +140,26 @@ export function main(argv: string[]): void {
   let source = "";
   try {
     source = readFileSync(path, "utf8");
-    if (showAst) {
+    if (showAst === "--ast") {
       console.log(astToJson(parse(source, input)));
       return;
     }
-    const { rust, files } = compileProject(source, path);
+    const { rust, files, program, features } = compileProject(source, path);
+    if (showAst === "--typed-ast") {
+      console.log(astToJson(program));
+      return;
+    }
+    if (command === "cargo") {
+      const dir = output ? resolve(output) : path.slice(0, -3) + "-cargo";
+      try {
+        console.log(`rust-ts: ${input} → ${writeCargoProject(dir, rust, features)}`);
+      } catch (error) {
+        fail(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
     if (command === "verify") {
+      if (program.body.some(s => s.kind === "FnDecl" && s.async)) fail("verify does not support async functions");
       if (files.length > 1) fail("verify does not yet support multi-file programs");
       void verify(source, input);
       return;
@@ -127,7 +175,7 @@ export function main(argv: string[]): void {
     const exe = process.platform === "win32" && !/\.exe$/i.test(target) ? target + ".exe" : target;
     if (files.some(file => sameFile(file, exe)) || sameFile(rs, exe)) fail("the executable would overwrite a source file");
     writeFileSync(rs, rust);
-    build(rs, exe, native);
+    build(rs, exe, rust, native, dev, features);
     if (command === "run") process.exitCode = invoke(exe, programArgs);
     else console.log(`rust-ts: ${input} → ${exe}`);
   } catch (e) {

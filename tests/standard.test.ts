@@ -5,6 +5,38 @@ import { compileAndRun, hasRustc, rust } from "./helpers.js";
 const native = it.skipIf(!hasRustc());
 const example = readFileSync("examples/standard.ts", "utf8");
 
+native("propagates only required derives through nested fields", () => {
+  const result = compileAndRun(`
+    interface Leaf { id: int; }
+    interface Row { leaf: Leaf; }
+    const leaf: Leaf = { id: 3 };
+    const row: Row = { leaf };
+    console.log(row);
+  `);
+  expect(result.rust.match(/#\[derive\(Debug\)\]/g)).toHaveLength(2);
+  expect(result.stdout).toContain("Leaf { id: 3 }");
+});
+
+native("keeps the original equal key on replacement and reinserts at the end", () => {
+  const result = compileAndRun(`
+    class Key {
+      id: int;
+      label: string;
+      constructor(id: int, label: string) { this.id = id; this.label = label; }
+      equals(other: Key): boolean { return this.id === other.id; }
+    }
+    let m = new Map<Key, int>();
+    m.set(new Key(1, "first"), 1);
+    m.set(new Key(2, "second"), 2);
+    m.set(new Key(1, "other"), 3);
+    for (const [k, v] of m) console.log(k.label, v);
+    m.delete(new Key(1, "ignored"));
+    m.set(new Key(1, "last"), 4);
+    for (const [k, v] of m) console.log(k.label, v);
+  `);
+  expect(result.stdout).toBe("first 3\nsecond 2\nsecond 2\nlast 4\n");
+});
+
 it("uses the declared equality instead of deriving it from every field", () => {
   const code = rust(example);
   for (const trait of ["std::fmt::Display", "PartialEq", "Eq", "PartialOrd", "Ord", "std::hash::Hash", "Default"])

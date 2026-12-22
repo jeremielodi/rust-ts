@@ -2,6 +2,47 @@
 // the types and functions specific to rust-ts, without errors or squiggles.
 // This file is never compiled: only the rust-ts compiler reads your .ts files.
 
+interface Response {
+  readonly status: number;
+  readonly ok: boolean;
+  readonly url: string;
+  text(): Promise<string>;
+  /** The body decoded as JSON into the declared type: `const data: Doc = await response.json();` */
+  json(): Promise<any>;
+}
+declare function fetch(url: string): Promise<Response>;
+
+declare const process: { readonly argv: string[] };
+declare module "node:path" {
+  export function basename(path: string): string;
+  export function dirname(path: string): string;
+  export function extname(path: string): string;
+  export function isAbsolute(path: string): boolean;
+  export function normalize(path: string): string;
+  export function resolve(...parts: string[]): string;
+  export function join(...parts: string[]): string;
+}
+declare module "path" { export * from "node:path"; }
+declare class Buffer {
+  private constructor();
+  readonly length: number;
+  [index: number]: number;
+  static from(value: string, encoding?: "utf8" | "utf-8" | "hex"): Buffer;
+  static from(value: number[] | Buffer): Buffer;
+  static byteLength(value: string | Buffer, encoding?: "utf8" | "utf-8"): number;
+  toString(encoding?: "utf8" | "utf-8" | "hex"): string;
+}
+declare module "node:buffer" {
+  export type Buffer = globalThis.Buffer;
+  export const Buffer: typeof globalThis.Buffer;
+}
+declare module "buffer" { export * from "node:buffer"; }
+declare module "node:fs/promises" {
+  export function readFile(path: string): Promise<Buffer>;
+  export function readFile(path: string, encoding: "utf8" | "utf-8"): Promise<string>;
+}
+declare module "fs/promises" { export * from "node:fs/promises"; }
+
 /** Declare a native test at the top level of a rust-ts source file. */
 declare function test(name: string, body: () => void): void;
 /** Fail the current test or program if the condition is false. */

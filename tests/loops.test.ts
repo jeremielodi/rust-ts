@@ -8,7 +8,8 @@ const native = it.skipIf(!hasRustc());
 it("uses native indices and mutable borrows for indexed writes", () => {
   const out = rust(example);
   expect(out).toContain("fn double_values(values: &mut Vec<i32>)");
-  expect(out).toContain("values[i] *= 2;");
+  expect(out).toContain("for value in values.iter_mut()");
+  expect(out).toContain("*value *= 2;");
   expect(out).toContain("double_values(&mut values)");
   expect(out).toContain("while remaining > 0");
   expect(out).toContain("values[remaining as usize]");
@@ -17,6 +18,8 @@ it("uses native indices and mutable borrows for indexed writes", () => {
 it("lowers stable counters to ranges", () => {
   expect(rust("for (let i = 0; i < 4; i++) console.log(i);")).toContain("for i in 0..4");
   expect(rust("const xs = [1, 2]; for (let i = 0; i < xs.length; i++) console.log(xs[i]);"))
+    .toContain("for value in xs.iter().copied()");
+  expect(rust("const xs = [1, 2]; for (let i = 0; i < xs.length; i++) console.log(i, xs[i]);"))
     .toContain("for i in 0..xs.len()");
 });
 
@@ -31,6 +34,18 @@ it.each([
   ["for (const x of 1) console.log(x);", /array/],
 ])("rejects %s", (source, error) => {
   expect(() => rust(source)).toThrow(error);
+});
+
+native("keeps the counter for mixed indexing and avoids shadowing outer locals", () => {
+  const result = compileAndRun(`
+    let xs = [1, 2, 3];
+    const value = 4;
+    for (let i = 0; i < xs.length; i++) xs[i] += value;
+    for (let i = 0; i < xs.length; i++) console.log(xs[i]);
+    for (let i = 0; i < xs.length; i++) console.log(i, xs[i]);
+  `);
+  expect(result.stdout).toBe("5\n6\n7\n0 5\n1 6\n2 7\n");
+  expect(result.rust).toContain("for value_ in xs.iter_mut()");
 });
 
 native("runs all loop forms and checked indexing", () => {

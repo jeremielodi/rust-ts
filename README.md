@@ -66,9 +66,12 @@ Sans `npm link`, tu peux utiliser `node dist/index.js` à la place de `rust-ts` 
 rust-ts app.ts                     # écrit app.rs
 rust-ts app.ts -o autre.rs         # choisit le fichier Rust
 rust-ts app.ts --ast               # affiche l'arbre syntaxique en JSON
+rust-ts app.ts --typed-ast         # affiche aussi les appels résolus et les emprunts
 rust-ts build app.ts               # écrit app.rs et app (app.exe sous Windows)
 rust-ts build app.ts --native -o demo
 rust-ts run app.ts                 # compile puis exécute
+rust-ts run app.ts --dev           # active les vérifications de développement
+rust-ts build app.ts --dev -o demo
 rust-ts verify app.ts              # prouve les contrats avec le solveur Z3
 rust-ts test                       # cherche les tests dans le dossier courant
 rust-ts test examples/modules      # limite la recherche à un dossier
@@ -76,6 +79,56 @@ rust-ts test examples/modules/checks.ts -- addition
 ```
 
 `build` et `run` écrivent le Rust à côté du fichier source. L’option `-o` choisit alors le chemin de l’exécutable. Les fichiers de sortie existants sont remplacés. `--native` optimise pour le processeur local et peut limiter la portabilité. `run` transmet les arguments placés après `--`, les flux standard et le code de sortie du programme. Les erreurs de `rustc` renvoient au fichier `.rs` généré.
+
+### Générer un projet Cargo
+
+```sh
+rust-ts cargo examples/packages/main.ts
+cargo run --offline --manifest-path examples/packages/main-cargo/Cargo.toml
+```
+
+Le programme affiche `Cart ready` puis `Total 29`. La commande génère un projet autonome dans `<nom>-cargo` à côté du fichier TypeScript. Pour choisir le dossier, utilise `rust-ts cargo app.ts -o mon-projet`. Le projet contient un manifeste `Cargo.toml` et un fichier `src/main.rs` qui regroupe les modules. Les dépendances Tokio et Serde sont ajoutées selon les opérations utilisées.
+
+Après avoir modifié le TypeScript, relance la même commande. Garde la première ligne du manifeste pour que le générateur reconnaisse le projet. Il conserve les personnalisations de `Cargo.toml`, le fichier `Cargo.lock` et le dossier `target`. Il refuse de remplacer un fichier `src/main.rs` modifié manuellement ou de reprendre un dossier non vide qu’il ne reconnaît pas.
+
+Pour exécuter les tests intégrés avec Cargo, génère le projet depuis le fichier de tests.
+
+```sh
+rust-ts cargo examples/modules/checks.ts
+cargo test --offline --manifest-path examples/modules/checks-cargo/Cargo.toml
+```
+
+### Fonctions asynchrones et Tokio
+
+```sh
+rust-ts run examples/async/main.ts --dev
+rust-ts cargo examples/async/main.ts
+cargo run --manifest-path examples/async/main-cargo/Cargo.toml
+```
+
+Les deux exécutions affichent `share: 4`, puis `error: division by zero`. Le [service](examples/async/service.ts) renvoie un `Promise<Result<int, string>>`. Le [programme principal](examples/async/main.ts) attend la réponse et traite les deux cas avec `match`.
+
+```ts
+async function double(n: int): Promise<int> {
+  return n * 2;
+}
+
+async function main(): Promise<void> {
+  console.log(await double(21));
+}
+```
+
+Déclare explicitement `Promise<T>` et utilise `await` directement sur chaque appel asynchrone. Le compilateur produit des fonctions Rust `async fn` et des appels `.await`. Un `main` asynchrone lance un runtime Tokio sur un seul thread. Avec `Promise<int>`, la valeur retournée devient le code de sortie.
+
+Cette version prend en charge les fonctions nommées et les imports entre modules. Elle exclut les promesses stockées dans des variables, `Promise.all`, les méthodes et callbacks asynchrones et `await` au niveau du fichier. Utilise `Result` pour les erreurs récupérables. La commande `verify` reste réservée aux fonctions synchrones.
+
+Avec un `main` asynchrone, `run` et `build` utilisent un projet Cargo temporaire sans le cache des exécutables synchrones. Cargo peut télécharger Tokio lors du premier lancement. Pour conserver les artefacts de compilation, utilise `rust-ts cargo` et relance Cargo dans le dossier généré. Si tu as personnalisé ton manifeste, ajoute `tokio = { version = "1", features = ["rt"] }` sous `[dependencies]`.
+
+### Compilation rapide et cache
+
+`--dev` désactive les optimisations et active les assertions de débogage, dont `ensures`, et les vérifications de dépassement entier. Sans cette option, `build` et `run` compilent en release avec les optimisations habituelles. Les deux profils acceptent `--native`.
+
+À chaque appel, le compilateur régénère le Rust et interroge la version de `rustc`. Il réutilise l’exécutable si son empreinte, le Rust généré (imports compris), les versions des compilateurs et les options correspondent. Les empreintes sont dans `~/.cache/rust-ts/build-v1`. Si ce dossier est inaccessible ou si le binaire a changé, la compilation reprend. Pour conserver les deux profils, donne-leur des chemins distincts avec `-o`.
 
 ## Tests intégrés
 
@@ -107,6 +160,24 @@ La commande `rust-ts run` exécute le programme normal. Pour tester le compilate
 
 ## Modules locaux
 
+Un fichier importé sans `namespace` reçoit automatiquement un nom de module dérivé du fichier. Pour choisir ce nom, regroupe les fonctions dans un `namespace`.
+
+```ts
+namespace Shipping {
+  export function withShipping(subtotal: int): int {
+    return subtotal + 5;
+  }
+}
+
+console.log(Shipping.withShipping(30)); // 35
+```
+
+Le compilateur génère `mod shipping` et appelle `crate::shipping::with_shipping`. Les fonctions sans `export` restent privées. Pour partager le namespace entre fichiers, écris `export namespace Shipping` puis `import { Shipping as Delivery } from "./pricing"` dans le fichier appelant.
+
+Essaie `rust-ts run examples/modules/namespaces.ts`. L’exemple combine les deux modes et affiche `33`. Cette première version accepte les fonctions autonomes dans un bloc unique, sans imbrication, fusion de déclarations ni accès aux variables ou imports du fichier parent.
+
+### Imports directs
+
 Place les fonctions partagées dans un fichier et marque les déclarations accessibles depuis les autres fichiers avec `export`.
 
 **math.ts**
@@ -130,12 +201,134 @@ Lance `rust-ts run main.ts` depuis ce dossier. Le compilateur résout les chemin
 L’exemple [modules/main.ts](examples/modules/main.ts) importe une fonction sous un autre nom et une interface avec `type`. Son module [invoice.ts](examples/modules/invoice.ts) partage [math.ts](examples/modules/math.ts) avec le point d’entrée. Le programme affiche `Subtotal 30` puis `With shipping 35`.
 
 - Les chemins commencent par `./` ou `../`. Un chemin sans extension cherche d’abord `nom.ts`, puis `nom/index.ts`. Un chemin en `.js` correspond au source `.ts`.
-- Les imports nommés couvrent les fonctions, classes, interfaces, enums et unions exportées. Les alias sont disponibles pour les fonctions. Les types conservent leur nom d’origine.
-- Réserve `main` et les instructions exécutables au fichier d’entrée. Les dépendances peuvent déclarer des fonctions et des types privés.
-- Le compilateur signale les cycles, les symboles non exportés et les fichiers manquants. Les imports par défaut, les espaces de noms, les réexportations et les paquets npm restent hors périmètre.
+- Les imports nommés couvrent les fonctions, namespaces, classes, interfaces, enums et unions exportées. Les alias sont disponibles pour les fonctions et les namespaces. Les types conservent leur nom d’origine.
+- Réserve `main` au fichier d’entrée. Les dépendances peuvent déclarer des fonctions et des types privés et exécuter des expressions au chargement. Place les variables et les structures de contrôle dans des fonctions.
+- Le compilateur signale les cycles, les symboles non exportés et les fichiers manquants. Les imports par défaut, `import * as` et les réexportations restent hors périmètre.
 - `--ast` affiche les imports du fichier demandé. La vérification formelle avec `verify` reste limitée aux programmes autonomes dans un seul fichier.
 
+### Packages TypeScript et initialisation
+
+Essaie `rust-ts run examples/packages/main.ts --dev`. Ce package privé utilise son propre nom dans les imports. Son [package.json](examples/packages/package.json) expose deux entrées via `exports`.
+
+```ts
+import { subtotal } from "@demo/cart";
+import { withShipping } from "@demo/cart/fees";
+
+console.log("Total", withShipping(subtotal(12, 2)));
+```
+
+Les deux modules exécutent `import "./setup"`. Le programme affiche une seule fois `Cart ready`, puis `Total 29`. Chaque dépendance s’initialise avant son importateur, dans l’ordre des imports, une fois par processus. Les imports exclusivement typés (`import type`) ne déclenchent aucune initialisation.
+
+Pour un package installé dans `node_modules`, `oxc-resolver` suit les entrées publiques de `exports` (conditions `node`, `import` et repli `default`), ou cherche `main` puis `index.ts` en l’absence de `exports`. L’entrée doit être un fichier `.ts` compatible avec le langage. Les fichiers JavaScript, les déclarations `.d.ts` et les modules intégrés comme `node:fs` restent hors périmètre.
+
+### Arguments et chemins Node.js
+
+```sh
+rust-ts run examples/cli/paths.ts --dev -- "docs/../mon fichier.md" ".env"
+```
+
+Le même [exemple](examples/cli/paths.ts) fonctionne sous Node.js avec `node --import tsx examples/cli/paths.ts "docs/../mon fichier.md" ".env"`. Le binaire compilé utilise la bibliothèque standard Rust.
+
+```ts
+import { basename, resolve } from "node:path";
+
+const args = process.argv.slice(2);
+for (const arg of args) console.log(basename(arg), resolve(arg));
+```
+
+Les arguments utilisateur commencent à l’indice 2. Dans le binaire natif, les deux premières positions contiennent le chemin de l’exécutable. Lis `process.argv` comme un tableau en lecture seule. Vérifie sa longueur avant un accès par indice, car un indice hors limites déclenche une panique Rust. Les arguments non valides en Unicode sont convertis avec des caractères de remplacement.
+
+Les imports nommés de `node:path` et `path` acceptent les alias. Les opérations suivent les conventions du système hôte et ne nécessitent pas que le fichier existe.
+
+| Fonction | Arguments | Résultat |
+| --- | --- | --- |
+| `basename`, `dirname`, `extname`, `normalize` | Une chaîne | `string` |
+| `isAbsolute` | Une chaîne | `boolean` |
+| `join`, `resolve` | Zéro ou plusieurs chaînes | `string` |
+
+Les variantes `path.posix` et `path.win32`, le suffixe facultatif de `basename` et les chemins Windows relatifs à un autre lecteur restent hors du sous-ensemble testé.
+
+### Lire un fichier UTF-8 et décoder du JSON
+
+Depuis la racine du dépôt, les deux commandes suivantes exécutent le même [compteur de mots](examples/cli/words.ts). Elles affichent `Kinshasa 6` avec [document.json](examples/cli/document.json).
+
+```sh
+rust-ts run examples/cli/words.ts --dev -- examples/cli/document.json
+node --import tsx examples/cli/words.mjs examples/cli/document.json
+```
+
+```ts
+import { readFile } from "node:fs/promises";
+
+interface Document {
+  displayName: string;
+  text: string;
+}
+
+async function main(): Promise<void> {
+  const source = await readFile("examples/cli/document.json", "utf8");
+  const document: Document = JSON.parse(source);
+  console.log(document.displayName);
+}
+```
+
+- `readFile` prend un chemin de type `string` et l’encodage littéral `"utf8"` ou `"utf-8"`. Les chemins relatifs partent du répertoire courant. Les octets UTF-8 invalides deviennent `�`. Les imports nommés depuis `node:fs/promises` et `fs/promises` acceptent les alias.
+- `JSON.parse` attend une chaîne et un type de résultat explicite. Serde accepte les nombres, booléens, chaînes, tableaux et interfaces de données locales, y compris les champs imbriqués et facultatifs. Les clés conservent leur orthographe TypeScript. Les champs supplémentaires sont ignorés. Le binaire vérifie la structure à l’exécution, contrairement aux annotations TypeScript seules.
+- Une erreur de lecture affiche `error: cannot read file` sur stderr. Un JSON mal formé ou incompatible avec le type attendu affiche `error: invalid JSON`. Le binaire termine avec le code 1. Le [lanceur Node](examples/cli/words.mjs) appelle `main` et adapte les erreurs de lecture et de syntaxe au même format. La capture générale d’exceptions JavaScript reste hors périmètre.
+- La compilation utilise Cargo. Pour conserver les artefacts, lance `rust-ts cargo examples/cli/words.ts`. Un manifeste personnalisé doit activer `rt` et `fs` pour Tokio, `derive` pour Serde et inclure `serde_json`.
+
+### Lire des fichiers binaires avec Buffer
+
+Sans argument d’encodage, `await readFile(path)` renvoie un `Buffer` représenté en Rust par un `Vec<u8>`. Les octets sont conservés tels quels, y compris les zéros. Pour afficher la taille et le contenu hexadécimal d’un petit fichier, lance cet [exemple](examples/cli/bytes.ts).
+
+```sh
+rust-ts run examples/cli/bytes.ts --dev -- examples/cli/document.json
+```
+
+```ts
+import { Buffer } from "node:buffer";
+
+const bytes = Buffer.from([0, 255, 65]);
+console.log(bytes.length, bytes.toString("hex")); // 3 00ff41
+console.log(Buffer.from("c3a9", "hex").toString()); // é
+console.log(Buffer.byteLength("é🌍")); // 6
+```
+
+`Buffer` est disponible globalement ou via un import nommé sans alias. `Buffer.from` accepte une chaîne UTF-8 ou hexadécimale, un tableau d’entiers ou un autre Buffer. La copie est indépendante. Les entiers gardent leurs huit bits de poids faible. En hexadécimal, le décodage s’arrête à la première paire invalide et ignore un dernier chiffre isolé.
+
+`toString()` décode les octets en UTF-8 avec remplacement des séquences invalides. `toString("hex")` produit des chiffres minuscules. Les indices suivent les règles des tableaux Rust, avec une panique hors limites. Base64 et les vues mémoire partagées restent hors périmètre.
+
+### Requêtes HTTP avec fetch
+
+```ts
+interface Release {
+  name: string;
+  version: string;
+  downloads: int;
+}
+
+export async function main(): Promise<void> {
+  const response = await fetch(process.argv[2]);
+  if (!response.ok) {
+    console.error("error: HTTP", response.status);
+    return;
+  }
+  const release: Release = await response.json();
+  console.log(release.name, release.version, release.downloads);
+}
+```
+
+`await fetch(url)` fait une requête GET avec un seul argument, une URL de type `string`. Le binaire utilise `reqwest` et Tokio, et la compilation passe par Cargo. La réponse expose `status`, `ok` et `url`. `await response.text()` lit le corps en UTF-8 (avec remplacement des octets invalides), et `await response.json()` le décode avec Serde dans le type déclaré, avec les mêmes règles que `JSON.parse`. Le corps ne se lit qu'une fois.
+
+Comme en JavaScript, une réponse HTTP d'erreur (404, 500...) n'est pas une erreur : teste `response.ok` ou `response.status`. Une connexion impossible affiche `error: fetch failed`, et un corps JSON mal formé ou d'un autre type affiche `error: invalid JSON`. Dans les deux cas, le binaire termine avec le code 1, alors que Node.js lève une exception. Les options (`method`, en-têtes, corps de requête), `headers` et les flux restent hors périmètre. Voir [fetch.ts](examples/cli/fetch.ts) et [release.ts](examples/cli/release.ts).
+
 ## Analyse TypeScript avec Oxc
+
+Pour inspecter les appels du fichier d’entrée après résolution des imports et des types génériques, lance `rust-ts examples/modules/main.ts --typed-ast`. La commande écrit du JSON sur la sortie standard sans créer de fichier Rust ni lancer `rustc`.
+
+Dans cet exemple, `withShipping` désigne `add` dans `math.ts`. Le champ `binding` de l’appel conserve le nom d’origine, le chemin absolu du module, le type de retour et les paramètres. L’appel `total(cart)` reçoit un `Vec<Item>` par emprunt partagé (`ref`). Les autres modes sont `mut` pour un emprunt mutable, `copy` pour une copie et `owned` pour un passage par valeur.
+
+Les annotations couvrent les appels directs de fonctions, les fonctions importées ou accessibles via un namespace et les variables appelables. Les méthodes et les opérations intégrées ne sont pas encore annotées. Utilise `--ast` pour examiner la syntaxe sans charger les dépendances.
 
 La CLI utilise `oxc-parser` pour toutes les commandes, y compris `--ast`. Oxc lit le TypeScript, fournit les positions des commentaires et signale les erreurs de syntaxe et de portée. [L’adaptateur](src/parser.ts) transforme son arbre en AST rust-ts, celui qu’affiche `--ast`. Le compilateur applique ensuite les règles du langage, déduit les emprunts et génère le Rust.
 
@@ -206,6 +399,8 @@ console.log(small, checked.isErr(), parsed.unwrap()); // 44 true 255
 
 Dans rust-ts, `as` effectue une conversion numérique selon les règles de Rust. Réduire la largeur d’un entier peut supprimer les bits de poids fort. Pour vérifier la plage, utilise `tryInto<T>(valeur)` entre deux types entiers. Le résultat est un `Result<T, string>`.
 
+Pour une variable entière, `-1` converti en `u8` donne `255`, et `256` donne `0`. Les deux conversions renvoient `Err` avec `tryInto<u8>`. Pour un flottant, `as u8` tronque vers zéro et limite le résultat à la plage 0–255. Ainsi `3.75` donne `3` et `300.5` donne `255`.
+
 `parseInt(texte)` renvoie un `Result<int, string>`. La base par défaut est 10 et les bases de 2 à 36 sont acceptées. Les espaces aux extrémités sont ignorés. La chaîne entière doit être valide et tenir dans le type demandé. Ainsi, `parseInt("7x")` et `parseInt<u8>("256")` renvoient une erreur. Ce comportement diffère de celui de JavaScript.
 
 ### Chaînes Unicode
@@ -231,6 +426,8 @@ for (const value of values) {
 ```
 
 Les indices commencent à zéro. Un accès hors limites provoque une panique Rust. Pour modifier un élément, déclare le tableau avec `let`. Voir [loops.ts](examples/loops.ts).
+
+Pour un parcours simple de zéro à `xs.length` par pas de un, le compilateur peut remplacer `xs[i]` par un élément de `iter().copied()` en lecture ou de `iter_mut()` en écriture. Il conserve le compteur lorsque le corps utilise aussi la valeur de `i`.
 
 ### Méthodes de tableaux
 
@@ -269,7 +466,7 @@ Le paramètre `f` devient `impl Fn(i32) -> i32`. Annote les paramètres d’une 
 | `find(x => x > 3) ?? -1` | Renvoie le premier résultat sous forme d’`Option`. Le défaut s’applique si aucun élément ne convient. |
 | `findIndex(x => x > 3)` | Renvoie le premier indice correspondant ou `-1`. |
 | `some(test)`, `every(test)` | S’arrêtent dès que le résultat est connu. Sur un tableau vide, les résultats sont respectivement `false` et `true`. |
-| `sort((a, b) => a - b)` | Trie sur place. Déclare le tableau avec `let`. Pour une classe avec `compareTo`, tu peux écrire `sort()`. |
+| `sort((a, b) => a - b)` | Trie sur place. Déclare le tableau avec `let`. Pour deux entiers du même type, les formes simples `a - b` et `b - a` utilisent `cmp` pour éviter un dépassement. Pour une classe avec `compareTo`, tu peux écrire `sort()`. |
 | `slice(1, -1)` | Exclut le premier et le dernier élément. Les bornes sont limitées à la taille du tableau. |
 | `forEach((x, i) => { total += x * i; })` | Exécute une action pour chaque élément. |
 
@@ -326,6 +523,10 @@ console.log(stock.get(new Product(2, "Blue pen")) ?? 0); // 12
 ```
 
 **Cette égalité par valeur diffère de celle de Node.js**, qui compare les clés objets par identité. Le compilateur déduit le hachage des comparaisons directes de champs comme `this.id === other.id`, y compris en combinaison avec `&&`. Pour une égalité calculée, fournis `hashCode()`. Deux valeurs égales doivent toujours produire le même hachage.
+
+Dans une Map parcourue, remplacer une valeur avec une clé équivalente conserve la clé initiale et sa position. Supprimer puis réinsérer la clé la place à la fin. Un Set conserve lui aussi le premier élément équivalent. Le compactage après suppression met à jour les positions sans recopier les clés restantes.
+
+Pour les structures internes, le compilateur déduit `Debug`, `Clone` et `PartialEq` à partir des opérations qui les utilisent et propage ces besoins aux champs. Les structures exportées et les données des unions conservent les traits requis par leur interface. Une égalité personnalisée reste prioritaire.
 
 `compareTo` doit définir un ordre total et renvoyer zéro exactement lorsque les valeurs sont égales. Sans `equals`, le compilateur utilise ce zéro pour définir l’égalité. Ces méthodes doivent laisser les objets inchangés. Le compilateur vérifie leurs signatures et les emprunts, mais ne prouve pas ces propriétés mathématiques.
 
@@ -473,6 +674,7 @@ function divide(a: int, b: int): int {
 ```
 
 - `requires` vérifie une précondition à chaque appel, même avec `rustc -O`.
+- En release avec les options par défaut de `rustc -O`, les expressions de `ensures` ne sont pas exécutées. Évite les effets de bord dans ces expressions.
 - `ensures` vérifie la valeur retournée lorsque les assertions de débogage Rust sont actives. Les retours anticipés et la propagation via `.try()` passent par les mêmes vérifications. Indique le type du résultat pour les valeurs autres que `number`.
 - Les conditions doivent être booléennes et sans effets de bord. Une violation provoque une panique Rust qui indique la condition (message en anglais : `precondition violated: …`).
 

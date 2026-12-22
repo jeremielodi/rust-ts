@@ -5,6 +5,18 @@ import { compileAndRun, hasRustc, rust } from "./helpers.js";
 const example = readFileSync("examples/generics.ts", "utf8");
 const native = it.skipIf(!hasRustc());
 
+native("passes inferred Clone requirements to a concrete type declared after the caller", () => {
+  const r = compileAndRun(`
+    function read(rows: Row[]): Row { return first(rows); }
+    function first<T>(items: T[]): T { return items[0]; }
+    interface Row { id: int; }
+    const rows: Row[] = [{ id: 7 }];
+    console.log(read(rows).id);
+  `);
+  expect(r.rust).toContain("#[derive(Clone)]\nstruct Row");
+  expect(r.stdout).toBe("7\n");
+});
+
 it("keeps one generic definition with static trait dispatch", () => {
   const code = rust(example);
   expect(code).toContain("fn identity<T>(value: T) -> T");

@@ -1,6 +1,6 @@
 import { checkTraits } from "./traits.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
-import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics } from "./generics.js";
+import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, requireBound } from "./generics.js";
 import { analyzeOwnership } from "./ownership.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
@@ -57,6 +57,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   // Iterated Map/Set keep the JavaScript insertion order (found by the ownership pass).
   const ordered = options.ordered ?? ctx.iterated;
   setOrderedCollections(ordered);
+  prepareDerives(program, ctx);
 
   const items: string[][] = [];
   const topLevel: Stmt[] = [];
@@ -116,12 +117,15 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   if (userMain && first) {
     fail("statement outside a function while `main` exists", first.pos, "move it into main()");
   }
-  if (!userMain && !options.library) items.push(emitFunction({ kind: "FnDecl", name: "main", params: [], returnType: undefined, body: { kind: "Block", body: topLevel, pos: 0 }, exported: false, pos: 0 }, ctx));
+  const entry = options.library ? ctx.initializer : "main";
+  if (!userMain && entry) items.push(emitFunction({ kind: "FnDecl", name: entry, params: [],
+    returnType: undefined, body: { kind: "Block", body: topLevel, pos: 0 }, exported: false, pos: 0 }, ctx));
 
   // Known only once all code is generated: unused variants, and whether values are printed.
-  finishBounds(ctx);
   for (const { decl, lines } of classes)
     lines.push(...emitStandardTraits(decl, ctx.types.get(decl.name)!, ctx));
+  finishBounds(ctx);
+  for (const finish of ctx.finishStructs) finish();
   for (const { decl, lines } of enums) {
     const info = ctx.types.get(decl.name)?.enumInfo;
     if (options.library && decl.exported && info) info.displayed = true;
@@ -201,7 +205,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (ctx.fns.has(s.name)) fail(`function \`${s.name}\` is declared twice`, s.pos, "overloads are not supported");
       if (s.typeParams && s.name === "main") fail("main cannot be generic", s.pos);
       enterGenerics(s.typeParams, ctx);
-      ctx.fns.set(s.name, { ...sigOf(s.params, s.returnType), typeParams: s.typeParams });
+      ctx.fns.set(s.name, { ...sigOf(s.params, s.returnType), typeParams: s.typeParams, async: s.async });
       leaveGenerics(s.typeParams, ctx);
     } else if (s.kind === "InterfaceDecl" || s.kind === "ClassDecl") {
       const info = ctx.types.get(s.name);
@@ -298,14 +302,25 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   out.comments(comments, { doc: true });
   if (fn.testName) out.line("#[test]");
   const sig = ctx.fns.get(fn.name) ?? { params: [], ret: UNIT };
-  const vis = fn.exported ? "pub " : "";
+  const vis = fn.exported ? "pub " : fn.name === ctx.initializer ? "pub(crate) " : "";
   let ret = sig.ret;
   let name = rustName(fn.name);
 
   if (fn.name === "main") {
     if (fn.params.length) fail("`main` takes no parameters", fn.pos);
     if (ret.name !== "()" && ret.name !== "i32") fail("`main` must return `void` or `int` (exit code)", fn.pos);
-    if (ret.name === "i32") {
+    if (fn.async) {
+      ctx.features.add("rt");
+      name = ctx.freshName("rust_ts_async_main");
+      out.line("#[cfg(not(test))]");
+      out.line("fn main() {");
+      out.line('    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("Tokio runtime");');
+      const run = `runtime.block_on(${name}())`;
+      out.line("    " + (ret.name === "i32" ? `std::process::exit(${run});` : run + ";"));
+      out.line("}");
+      out.line();
+      out.line("#[cfg_attr(test, allow(dead_code))]");
+    } else if (ret.name === "i32") {
       // function main(): int { return 42; } → process exit code, as in C.
       out.line("fn main() {");
       out.line("    std::process::exit(rust_ts_main());");
@@ -317,16 +332,19 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
 
   ctx.currentRet = ret;
   ctx.currentFn = fn.name;
+  ctx.inAsync = !!fn.async;
   ctx.pushScope();
   const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx));
   const retCode = ret.name === "()" ? "" : ` -> ${renderType(ret, ctx.uses)}`;
   const header = out.lines.length;
   beginBounds(sig, fn.typeParams, ctx);
   out.line();
+  if (ctx.startup && (fn.name === "main" || fn.testName)) out.line(`    crate::${ctx.startup}();`);
   emitBody(fn.body, ret, fn.name, fn.pos, out, ctx, sig.params);
+  ctx.inAsync = false;
   ctx.genericHeaders.push(() => {
     const generics = genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
-    out.lines[header] = `${vis}fn ${name}${generics}(${params.join(", ")})${retCode} {`;
+    out.lines[header] = `${vis}${fn.async ? "async " : ""}fn ${name}${generics}(${params.join(", ")})${retCode} {`;
   });
   out.line("}");
   out.comments(fn.after);
@@ -598,6 +616,34 @@ function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | undefi
     }
   });
   if (!stable) return;
+  // Restrict the rewrite to a single expression without nested bindings.
+  // Every use of both the array and counter must be the same element access.
+  const body = s.body.kind === "Block" && s.body.body.length === 1 ? s.body.body[0] : s.body;
+  if (length && indexOnly && used && init.init.value === 0 && body?.kind === "ExprStmt" &&
+      isCopy(inferType(length, ctx).args[0] ?? UNKNOWN)) {
+    const accesses: Expr[] = [];
+    const operands = new Set<Expr>();
+    let safe = true;
+    forEachExpr([body], e => {
+      if (e.kind === "ArrowExpr" || e.kind === "MatchExpr") safe = false;
+      if (e.kind === "IndexExpr" && e.object.kind === "Identifier" && e.object.name === length.name &&
+          e.index.kind === "Identifier" && e.index.name === init.name) {
+        operands.add(e.object);
+        operands.add(e.index);
+        accesses.push(e);
+      }
+      if (e.kind === "Identifier" && (e.name === length.name || e.name === init.name) && !operands.has(e))
+        safe = false;
+    });
+    if (safe && accesses.length) {
+      const target = body.expr.kind === "AssignExpr" ? body.expr.target : undefined;
+      const mutable = target && accesses.includes(target);
+      const name = ctx.freshName("value");
+      for (const access of accesses)
+        ctx.iteratedAccess.set(access, mutable ? access === target ? "*" + name : "(*" + name + ")" : name);
+      return `for ${name} in ${emitExpr(length, ctx)}.${mutable ? "iter_mut()" : "iter().copied()"}`;
+    }
+  }
   const stop = indexOnly && length ? emitExpr(length, ctx) + ".len()" : emitExpr(end, ctx);
   const rn = rustName(init.name);
   ctx.declare(init.name, { rustName: rn, ty: indexOnly ? ty("usize") : I32, mutable: false });
@@ -696,6 +742,16 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
   }
   const copy = isCopy(item);
   const mutated = ctx.mutated.has(s);
+  // Move whole partitions to by-value consumers only on the source's last use.
+  const xs = source.collection;
+  if (source.kind === "vec" && item.name === "Vec" && !mutated && ctx.consumed.has(s) &&
+      xs.kind === "Identifier" && !ctx.reused.has(xs)) {
+    const v = ctx.lookup(xs.name);
+    if (v && (!v.mode || v.mode === "owned")) {
+      ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable });
+      return `for ${rn} in ${recv}.into_iter()`;
+    }
+  }
   let used = false;
   forEachExpr([s.body], e => {
     if (e.kind === "Identifier" && e.name === s.name) used = true;
@@ -760,6 +816,7 @@ function emitLetPattern(s: LetDecl, pattern: BindingPattern, ctx: Ctx): string {
   if (pattern.kind === "ArrayPattern" && t.name === "Vec") {
     const item = t.args[0] ?? UNKNOWN;
     if (containsTrait(item)) fail("cannot copy a trait object out of an array", init.pos);
+    requireBound(item, "Clone", ctx);
     const lines: string[] = [];
     let src = emitExpr(init, ctx);
     if (init.kind !== "Identifier" && init.kind !== "MemberExpr" && init.kind !== "ThisExpr") {
@@ -802,6 +859,7 @@ function emitLetPattern(s: LetDecl, pattern: BindingPattern, ctx: Ctx): string {
     return parts.map(([b, path]) => {
       const bty = types.get(b)!;
       if (containsTrait(bty)) fail("cannot copy a trait object out of a value", b.pos);
+      requireBound(bty, "Clone", ctx);
       const rn = rustName(b.name);
       ctx.declare(b.name, { rustName: rn, ty: bty, mutable: s.mutable });
       const mut = s.mutable && ctx.mutated.has(b) ? "mut " : "";
@@ -898,7 +956,35 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
 
 // ---------- interfaces and classes ----------
 
-const DERIVE = "#[derive(Debug, Clone, PartialEq)]";
+const STRUCT_TRAITS = ["std::fmt::Debug", "Clone", "PartialEq"];
+
+// Struct fields and generic instantiations share the same fixed-point analysis.
+// Public types and union payloads keep their externally required capabilities.
+function prepareDerives(program: Program, ctx: Ctx): void {
+  for (const s of program.body) {
+    if (s.kind !== "ClassDecl" && s.kind !== "InterfaceDecl") continue;
+    if (!ctx.types.get(s.name)?.isTrait)
+      ctx.derives.set(s.name, new Set(s.exported ? STRUCT_TRAITS : []));
+  }
+  for (const [name, info] of ctx.types) {
+    const source = ctx.derives.get(name);
+    function link(t: Ty): void {
+      const target = ctx.derives.get(t.name);
+      if (target && source) ctx.boundLinks.push({ source, target });
+      t.args.forEach(link);
+    }
+    if (source) for (const f of info.fields.values()) {
+      link(f.ty);
+      if (f.boxedLink) requireBound(f.ty, "Clone", ctx);
+    }
+    for (const v of info.unionInfo?.variants.values() ?? []) {
+      for (const bound of STRUCT_TRAITS) {
+        if (v.struct) requireBound(ty(v.struct), bound, ctx);
+        for (const f of v.fields.values()) requireBound(f.ty, bound, ctx);
+      }
+    }
+  }
+}
 
 function emitStruct(
   name: string, info: TypeInfo, exported: boolean, privateFields: Set<string>, decls: FieldDecl[], endComments: Comment[] | undefined, out: Out, ctx: Ctx,
@@ -909,8 +995,19 @@ function emitStruct(
     if (isThreadType(f.ty))
       fail(`a Mutex or a thread handle cannot be stored in a field yet: \`${name}.${field}\``, fieldDecls.get(field)?.pos ?? 0, "keep it in a local variable");
   }
-  if (![...info.fields.values()].some(f => containsTrait(f.ty)))
-    out.line(info.standard?.equality ? "#[derive(Debug, Clone)]" : DERIVE);
+  const position = out.lines.length;
+  const renames: [number, string][] = [];
+  ctx.finishStructs.push(() => {
+    if (ctx.jsonTypes.has(name)) {
+      for (const [index, key] of renames.reverse())
+        out.lines.splice(index, 0, `    #[serde(rename = ${rustStringLiteral(key)})]`);
+      out.lines.splice(position, 0, "#[derive(serde::Deserialize)]");
+    }
+    const required = ctx.derives.get(name);
+    const traits = STRUCT_TRAITS.filter(b => required?.has(b) && !(b === "PartialEq" && info.standard?.equality));
+    if (!traits.length || [...info.fields.values()].some(f => containsTrait(f.ty))) return;
+    out.lines.splice(position, 0, `#[derive(${traits.map(b => b.replace("std::fmt::", "")).join(", ")})]`);
+  });
   if (info.fields.size === 0) {
     out.line(`${vis}struct ${name};`);
     out.comments(endComments, { blankLines: false });
@@ -920,8 +1017,11 @@ function emitStruct(
   out.indent();
   for (const [fname, f] of info.fields) {
     const fvis = exported && !privateFields.has(fname) ? "pub " : "";
+    // Optional data may be supplied even when this program never reads it.
+    if (f.optional && !fvis) out.line("#[allow(dead_code)]");
     out.comments(fieldDecls.get(fname)?.comments, { doc: true });
     const storage = f.boxedLink ? ty("Option", ty("Box", f.ty.args[0]!)) : f.ty;
+    if (rustName(fname) !== fname) renames.push([out.lines.length, fname]);
     out.line(`${fvis}${rustName(fname)}: ${renderType(storage, ctx.uses)},`);
     out.comments(fieldDecls.get(fname)?.after);
   }

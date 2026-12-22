@@ -154,6 +154,15 @@ export interface AssignExpr {
 }
 
 export interface CallExpr {
+  awaited?: boolean;
+  /** Populated for resolved function calls during compilation, after generic inference. */
+  binding?: {
+    kind: "function" | "import" | "namespace" | "local";
+    name: string;
+    source?: string;
+    params: { type: string; mode: "ref" | "mut" | "owned" | "copy" }[];
+    result: string;
+  };
   typeArgs?: TypeNode[];
   kind: "CallExpr";
   callee: Expr;
@@ -254,6 +263,7 @@ export interface ImportDecl extends Commented {
 }
 
 export interface Program {
+  namespaces?: { name: string; exported: boolean; pos: number; program: Program }[];
   imports?: ImportDecl[];
   kind: "Program";
   body: Stmt[];
@@ -268,6 +278,7 @@ export interface TypeParam {
 }
 
 export interface FnDecl extends Commented {
+  async?: boolean;
   /** A top-level test is a zero-argument function run by the Rust test harness. */
   testName?: string;
   typeParams?: TypeParam[];

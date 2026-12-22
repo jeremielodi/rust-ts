@@ -5,6 +5,26 @@ import { compileAndRun, hasRustc, rust } from "./helpers.js";
 const native = it.skipIf(!hasRustc());
 const example = readFileSync("examples/iterators.ts", "utf8");
 
+native("sorts across integer limits without subtracting comparator operands", () => {
+  const result = compileAndRun(`
+    let xs: int[] = [2147483647, -2147483647 - 1, 0, 0];
+    xs.sort((a, b) => a - b);
+    console.log(xs.join());
+    xs.sort((a, b) => { return b - a; });
+    console.log(xs.join());
+  `, "debug");
+  expect(result.stdout).toBe("-2147483648,0,0,2147483647\n2147483647,0,0,-2147483648\n");
+  expect(result.rust).toContain("a.cmp(&b)");
+  expect(result.rust).toContain("b.cmp(&a)");
+  expect(result.rust).not.toContain("partial_cmp");
+});
+
+it("retains unordered float handling and arbitrary comparator arithmetic", () => {
+  expect(rust("let xs = [1.5, 2.5]; xs.sort((a,b) => a - b);"))
+    .toContain("partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)");
+  expect(rust("let xs = [1, 2]; xs.sort((a,b) => (a - b) * 2);")).toContain("(a - b) * 2");
+});
+
 native("uses a captured closure, a function parameter and a named predicate", () => {
   const result = compileAndRun(example);
   expect(result.rust).toContain("impl Fn(i32) -> i32");
@@ -36,6 +56,7 @@ native("clamps slice bounds, keeps snapshots and handles strings", () => {
     console.log(names.reduce((acc, s) => acc + s, ""));
   `);
   expect(result.stdout).toBe("ab,c,def c,ab,def 0\nab 2\nab,def\ncabdef\n");
+  expect(result.rust).toContain("i32::cmp(");
 });
 
 native("fuses pure stages and keeps effectful callbacks eager", () => {

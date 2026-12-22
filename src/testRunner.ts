@@ -5,6 +5,7 @@ import { join, relative, resolve } from "node:path";
 import { compileProject } from "./compiler.js";
 import { CompileError, formatError } from "./diagnostics.js";
 import { hasTests } from "./parser.js";
+import { writeCargoProject, type Features } from "./cargo.js";
 
 function* discover(dir: string): Generator<string> {
   for (const item of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -21,14 +22,18 @@ function invoke(tool: string, args: string[]): number {
   return result.status ?? 1;
 }
 
-function runHarness(rust: string, args: string[]): number {
+function runHarness(rust: string, args: string[], features: Features): number {
   const dir = mkdtempSync(join(tmpdir(), "rust-ts-test-"));
   try {
+    if (features.has("fs") || features.has("json") || features.has("fetch")) {
+      const manifest = writeCargoProject(dir, rust, features);
+      return invoke("cargo", ["test", "--manifest-path", manifest, "--", ...args]);
+    }
     const source = join(dir, "suite.rs");
     const exe = join(dir, process.platform === "win32" ? "suite.exe" : "suite");
     writeFileSync(source, rust);
     // The test harness catches panics. Keep unwinding and overflow checks enabled.
-    const status = invoke("rustc", ["--test", source, "--crate-name", "rust_ts_tests", "-C", "overflow-checks=yes", "-o", exe]);
+    const status = invoke("rustc", ["--test", "--edition=2021", source, "--crate-name", "rust_ts_tests", "-C", "overflow-checks=yes", "-o", exe]);
     return status || invoke(exe, args);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -49,7 +54,7 @@ export function runTests(input: string, args: string[]): number {
       if (!project.testCount) continue;
       suites++;
       console.log("Testing " + relative(process.cwd(), file));
-      const result = runHarness(project.rust, args);
+      const result = runHarness(project.rust, args, project.features);
       if (result) status = result;
     } catch (e) {
       if (!(e instanceof CompileError)) throw e;

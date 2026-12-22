@@ -89,6 +89,9 @@ describe("threads: diagnostics", () => {
 describe("threads: native", () => {
   native("runs examples/threads.ts without warnings", () => {
     const r = compileAndRun(readFileSync("examples/threads.ts", "utf8"));
+    expect(r.rust).toContain("for part in parts.into_iter()");
+    expect(r.rust).not.toContain("part.clone()");
+    expect(r.rust).toContain("part, done.clone()");
     expect(r).toMatchObject({ stdout: "total: 800020000\nfinished parts: 4\nhits: 8000\n", code: 0, warnings: "" });
   });
 
@@ -112,6 +115,22 @@ words.update(w => w + "!");
 console.log(words.get(), spawn(() => 6 * 7).join());
 `);
     expect(r).toMatchObject({ stdout: "first done\nsecond done\n36\ngo! 42\n", code: 0, warnings: "" });
+  });
+
+  native("borrows partitions when the source is reused or borrowed", () => {
+    const r = compileAndRun(`
+function worker(part: int[]): JoinHandle<int> {
+  return spawn(() => part.length);
+}
+function inspect(parts: int[][]): void {
+  for (const part of parts) console.log(worker(part).join());
+}
+const parts: int[][] = [[1, 2]];
+for (const part of parts) console.log(worker(part).join());
+inspect(parts);
+`);
+    expect(r.rust.match(/for part in parts\.iter\(\)/g)).toHaveLength(2);
+    expect(r).toMatchObject({ stdout: "2\n2\n", code: 0, warnings: "" });
   });
 
   native("propagates a panic of the thread to join", () => {

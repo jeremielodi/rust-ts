@@ -2,6 +2,7 @@
 // and `Mutex<T>` → `Arc<Mutex<T>>` shared between threads (`get`, `set`, `update`, `lock`).
 
 import type { ArrowExpr, CallExpr, Expr, MemberExpr, NewExpr } from "../ast.js";
+import { requireBound } from "./generics.js";
 import { fail, rustName, type Ctx, type FnSig, type VarInfo } from "./context.js";
 import { callbackType, checkFieldValue, emitAssign, emitClosure, emitExpr, emitOwned, inferType } from "./expr.js";
 import { varOf } from "./unions.js";
@@ -20,7 +21,7 @@ export interface SpawnInfo {
 
 /** `spawn(...)`, unless the file declares its own `spawn`. */
 export function isSpawn(e: CallExpr, ctx: Ctx): boolean {
-  return e.callee.kind === "Identifier" && e.callee.name === "spawn" && !ctx.lookup("spawn") && !ctx.fns.has("spawn");
+  return e.callee.kind === "Identifier" && e.callee.name === "spawn" && ctx.unbound("spawn");
 }
 
 /** `new Mutex(v)`, unless the file declares its own `Mutex`. */
@@ -162,6 +163,7 @@ export function emitSpawn(e: CallExpr, ctx: Ctx): string {
       const shared = borrowed || info?.live.has(name) || info?.crossing.has(name);
       if (!shared) continue;
       if (v.ty.name === "JoinHandle") fail(`a thread handle cannot be shared: \`${name}\``, arrow.pos, "join it in the thread that created it");
+      if (v.ty.name !== "Mutex") requireBound(v.ty, "Clone", ctx);
       const copy = borrowed && isString(v.ty) ? `${v.rustName}.to_owned()` : `${v.rustName}.clone()`;
       lets.push(`let ${v.rustName} = ${copy};`);
       ctx.declare(name, { rustName: v.rustName, ty: v.ty, mutable: false });
@@ -204,6 +206,7 @@ export function emitMutexCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, c
     case "get":
       if (e.args.length) fail("`get` takes no arguments", e.pos);
       if (containsTrait(inner)) fail("cannot copy a trait object out of a Mutex", c.pos);
+      requireBound(inner, "Clone", ctx);
       return isCopy(inner) ? `*${lock}` : `${lock}.clone()`;
     case "set": {
       const [value] = e.args;
@@ -247,6 +250,7 @@ function emitLocked(e: CallExpr, c: MemberExpr, lock: string, inner: Ty, ctx: Ct
   if (references(arrow.body).some(r => r.kind === "Identifier" && r.name === param.name)) {
     // update replaces the value: a String or a collection is taken out (no copy), the others cloned.
     const take = update && ["String", "Vec", "HashMap", "HashSet", "Option"].includes(inner.name);
+    if (!byRef && !copy && !take) requireBound(inner, "Clone", ctx);
     const value = byRef ? (modified ? `&mut *${guard}` : `&*${guard}`) : copy ? `*${guard}`
       : take ? `std::mem::take(&mut *${guard})` : `${guard}.clone()`;
     lines.push(`let ${!byRef && modified ? "mut " : ""}${rn} = ${value};`);

@@ -49,7 +49,7 @@ impl<K: std::hash::Hash + Eq + Clone, V> OrderedMap<K, V> {
             self.entries.retain(|e| e.is_some());
             for (i, e) in self.entries.iter().enumerate() {
                 if let Some((k, _)) = e {
-                    self.index.insert(k.clone(), i);
+                    *self.index.get_mut::<K>(k).expect("missing ordered map key") = i;
                 }
             }
         }
@@ -153,7 +153,7 @@ impl<T: std::hash::Hash + Eq + Clone> OrderedSet<T> {
             self.entries.retain(|e| e.is_some());
             for (i, e) in self.entries.iter().enumerate() {
                 if let Some(v) = e {
-                    self.index.insert(v.clone(), i);
+                    *self.index.get_mut::<T>(v).expect("missing ordered set value") = i;
                 }
             }
         }

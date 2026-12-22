@@ -20,6 +20,9 @@ export const I32 = ty("i32");
 export const F64 = ty("f64");
 export const BOOL = ty("bool");
 export const STRING = ty("String");
+export const BYTES = ty("Vec", ty("u8"));
+export const RESPONSE = ty("crate::RustTsFetchResponse");
+export const isBytes = (t: Ty) => t.name === "Vec" && t.args[0]?.name === "u8";
 
 const INTS = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
 const FLOATS = ["f32", "f64"];
@@ -72,6 +75,14 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (node.kind === "LiteralType")
     throw new CompileError("a string literal type is only allowed as the tag field of a union member", node.pos, 'e.g. type Shape = { kind: "circle"; r: double } | ...');
   const { name, args, pos } = node;
+  if (name === "Response" && !userTypes.has(name)) {
+    if (args.length) throw new CompileError("Response takes no type arguments", pos);
+    return RESPONSE;
+  }
+  if (name === "Buffer" && !userTypes.has(name)) {
+    if (args.length) throw new CompileError("Buffer takes no type arguments", pos);
+    return BYTES;
+  }
 
   const alias = ALIASES[name];
   if (alias) {

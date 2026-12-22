@@ -2,6 +2,9 @@
 
 import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, MatchArm, MatchExpr, MemberExpr, Pattern } from "../ast.js";
 import { applyComments } from "./comments.js";
+import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
+import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
+import { BYTES, isBytes, RESPONSE } from "./types.js";
 import { fieldType, instantiate, linkBounds, methodSig, requireBound, turbofish } from "./generics.js";
 import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
@@ -78,6 +81,7 @@ function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
   if (!source) fail("`Array.from` expects an array, a Set, a Map or keys()/values()/entries()", pos);
   if (containsTrait(source.item)) fail("cannot copy a trait object", pos);
   if (source.kind === "vec") return emitOwned(source.collection, ctx);
+  requireBound(source.item, "Clone", ctx);
   const recv = wrap(source.collection, ctx, ATOM);
   const copy = isCopy(source.item);
   if (source.kind === "entries") {
@@ -179,12 +183,25 @@ export function enumVariant(e: MemberExpr, owner: string, info: EnumInfo): strin
   return `${owner}::${m.variant}`;
 }
 
+function processArgv(e: MemberExpr, ctx: Ctx): boolean {
+  if (e.object.kind !== "Identifier" || e.object.name !== "process" || !ctx.unbound("process")) return false;
+  if (e.property !== "argv") fail("unsupported process property " + e.property, e.pos);
+  return true;
+}
+
 function memberType(e: MemberExpr, ctx: Ctx): Ty {
+  if (processArgv(e, ctx)) return ty("Vec", STRING);
   const member = enumMember(e, ctx);
   if (member) return member.info.members.has(member.member) ? enumTy(member.owner) : UNKNOWN;
   const narrowed = narrowedFieldInfo(e, ctx);
   if (narrowed) return narrowed.ty;
   const objTy = inferType(e.object, ctx);
+  if (objTy.name === RESPONSE.name) {
+    if (e.property === "status") return I32;
+    if (e.property === "ok") return BOOL;
+    if (e.property === "url") return STRING;
+    fail("unsupported Response property " + e.property, e.pos);
+  }
   if (e.property === "length" && (isString(objTy) || objTy.name === "Vec" || objTy.name === "Tuple")) return I32;
   const collection = collectionMemberType(objTy, e.property);
   if (collection) return collection;
@@ -274,7 +291,6 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
       continue;
     }
     const t = inferType(part.expr, ctx);
-    requireBound(t, "std::fmt::Debug", ctx);
     if (t.name === "()") fail("an expression without a value cannot be printed", part.expr.pos);
     if (isThreadType(t)) {
       fail(t.name === "JoinHandle" ? "a thread handle cannot be printed" : t.name === "Mutex" ? "a Mutex cannot be printed" : "a value containing a Mutex or a thread handle cannot be printed",
@@ -282,6 +298,7 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     }
     if (t.enum) markDisplayed(t, ctx);
     const spec = isDisplay(t) || ctx.types.get(t.name)?.standard?.display ? "" : ":?";
+    if (spec) requireBound(t, "std::fmt::Debug", ctx);
     const v = part.expr.kind === "Identifier" ? ctx.lookup(part.expr.name) : undefined;
     if (v && !part.comments && !part.after && /^[a-z_][a-z0-9_]*$/.test(v.rustName)) {
       fmt += `{${v.rustName}${spec}}`;
@@ -360,7 +377,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
     if (v?.mode === "ref" || v?.mode === "mut" || ctx.reused.has(e)) return cloneValue();
   }
   if (e.kind === "IndexExpr") return cloneValue();
-  if (e.kind === "ThisExpr") return code + ".clone()";
+  if (e.kind === "ThisExpr") return cloneValue();
   if (e.kind === "MemberExpr") {
     let root: Expr = e;
     while (root.kind === "MemberExpr") root = root.object;
@@ -376,6 +393,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "ObjectExpr": return emitObject(e, ctx, expected);
     case "ArrowExpr": return emitClosure(e, ctx, expected);
     case "IndexExpr": {
+      const element = ctx.iteratedAccess.get(e);
+      if (element) return element;
       const objTy = inferType(e.object, ctx);
       // pair[1] → pair.1: the index of a tuple is a constant.
       if (objTy.name === "Tuple") {
@@ -425,9 +444,11 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "Identifier": {
       const v = ctx.lookup(e.name);
       if (v) return v.rustName;
+      if (ctx.fns.get(e.name)?.async) fail("async functions must be called directly with await", e.pos);
+      if (ctx.importedFns.get(e.name)?.source === "node:path") fail("call node:path functions directly", e.pos);
+      if (ctx.fns.has(e.name)) return ctx.functionPath(e.name);
       if (e.name === "None") return "None";
       if (e.name === "Some" || e.name === "Ok" || e.name === "Err") fail(`\`${e.name}\` must be called with a value`, e.pos, `${e.name}(value)`);
-      if (ctx.fns.has(e.name)) return rustName(e.name);
       if (ctx.types.has(e.name)) fail(`\`${e.name}\` is a type, not a value`, e.pos, `to create an instance: new ${e.name}(...)`);
       return fail(`unknown variable \`${e.name}\``, e.pos, `declare it before use: let ${e.name} = ...;`);
     }
@@ -506,7 +527,7 @@ export function checkFieldValue(value: Expr, expected: Ty, label: string, ctx: C
   if (value.kind === "Literal" && isNumeric(expected) &&
       (isInt(actual) || (isFloat(actual) && isFloat(expected)))) return;
   if (value.kind === "CallExpr" && value.callee.kind === "Identifier" && value.args[0] &&
-      ["Some", "Ok", "Err"].includes(value.callee.name) && actual.name === expected.name) {
+      ctx.unbound(value.callee.name) && ["Some", "Ok", "Err"].includes(value.callee.name) && actual.name === expected.name) {
     return checkFieldValue(value.args[0], innerOf(expected, value.callee.name === "Err" ? 1 : 0), label, ctx);
   }
   if (actual.name !== expected.name || (fullyKnown(actual) && renderType(actual) !== renderType(expected)))
@@ -688,6 +709,12 @@ function isRecursiveLink(e: Expr, ctx: Ctx): boolean {
 }
 
 function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
+  if (processArgv(e, ctx)) return `{
+    let exe = std::env::current_exe().expect("executable path").to_string_lossy().into_owned();
+    let mut argv = vec![exe.clone(), exe];
+    argv.extend(std::env::args_os().skip(1).map(|s| s.to_string_lossy().into_owned()));
+    argv
+}`;
   const field = rustName(e.property);
   // this.x
   if (e.object.kind === "ThisExpr") {
@@ -722,6 +749,10 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   }
   const objTy = inferType(e.object, ctx);
   const obj = wrap(e.object, ctx, ATOM);
+  if (objTy.name === RESPONSE.name) {
+    memberType(e, ctx);
+    return obj + "." + e.property;
+  }
   checkAccess(ctx, objTy.name, e.property, e.pos);
   if (e.property === "length" && isString(objTy)) return `${obj}.encode_utf16().count() as i32`;
   if (e.property === "length" && objTy.name === "Vec") return `${obj}.len() as i32`;
@@ -762,31 +793,62 @@ const STRING_METHODS: Record<string, (recv: string) => string> = {
 };
 
 /** Signature of the called function/method, when known. */
-export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
-  const c = e.callee;
+// Resolve the lexical binding before considering any prelude operation.
+// Ownership analysis and emission share the original signature object.
+function boundCall(c: Expr, ctx: Ctx, arity: number) {
   if (c.kind === "Identifier") {
     const local = ctx.lookup(c.name);
-    if (local) return closureSig(local.ty);
-    const fn = ctx.fns.get(c.name);
-    if (!fn && c.name === "assert") return { params: [], ret: UNIT };
+    if (local) return { sig: closureSig(local.ty), path: local.rustName,
+      symbol: { kind: "local" as const, name: c.name } };
+    const sig = ctx.fns.get(c.name);
+    if (!sig) return;
+    const imported = ctx.importedFns.get(c.name);
+    const resolved = imported?.source === "node:path" ? pathSignature(imported.name, arity)
+      : imported?.source === "node:fs/promises" && arity === 1
+      ? { ...sig, params: sig.params.slice(0, 1), ret: BYTES } : sig;
+    return { sig: resolved, path: ctx.functionPath(c.name), symbol: imported
+      ? { kind: "import" as const, name: imported.name, source: imported.source }
+      : { kind: "function" as const, name: c.name } };
+  }
+  if (c.kind !== "MemberExpr" || c.object.kind !== "Identifier" || ctx.lookup(c.object.name)) return;
+  const ns = ctx.namespaces.get(c.object.name);
+  if (!ns) return;
+  const sig = ns.functions.get(c.property);
+  if (!sig) fail(`${c.object.name} does not export ${c.property}`, c.pos);
+  return { sig, path: `crate::${ns.module}::${rustName(c.property)}`,
+    symbol: { kind: "namespace" as const, name: ns.name + "." + c.property, source: ns.source } };
+}
+
+export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
+  const c = e.callee;
+  const target = boundCall(c, ctx, e.args.length);
+  if (target) return target.sig && instantiate(target.sig, target.sig.typeParams, e, ctx, inferType).sig;
+  if (c.kind === "Identifier") {
+    if (!ctx.unbound(c.name)) return;
+    if (c.name === "fetch") return { async: true, params: [{name: "url", ty: STRING, mode: "ref"}], ret: RESPONSE };
+    if (c.name === "assert") return { params: [], ret: UNIT };
     if (isSpawn(e, ctx)) return spawnSig(e, ctx);
-    if (!fn && (c.name === "parseInt" || c.name === "tryInto"))
+    if (c.name === "parseInt" || c.name === "tryInto")
       return { params: [], ret: ty("Result", integerTarget(e, c.name, ctx), STRING) };
-    if (fn?.typeParams) return instantiate(fn, fn.typeParams, e, ctx, inferType).sig;
     const arg = e.args[0];
     const argTy = arg ? inferType(arg, ctx) : UNKNOWN;
     if (c.name === "Some") return { params: [], ret: ty("Option", argTy) };
     if (c.name === "Ok") return { params: [], ret: ty("Result", argTy, UNKNOWN) };
     if (c.name === "Err") return { params: [], ret: ty("Result", UNKNOWN, argTy) };
-    return ctx.fns.get(c.name);
+    return;
   }
   if (c.kind !== "MemberExpr") return undefined;
+  if (bufferStatic(c, ctx)) return { params: [], ret: c.property === "byteLength" ? I32 : BYTES };
   const from = arrayFrom(e, ctx);
   if (from) return { params: [], ret: ty("Vec", iterSource(from, ctx)?.item ?? UNKNOWN) };
   const recvTy = inferType(c.object, ctx);
+  if (recvTy.name === RESPONSE.name && c.property === "text") return { async: true, params: [], ret: STRING };
+  // The type of response.json() comes from the declaration that receives it.
+  if (recvTy.name === RESPONSE.name && c.property === "json") return { async: true, params: [], ret: UNKNOWN };
   if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
   if (recvTy.name === "Vec") {
+    if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
     if (c.property === "includes") return { params: [], ret: BOOL };
     if (c.property === "join") return { params: [], ret: STRING };
     if (["filter", "slice", "sort"].includes(c.property)) return { params: [], ret: recvTy };
@@ -891,14 +953,99 @@ function pureStage(e: CallExpr, ctx: Ctx): boolean {
   return pure(a.body);
 }
 
+function requireJsonType(t: Ty, ctx: Ctx, pos: number, what = "JSON.parse"): void {
+  if (isNumeric(t) || isString(t) || t.name === "bool") return;
+  if (t.name === "Vec" || t.name === "Option") return requireJsonType(innerOf(t), ctx, pos, what);
+  const info = ctx.types.get(t.name);
+  if (!info || info.isClass || info.isTrait || !info.fields.size || ctx.importedTypes.has(t.name) || info.tags?.size)
+    fail(what + " expects primitives, arrays or local data interfaces", pos);
+  if (ctx.jsonTypes.has(t.name)) return;
+  ctx.jsonTypes.add(t.name);
+  for (const field of info.fields.values()) requireJsonType(field.ty, ctx, pos, what);
+}
+
 function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
   const c = e.callee;
+  const target = boundCall(c, ctx, e.args.length);
+  if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);
+  if (c.kind === "Identifier" && c.name === "fetch" && ctx.unbound(c.name)) {
+    if (!e.awaited) fail("fetch must be awaited", e.pos);
+    const url = e.args[0];
+    if (!url || e.args.length !== 1 || e.typeArgs) fail("fetch expects a single URL string", e.pos);
+    checkFieldValue(url, STRING, "fetch URL", ctx);
+    ctx.features.add("fetch");
+    return `crate::RustTsFetchResponse::get(&${wrap(url, ctx, UNARY)}).await`;
+  }
+  if (!target && c.kind === "MemberExpr" && c.property === "text" && inferType(c.object, ctx).name === RESPONSE.name) {
+    if (!e.awaited || e.args.length) fail("use await response.text() without arguments", e.pos);
+    return `${wrap(c.object, ctx, ATOM)}.text().await`;
+  }
+  // const data: Document = await response.json(); → the body decoded by Serde, like JSON.parse.
+  if (!target && c.kind === "MemberExpr" && c.property === "json" && inferType(c.object, ctx).name === RESPONSE.name) {
+    if (!e.awaited || e.args.length || e.typeArgs) fail("use await response.json() without arguments", e.pos);
+    if (!expected || !isKnown(expected))
+      fail("response.json() needs an explicit result type", e.pos, "const data: Document = await response.json();");
+    requireJsonType(expected, ctx, e.pos, "response.json()");
+    ctx.features.add("json");
+    return `serde_json::from_str::<${renderType(expected, ctx.uses)}>(&${wrap(c.object, ctx, ATOM)}.text().await).unwrap_or_else(|_| {
+    eprintln!("error: invalid JSON");
+    std::process::exit(1)
+})`;
+  }
+  if (e.awaited && !target?.sig?.async) fail("await requires an async function call", e.pos);
+  if (target?.sig?.async && !e.awaited) fail("async calls must be awaited", e.pos);
+  if (c.kind === "MemberExpr" && bufferStatic(c, ctx)) return emitBuffer(e, c, ctx);
+  if (c.kind === "MemberExpr" && c.object.kind === "Identifier" && c.object.name === "JSON" &&
+      ctx.unbound("JSON") && c.property === "parse") {
+    const text = e.args[0];
+    if (!text || e.args.length !== 1) fail("JSON.parse expects one string", e.pos);
+    if (!expected || !isKnown(expected)) fail("JSON.parse needs an explicit result type", e.pos, "const data: Document = JSON.parse(text);");
+    checkFieldValue(text, STRING, "JSON.parse", ctx);
+    requireJsonType(expected, ctx, e.pos);
+    ctx.features.add("json");
+    return `serde_json::from_str::<${renderType(expected, ctx.uses)}>(&${wrap(text, ctx, UNARY)}).unwrap_or_else(|_| {
+    eprintln!("error: invalid JSON");
+    std::process::exit(1)
+})`;
+  }
+  if (target) {
+    if (!target.sig) fail(`\`${target.symbol.name}\` is a variable, not a function`, c.pos);
+    if (e.typeArgs && !target.sig.typeParams) fail("function " + target.symbol.name + " is not generic", c.pos);
+    const instance = instantiate(target.sig, target.sig.typeParams, e, ctx, inferType, true, expected);
+    e.binding = { ...target.symbol, result: renderType(instance.sig.ret),
+      params: instance.sig.params.map(p => ({ type: renderType(p.ty), mode: p.mode ?? (isCopy(p.ty) ? "copy" : "owned") })) };
+    const label = c.kind === "Identifier" ? `\`${c.name}\`` : target.path;
+    if (target.symbol.kind === "import" && target.symbol.source === "node:fs/promises") {
+      const [path, encoding] = e.args;
+      if (!path || e.args.length > 2 || (encoding && (encoding.kind !== "Literal" ||
+          (encoding.value !== "utf8" && encoding.value !== "utf-8"))))
+        fail('readFile expects a path and optional literal encoding "utf8" or "utf-8"', e.pos);
+      checkFieldValue(path, STRING, "readFile path", ctx);
+      ctx.features.add("fs");
+      const input = emitArgs([path], { ...target.sig, params: target.sig.params.slice(0, 1) }, label, e.pos, ctx);
+      return `match ::tokio::fs::read(${input}).await {
+    Ok(bytes) => ${encoding ? "String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())" : "bytes"},
+    Err(_) => { eprintln!("error: cannot read file"); std::process::exit(1) }
+}`;
+    }
+    if (target.symbol.kind === "import" && target.symbol.source === "node:path") {
+      const name = target.symbol.name;
+      ctx.uses.add(pathHelper(name, target.path.replace(/^self::/, "")));
+      for (const arg of e.args) checkFieldValue(arg, STRING, "node:path." + name, ctx);
+      const args = emitArgs(e.args, instance.sig, label, e.pos, ctx);
+      return target.path + "(" + (variadicPath(name) ? "&[" + args + "]" : args) + ")";
+    }
+    return `${target.path}${turbofish(instance.args, ctx)}(${emitArgs(e.args, instance.sig, label, e.pos, ctx)})` +
+      (e.awaited ? ".await" : "");
+  }
 
   if (c.kind === "Identifier") {
     if (isSpawn(e, ctx)) return emitSpawn(e, ctx);
-    if (!ctx.lookup(c.name) && !ctx.fns.has(c.name) && c.name === "test")
+    if (ctx.types.has(c.name)) fail(`\`${c.name}\` is a type`, c.pos, `to create an instance: new ${c.name}(...)`);
+    if (ctx.namespaces.has(c.name)) fail(c.name + " is a namespace, not a function", c.pos);
+    if (c.name === "test")
       fail("test must be declared at the top level", c.pos);
-    if (!ctx.lookup(c.name) && !ctx.fns.has(c.name) && c.name === "assert") {
+    if (c.name === "assert") {
       const [condition, message] = e.args;
       if (!condition || e.args.length > 2 || e.typeArgs)
         fail("assert expects a condition and an optional message", c.pos);
@@ -907,26 +1054,12 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
       const detail = message ? ', "{}", ' + emitExpr(message, ctx) : "";
       return `assert!(${emitExpr(condition, ctx)}${detail})`;
     }
-    if (!ctx.lookup(c.name) && !ctx.fns.has(c.name) && (c.name === "parseInt" || c.name === "tryInto"))
+    if (c.name === "parseInt" || c.name === "tryInto")
       return emitIntegerConversion(e, c.name, ctx);
-    if (e.typeArgs && (!ctx.fns.get(c.name)?.typeParams || ctx.lookup(c.name)))
-      fail("function " + c.name + " is not generic", c.pos);
-    const local = ctx.lookup(c.name);
-    if (local) {
-      const fn = closureSig(local.ty);
-      if (!fn) fail(`\`${c.name}\` is a variable, not a function`, c.pos);
-      return `${local.rustName}(${emitArgs(e.args, fn, c.name, e.pos, ctx)})`;
-    }
+    if (e.typeArgs) fail("function " + c.name + " is not generic", c.pos);
     if (c.name === "Some" || c.name === "Ok" || c.name === "Err") return emitConstructor(c.name, e, ctx, expected);
     if (c.name === "None") fail("`None` is not called", c.pos, "just write `None`");
-    const sig = ctx.fns.get(c.name);
-    if (!sig) {
-      if (ctx.types.has(c.name)) fail(`\`${c.name}\` is a type`, c.pos, `to create an instance: new ${c.name}(...)`);
-      fail(`unknown function \`${c.name}\``, c.pos, "declare it in the file: function f(...) { ... }");
-    }
-    const instance = instantiate(sig, sig.typeParams, e, ctx, inferType, true, expected);
-    const path = rustName(c.name) + turbofish(instance.args, ctx);
-    return `${path}(${emitArgs(e.args, instance.sig, `\`${c.name}\``, e.pos, ctx)})`;
+    fail(`unknown function \`${c.name}\``, c.pos, "declare it in the file: function f(...) { ... }");
   }
 
   if (c.kind !== "MemberExpr") return fail("this call is not supported", e.pos);
@@ -971,6 +1104,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     : slice && source.kind === "CallExpr" ? emitSlice(source, emitExpr(slice, ctx), innerOf(objTy), ctx, true)
     : !consumes && c.object.kind === "MemberExpr" && isRecursiveLink(c.object, ctx)
     ? emitMember(c.object, ctx, true) : consumes ? emitOwned(c.object, ctx) : wrap(c.object, ctx, ATOM);
+  if (isBytes(objTy) && c.property === "toString") return emitBufferString(e, recv);
   if (objTy.name === "Mutex") return emitMutexCall(e, c, recv, objTy, ctx);
   if (objTy.name === "JoinHandle") {
     if (c.property !== "join") fail(`a thread handle has no method \`${c.property}\``, c.pos, "available method: join");
@@ -1249,6 +1383,7 @@ function emitSort(e: CallExpr, c: MemberExpr, recv: string, operation: string, c
   const root = rootVar(c.object, ctx);
   if (root && !root.mutable) fail("cannot sort a constant: " + root.name, c.pos, "declare it with let");
   if (ctx.discarded === e) return `${recv}.${operation}`;
+  requireBound(inferType(c.object, ctx), "Clone", ctx);
   if (c.object.kind === "Identifier" || c.object.kind === "MemberExpr")
     return `{ ${recv}.${operation}; ${recv}.clone() }`;
   const temp = ctx.freshName("__sorted");
@@ -1283,9 +1418,29 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
   const pair = indexed ? `(${index}, ${x})` : x;
   const pattern = sort ? x + ", " + element(names[1] ?? "_")
     : reduce ? (names[0] ?? "_") + ", " + pair : method === "find" ? "&" + pair : pair;
+  let directOrder = false;
   callbackScope(arrow, types, ctx, () => {
     if (reduce && arrow.params[0]) ctx.lookup(arrow.params[0].name)!.mode = "owned";
     const body = arrow.body;
+    // Only the sign of the final difference matters. Subtracting two valid
+    // integers can overflow even when both operands have the same type.
+    if (sort && isInt(output)) {
+      const stmt = body.kind === "Block" && body.body.length === 1 ? body.body[0] : undefined;
+      const value = stmt?.kind === "ReturnStmt" ? stmt.value : body;
+      if (value?.kind === "BinaryExpr" && value.op === "-" &&
+          [value.left, value.right].every(v => inferType(v, ctx).name === output.name)) {
+        applyComments(lines, stmt?.comments);
+        const left = wrap(value.left, ctx, ATOM);
+        const right = wrap(value.right, ctx, ATOM);
+        // Give literal receivers a concrete type before Rust resolves cmp.
+        lines.push(value.left.kind === "Identifier" ? `${left}.cmp(&${right})`
+          : `${renderType(output)}::cmp(&${left}, &${right})`);
+        applyComments(lines, stmt?.after);
+        if (body.kind === "Block") applyComments(lines, body.endComments);
+        directOrder = true;
+        return;
+      }
+    }
     if (body.kind === "Block") lines.push(...ctx.emitArmBlock!(body, output));
     else if (each) lines.push((body.kind === "AssignExpr" ? emitAssign(body, ctx) : emitExpr(body, ctx)) + ";");
     else lines.push(emitOwned(body, ctx, output));
@@ -1294,6 +1449,10 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
   const block = "{\n" + indent(lines.join("\n")) + "\n}";
   const callback = `|${pattern}| ${block}`;
   if (sort) {
+    if (directOrder) {
+      const cmp = lines.length === 1 ? `|${pattern}| ${lines[0]}` : callback;
+      return emitSort(e, c, recv, `sort_by(${cmp})`, ctx);
+    }
     const zero = isFloat(output) ? "0.0" : "0";
     const cmp = `|${pattern}| (${block}).partial_cmp(&${zero}).unwrap_or(std::cmp::Ordering::Equal)`;
     return emitSort(e, c, recv, `sort_by(${cmp})`, ctx);
@@ -1406,7 +1565,10 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
 
 function rootVar(e: Expr, ctx: Ctx): { name: string; mutable: boolean } | undefined {
   let cur = e;
-  while (cur.kind === "MemberExpr" || cur.kind === "IndexExpr") cur = cur.object;
+  while (cur.kind === "MemberExpr" || cur.kind === "IndexExpr") {
+    if (cur.kind === "MemberExpr" && processArgv(cur, ctx)) return { name: "process.argv", mutable: false };
+    cur = cur.object;
+  }
   if (cur.kind !== "Identifier") return undefined;
   const v = ctx.lookup(cur.name);
   return v ? { name: cur.name, mutable: v.mutable } : undefined;
@@ -1447,6 +1609,8 @@ function emitWrapperMethod(e: CallExpr, c: MemberExpr, t: Ty, recv: string, ctx:
   if (!m) fail(`\`${t.name}\` has no method \`${c.property}\` in rust-ts`, c.pos, `available methods: ${known.join(", ")}, or match(...)`);
   if (m.only && m.only !== t.name) fail(`\`${c.property}\` only exists on \`${m.only}\`, not on \`${t.name}\``, c.pos, `available methods: ${known.join(", ")}`);
   const arity = c.property === "unwrapOr" || c.property === "expect" ? 1 : 0;
+  if (t.name === "Result" && t.args[1] && ["unwrap", "expect"].includes(c.property))
+    requireBound(t.args[1], "std::fmt::Debug", ctx);
   if (e.args.length !== arity) fail(`\`${c.property}\` expects ${arity} argument(s), ${e.args.length} given`, e.pos);
   const arg = e.args[0];
 

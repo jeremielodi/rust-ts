@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "oxc-parser": "0.163.0",
+    "oxc-resolver": "11.25.0",
     "z3-solver": "^5.5.0"
   },
   "devDependencies": {

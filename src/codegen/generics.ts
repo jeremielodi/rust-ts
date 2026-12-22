@@ -46,7 +46,7 @@ export function beginBounds(sig: FnSig, params: TypeParam[] | undefined, ctx: Ct
 export function linkBounds(sig: FnSig, params: TypeParam[] | undefined, args: Ty[], ctx: Ctx): void {
   params?.forEach((p, i) => {
     function link(t: Ty): void {
-      const target = ctx.types.get(t.name)?.bounds;
+      const target = ctx.types.get(t.name)?.bounds ?? ctx.derives.get(t.name);
       if (target) ctx.boundLinks.push({ source: boundSet(sig, p.name, ctx), target });
       t.args.forEach(link);
     }
@@ -70,6 +70,7 @@ export function finishBounds(ctx: Ctx): void {
 }
 
 export function requireBound(t: Ty, bound: string, ctx: Ctx): void {
+  ctx.derives.get(t.name)?.add(bound);
   ctx.types.get(t.name)?.bounds?.add(bound);
   for (const arg of t.args) requireBound(arg, bound, ctx);
 }

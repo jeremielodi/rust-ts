@@ -1,6 +1,33 @@
 # rust-ts — Next steps
 
-As of 2026-12-21, **steps 1–13, steps 15–26 and the Oxc migration are complete** (step 14 is deferred). Step 27 (faster development builds) is next. The last test run passed 572 Vitest tests.
+As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). The last test run passed 650 Vitest tests across 34 files.
+
+Local modules now support explicit TypeScript namespaces containing functions, including named exports and import aliases. Files without namespaces keep automatic module names. See [the mixed example](examples/modules/namespaces.ts).
+
+## Known gaps and follow-up work
+
+Keep a feature here until both implementation and regression tests cover it.
+
+- [ ] Binary data — Base64 and Base64URL, `Buffer.alloc`, `Buffer.concat`, shared views (`subarray` and Buffer slice semantics), offsets, numeric reads and writes, and aliased imports from `node:buffer`. Check mutations through shared views against Node.
+- [ ] Files — write and append, streaming, encodings beyond UTF-8, options objects, file handles and recoverable Node error codes. Current read failures terminate the program.
+- [ ] JSON — imported schemas, dynamic JSON values, revivers, `JSON.stringify` and recoverable parsing errors. Test schema mismatches separately from malformed JSON.
+- [ ] Async — stored promises, combinators including `Promise.all`, async methods, callbacks and tests, top-level await, rejection handlers and general `try/catch/finally`. Compare scheduling and errors with Node.
+- [ ] Modules — default and wildcard imports, re-exports, aliases for imported types, nested and merged namespaces, cyclic initialization, module-level state, JavaScript packages and CommonJS.
+- [ ] CLI and paths — environment variables, full argv semantics, path variants and overloads, drive-relative Windows paths and an isolated CI run without Node installed.
+- [ ] Language — object spread, reference identity for object keys, broader type aliases and literal unions. Track unsupported syntax in `examples/comprehensive.ts`, starting with unary `void`. TypeScript validation alone does not imply native support.
+- [ ] Tooling — typed AST coverage for methods and built-ins, verification beyond synchronous single-file programs, and build caching for Cargo-backed binaries.
+
+The [Node.js roadmap](#nodejs-compatibility-roadmap) tracks HTTP clients and servers, databases, WebSockets and migration tools. Step 14 remains deferred.
+
+### Generated Rust review backlog
+
+- [x] Move partitions into workers with `into_iter()` on the last use of an owned nested vector. Borrowed and reused sources keep `iter()`. Covered by native tests in `tests/threads.test.ts`.
+- [x] Compare same-type integer operands directly for simple subtraction comparators. Test both directions at i32 limits and preserve floating-point handling for unordered results.
+- [x] Infer struct derives from usage, including nested fields. Keep exported and union payload types conservative.
+- [x] Test equal object keys, preserving the initial key on replacement and appending on reinsertion. Equality follows the class contract.
+- [x] Lower single-expression full array traversals of Copy elements to iterators when the counter only indexes that array.
+- [x] Cover cast boundaries and checked integer conversions. Run contracts and verify examples in debug and release.
+- [x] Measure string-key copies in ordered collections. For 32 Map and 32 Set insertions, 64 key copies remain, replacements need zero. Removing 17 keys per collection now compacts with zero additional copies instead of 30. The native test counts zero allocator calls during those removals with lookup keys prepared in advance.
 
 ## Proposed order for the next steps
 
@@ -23,15 +50,21 @@ Step 14 (runtime benchmarks) is deferred at the user's request (2026-12-21). Ste
 | 24 ✅ | Modules | Relative named imports compile to inline Rust modules and `use crate::...` paths. See `examples/modules/main.ts`. |
 | 25 ✅ | Built-in tests | `test("name", () => { ... })` → `#[test]`, run by `rust-ts test`. See `examples/modules/checks.ts`. |
 | 26 ✅ | Concurrency | `spawn(() => ...)` / `join()` → `thread::spawn(move || ...)`, `Mutex<T>` → `Arc<Mutex<T>>` with `get`, `set`, `update`, `lock`. See `examples/threads.ts`. Channels and async stay for v0.2. |
-| 27 | Faster development builds | `rust-ts run --dev` compiles without heavy optimization, and an unchanged program is not recompiled (cache keyed by a hash of the source, the rust-ts version and the flags). Measure the time of `run` before and after on the examples and record it. The release build stays unchanged. |
+| 27 ✅ | Faster development builds | `rust-ts run --dev` and `build --dev`, verified executable reuse and local timing measurements. |
 
-### Step 27 — Faster development builds (planned)
+### Step 27 — Faster development builds ✅
 
-Context (2026-12-21): the user asked whether rust-ts could compile TypeScript directly, without the `.rs` file, to save time. Translating to Rust takes milliseconds; almost all the time is spent in rustc, mostly in LLVM optimizations. Today `build` and `run` always use the slowest settings (`opt-level=3`, `lto=fat`, `codegen-units=1`). A direct TS → machine-code compiler would still need LLVM to reach the 5% performance target, and it would lose rustc's borrow checker as a safety net, so the plan keeps Rust as the target and speeds up the development loop instead.
+Development builds keep Rust as the target and retain its borrow checking. The release profile still uses `opt-level=3`, `lto=fat` and `codegen-units=1`. Use different output paths with `-o` to reuse both profiles independently.
 
-- [ ] `--dev` for `build` and `run`: `opt-level=0` or `1`, default codegen units, no LTO, debug assertions on (overflow checks, like the tests). The default stays the optimized release build.
-- [ ] Cache: skip rustc when the executable was built from the same generated Rust and the same flags (hash stored beside the executable, or in a cache folder). Never run a stale binary.
-- [ ] Measure the time of `rust-ts run` (cold, cached, `--dev`, release) on the examples and record it in the step.
+- [x] `--dev` for `build` and `run` uses opt-level 0 with debug assertions and overflow checks. Release remains the default.
+- [x] Check the executable digest, generated Rust, compiler versions and flags before skipping recompilation. A hit still checks `rustc -vV`.
+- [x] Run `node scripts/measure-build.mjs` after building. Windows wall times below include CLI startup and program execution. Cold uses a fresh output, cached is the median of three subsequent runs.
+
+| Program | Dev cold | Dev cached | Release cold | Release cached |
+| --- | ---: | ---: | ---: | ---: |
+| loops | 1132 ms | 356 ms | 4043 ms | 300 ms |
+| inventory | 1285 ms | 297 ms | 4306 ms | 399 ms |
+
 - [ ] To explore: precompile the runtime support (`OrderedMap`, `OrderedSet`, later helpers) as an `.rlib` linked to every program; Cranelift as the `--dev` backend once it is available on stable Rust.
 - Reminder: rust-ts sources are valid TypeScript, so `node --experimental-strip-types app.ts` already runs them instantly for quick checks, with known differences (int overflow, panics, integer division).
 
@@ -290,16 +323,22 @@ The goal is to compile supported Node.js applications into native executables th
 
 ### v0.2 — Project builds and async functions
 
-- [ ] Extend the local module graph from step 24 to package resolution and module initialization. Evaluate Oxc resolver and semantic analysis for package paths, bindings and references.
-- [ ] Extend the rust-ts AST with type and ownership information across modules. Resolve calls by their bindings so a local function named `readFile` cannot accidentally become a Node.js API call.
-- [ ] Generate a Cargo project with explicit Rust dependencies. Lower a documented subset of `Promise<T>`, `async` and `await` to Rust futures and Tokio.
-- [ ] Compile a two-module example that awaits a function and test both success and error paths.
+- [x] Resolve TypeScript package entries with `oxc-resolver` (scoped packages, self-references, exports, subpaths, main and index). Run top-level expression statements once per process in dependency order, including side-effect imports. Type-only edges never trigger startup. See [packages/main.ts](examples/packages/main.ts). Package-level mutable state, cyclic imports, JavaScript and built-ins remain unsupported.
+- [x] Keep Oxc semantic diagnostics and package resolution. Use lexical scopes and per-module symbol tables for direct function calls. Imported aliases retain the original declaration name and canonical file path. Resolve local callbacks before imported functions and prelude operations.
+- [x] Expose direct call bindings through `--typed-ast` and `compileProject(...).program`. Include specialized parameter and return types and parameter passing modes. Native tests cover `readFile`, callbacks, aliases shadowing built-ins and Rust naming collisions.
+- [ ] Extend semantic annotations to method calls and built-ins when adding Node.js API bindings.
+- [x] Generate a standalone project with `rust-ts cargo app.ts [-o directory]`. The current synchronous subset has no external Rust dependencies. Preserve local manifest settings and protect edited sources. Verify offline Cargo execution and tests.
+- [x] Lower named async functions with explicit `Promise<T>` returns and directly awaited calls to Rust futures. An async main uses Tokio with the `rt` feature. Both `build` and `run` use Cargo for this profile.
+- [x] Compile [the two-module example](examples/async/main.ts) and test both success and error paths using `Result`. Validate debug, release and standalone Cargo execution.
 
 ### v0.3 — First Node.js command-line application
 
-- [ ] Start with `process.argv`, `node:path`, UTF-8 reads through `node:fs/promises` and typed JSON via Serde. Document supported signatures, encodings and error behavior.
-- [ ] Run the same TypeScript fixture under Node.js and as a native binary. Read a JSON file from a relative path, count words and print the result. Compare stdout, stderr and exit status for valid input, a missing file and malformed JSON.
-- [ ] Test the compiled binary in an environment without Node.js. Track `Buffer` and `fetch` separately with binary-data and HTTP error tests.
+- [x] Support `process.argv` and named imports of seven host path operations from `node:path`. Compare [paths.ts](examples/cli/paths.ts) under Node.js and as a native executable with an empty PATH. Cover aliases, shadowing, empty arguments, spaces, Unicode and Windows UNC paths.
+- [x] Implement UTF-8 reads through `node:fs/promises` and typed JSON via Serde. The README describes accepted encodings, local interfaces and exit behavior.
+- [x] Run [words.ts](examples/cli/words.ts) through the Node launcher and as a native binary. Compare stdout, stderr and status for valid input, a missing file, malformed JSON and invalid UTF-8. The native binary also checks field types.
+- [x] Run the native CLI with an empty PATH. Node remains installed on the test host.
+- [x] Lower `Buffer` to `Vec<u8>` and preserve raw bytes for the one-argument `readFile` overload. Compare [bytes.ts](examples/cli/bytes.ts) with Node on an empty file and all 256 byte values. Cover independent copies, UTF-8 and hexadecimal conversions.
+- [x] Implement a first `fetch` subset: `await fetch(url)` (GET) with `status`, `ok`, `url`, `await response.text()` and typed `await response.json()` (Serde, same rules as `JSON.parse`). `tests/fetch.test.ts` checks a successful response and an HTTP error against Node, a JSON body, malformed and mismatched JSON, and a refused connection in separate tests. See [fetch.ts](examples/cli/fetch.ts) and [release.ts](examples/cli/release.ts). Request options, headers and streaming remain unsupported.
 
 ### v0.4 — HTTP and Express routes
 

@@ -19,6 +19,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     ctx.reused = new WeakSet();
     ctx.writes = new WeakSet();
     ctx.mutated = new WeakSet();
+    ctx.consumed = new WeakSet();
     const top: Stmt[] = [];
     for (const item of program.body) {
       if (item.kind === "FnDecl") scan([item.body], ctx.fns.get(item.name));
@@ -104,6 +105,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             live.add(b);
           });
           if (mode === "mut") ctx.mutated.add(b.decl);
+          if (mode === "owned") ctx.consumed.add(b.decl);
           if (mode === "mut") for (const closure of closures) {
             if (b.depth < closure.depth) ctx.mutated.add(closure.arrow);
           }
@@ -184,7 +186,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
           const consumesArg = e.kind === "CallExpr" && (
-            (e.callee.kind === "Identifier" && ["Some", "Ok", "Err"].includes(e.callee.name)) ||
+            (e.callee.kind === "Identifier" && ctx.unbound(e.callee.name) && ["Some", "Ok", "Err"].includes(e.callee.name)) ||
             (e.callee.kind === "MemberExpr" && e.callee.property === "push" && inferType(e.callee.object, ctx).name === "Vec") ||
             consumesCollectionArgs(e, ctx)
           );

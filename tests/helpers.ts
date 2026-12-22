@@ -25,7 +25,10 @@ export interface RunResult {
 
 /** rust-ts → Rust → `rustc -O` → run. */
 export function compileAndRun(source: string, profile: "release" | "debug" = "release", file = "test.ts"): RunResult {
-  const rust = compile(source, file);
+  return runRust(compile(source, file), profile);
+}
+
+export function runRust(rust: string, profile: "release" | "debug" = "release"): RunResult {
   const dir = mkdtempSync(join(tmpdir(), "rust-ts-"));
   try {
     const rs = join(dir, "main.rs");
