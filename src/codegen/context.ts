@@ -243,6 +243,8 @@ export class Ctx {
   readonly importedTypes = new Set<string>();
   readonly fns = new Map<string, FnSig>();
   readonly uses = new Set<string>();
+  /** `use` lines added only if the generated code names their item (the types of the Express request). */
+  readonly lazyUses = new Map<string, string>();
   private scopes: Map<string, VarInfo>[] = [];
 
   /** Class whose method is being generated (for `this`). */

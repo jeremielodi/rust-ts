@@ -46,7 +46,6 @@ export function emitLayer(fn: FnDecl, layer: Layer, ctx: Ctx, comments?: Comment
     // The extensions of a request hold Clone values; Default makes the empty request.
     const request = ty(app.request!.name);
     requireBound(request, "Clone", ctx);
-    app.requestDefault = true;
     out.line(`    let ${mutates(fn, layer.req!, ctx) ? "mut " : ""}${req}: ${request.name} = request.extensions_mut().remove().unwrap_or_default();`);
     ctx.declare(layer.req!, { rustName: req, ty: request, mutable: true });
   }

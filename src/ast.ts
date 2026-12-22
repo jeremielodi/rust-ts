@@ -389,6 +389,8 @@ export interface InterfaceDecl extends Commented {
    * the fields that middleware sets on the request (expressMiddleware.ts).
    */
   expressRequest?: boolean;
+  /** The layers of app.use create it empty: it derives Default (expressLayers.ts). */
+  requestDefault?: boolean;
 }
 
 export interface ClassDecl extends Commented {

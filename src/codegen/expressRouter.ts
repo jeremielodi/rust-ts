@@ -82,7 +82,7 @@ export function collectRouterRoutes(stmts: Stmt[], routers: Map<string, RouterDe
 
 /** `app.use("/api", router)` or `app.use(router)`: adds the router's routes, in their order. False for another app.use. */
 export function mountRouter(call: CallExpr, s: Stmt, routerOf: (name: string) => { router: RouterDecl; scope: HandlerScope } | undefined,
-  allowed: Set<Expr>, addRoute: AddRoute, layers?: (base: string, chain: Expr[], pos: number) => void): boolean {
+  allowed: Set<Expr>, addRoute: AddRoute, layers?: (base: string, chain: Expr[], pos: number, owner?: HandlerScope) => void): boolean {
   const mounted = call.args.at(-1);
   const found = mounted?.kind === "Identifier" ? routerOf(mounted.name) : undefined;
   if (!found) return false;
@@ -100,10 +100,7 @@ export function mountRouter(call: CallExpr, s: Stmt, routerOf: (name: string) =>
   if (router.mounted) fail(`\`${name}\` is already mounted`, call.pos, "mount each router once");
   if ((chain.length || router.middleware.length) && !layers) fail("middleware of a nested router is not supported yet", call.pos);
   if (chain.length) layers!(base, chain, call.pos);
-  for (const m of router.middleware) (scope.at ?? (check => check()))(() => {
-    if (scope.module) fail("router.use is not supported yet in an imported module", m.pos, "declare the middleware with app.use in the file of the application");
-    layers!(base, m.chain, m.pos);
-  });
+  for (const m of router.middleware) (scope.at ?? (check => check()))(() => layers!(base, m.chain, m.pos, scope));
   const declared = router.decl.name;
   if (!router.routes.length) (scope.at ?? (check => check()))(() =>
     fail(`\`${declared}\` has no routes`, router.decl.pos, `${declared}.get("/", (req, res) => { ... });`));

@@ -12,7 +12,9 @@ import type { ArrowExpr, Block, CallExpr, Expr, FnDecl, InterfaceDecl, Param, Pr
 import { fail, forEachExpr, rustName } from "./context.js";
 import { RESPONSE_METHODS, collectNames, declaredNames, isResponseReceiver, sendsReply,
   type ExpressApp, type Route } from "./express.js";
-import { at, type ExpressScope } from "./expressModules.js";
+import { at, type ExpressScope, type ModuleReader } from "./expressModules.js";
+import { callable, findAugmentation } from "./expressImports.js";
+import { CompileError } from "../diagnostics.js";
 
 const SHAPES = "a function (req, res, next), an arrow written in place, or a factory called with literal arguments: requireRole(\"admin\")";
 const AUGMENTATION = "declare global { namespace Express { interface Request { user?: User } } }";
@@ -26,6 +28,8 @@ interface Lowered {
   factory?: number;
   req: boolean;
   res: boolean;
+  /** The file that declares it. */
+  scope: ExpressScope;
 }
 
 /** The lowered middleware of each application, by source (function, factory or arrow). */
@@ -34,24 +38,37 @@ const lowered = new WeakMap<ExpressApp, Map<object, Lowered>>();
 const requests = new WeakSet<ExpressApp>();
 
 /** Removes the ExpressRequest of an application that never creates one (rustc would warn). */
-export function dropUnusedRequest(program: Program, app: ExpressApp): void {
-  if (!app.request || requests.has(app)) return;
-  program.body.splice(program.body.indexOf(app.request), 1);
+export function dropUnusedRequest(app: ExpressApp): void {
+  const source = app.requestSource;
+  if (!source || requests.has(app)) return;
+  source.program.body.splice(source.program.body.indexOf(source.decl), 1);
   app.request = undefined;
+  app.requestSource = undefined;
 }
 
-/** `interface ExpressRequest` from the augmentation, checked; undefined without one. */
-export function requestInterface(program: Program): InterfaceDecl | undefined {
-  const all = program.body.filter((s): s is InterfaceDecl => s.kind === "InterfaceDecl" && !!s.expressRequest);
-  if (all.length > 1) fail("declare the Request augmentation once", all[1]!.pos);
-  const decl = all[0];
-  if (!decl) return;
-  const other = program.body.find(s => s !== decl && "name" in s && s.name === decl.name);
-  if (other) fail(`\`${decl.name}\` is the name of the Express request: rename this declaration`, other.pos);
-  for (const f of decl.fields) {
-    if (BUILTIN.has(f.name)) fail(`\`${f.name}\` is a property of Express's Request`, f.pos, "choose another field name");
+/**
+ * `interface ExpressRequest` from the augmentation, in the entry file or in a module that
+ * it imports (expressImports.ts), checked.
+ */
+export function requestInterface(app: ExpressApp, program: Program, path: string, reader: ModuleReader | undefined): void {
+  const source = findAugmentation(program, path, reader);
+  if (!source) return;
+  const { decl } = source;
+  const check = () => {
+    const other = source.program.body.find(s => s !== decl && "name" in s && s.name === decl.name);
+    if (other) fail(`\`${decl.name}\` is the name of the Express request: rename this declaration`, other.pos);
+    for (const f of decl.fields) {
+      if (BUILTIN.has(f.name)) fail(`\`${f.name}\` is a property of Express's Request`, f.pos, "choose another field name");
+    }
+  };
+  try {
+    check();
+  } catch (error) {
+    if (error instanceof CompileError && !source.entry) error.location ??= { file: source.path, source: reader!.read(source.path).source };
+    throw error;
   }
-  return decl;
+  app.request = decl;
+  app.requestSource = source;
 }
 
 /** A program without imports: the augmentation has no application. */
@@ -88,26 +105,37 @@ const prologues = new WeakMap<Route, Stmt>();
 
 interface Step {
   lowered: Lowered;
+  /** Its name in the file of the handler or of the layer that calls it. */
+  callee: string;
   args: Expr[];
   pos: number;
 }
 
 /** Resolves and lowers the middleware of a chain; `created` gets the functions made from arrows. */
-function lowerSteps(chain: Expr[], owner: ExpressScope, app: ExpressApp, base: string, created: FnDecl[]): Step[] {
+function lowerSteps(chain: Expr[], owner: ExpressScope, holder: ExpressScope, app: ExpressApp, base: string, created: FnDecl[]): Step[] {
   let cache = lowered.get(app);
   if (!cache) lowered.set(app, cache = new Map());
   return chain.map((m, i) => {
-    const { source, args } = resolve(m, owner.program, cache!);
+    const { source, args, scope, local } = resolve(m, owner, cache!);
     let found = cache!.get(source);
     if (!found) {
-      found = lowerMiddleware(source, base + (chain.length > 1 ? `_middleware${i + 1}` : "_middleware"), owner, app);
+      found = at(scope, () => lowerMiddleware(source, base + (chain.length > 1 ? `_middleware${i + 1}` : "_middleware"), scope, app));
       cache!.set(source, found);
       if (source.kind === "ArrowExpr") created.push(found.fn);
     }
+    // import { authenticate } from "./auth": the import goes if the routes were its only use.
+    if (local) (owner.middlewareImports ??= new Set()).add(local);
     const count = found.factory ?? 0;
     if (args.length !== count) fail(`${found.fn.name} expects ${count} argument${count === 1 ? "" : "s"}`, m.pos);
-    return { lowered: found, args, pos: m.pos };
+    return { lowered: found, args, pos: m.pos, callee: callable(found.fn, found.scope, holder) };
   });
+}
+
+/** An imported module uses ExpressRequest: the augmentation cannot be in the entry file, which they cannot import. */
+function requestInModule(app: ExpressApp, scope: ExpressScope, pos: number): void {
+  if (scope.entry || !app.requestSource?.entry) return;
+  at(scope, () => fail("imported modules use the request: declare the Request augmentation in a module", pos,
+    'move declare global { ... } into a module such as types.ts, imported with import "./types";'));
 }
 
 /** `if (!authenticate(req, res)) { return; }` for each step. Returns whether one is async. */
@@ -118,7 +146,7 @@ function callSteps(steps: Step[], req: string | undefined, res: string | undefin
     const args: Expr[] = [...step.args];
     if (step.lowered.req) args.push({ kind: "Identifier", name: req!, pos: step.pos });
     if (step.lowered.res) args.push({ kind: "Identifier", name: res!, pos: step.pos });
-    const call: CallExpr = { kind: "CallExpr", callee: { kind: "Identifier", name: fn.name, pos: step.pos }, args, pos: step.pos,
+    const call: CallExpr = { kind: "CallExpr", callee: { kind: "Identifier", name: step.callee, pos: step.pos }, args, pos: step.pos,
       ...(fn.async && { awaited: true }) };
     out.push({ kind: "IfStmt", test: { kind: "UnaryExpr", op: "!", operand: call, pos: step.pos },
       then: { kind: "Block", body: [{ kind: "ReturnStmt", value: undefined, pos: step.pos }], pos: step.pos }, else: undefined, pos: step.pos });
@@ -138,15 +166,8 @@ export function lowerChain(chain: Expr[], route: Route, reqName: string | undefi
   const body = route.fn.body;
   const reads = requestReads(body, reqName, request);
   if (!chain.length && !reads.size) return [];
-  if (!owner.entry || !holder.entry) {
-    if (chain.length) fail("middleware with a router or a handler of another module is not supported yet", chain[0]!.pos,
-      "declare the route and its handler in the file of the application");
-    if (reads.size) at(holder, () =>
-      fail("the fields of the request are only read in the file of the application yet", [...reads][0]!.pos));
-    return [];
-  }
   const created: FnDecl[] = [];
-  const steps = lowerSteps(chain, owner, app, route.fn.name, created);
+  const steps = lowerSteps(chain, owner, holder, app, route.fn.name, created);
 
   // The names of the request and the response in the handler.
   const taken = new Set<string>([...owner.reserved, ...collectNames(body), ...route.fn.params.map(p => p.name)]);
@@ -157,6 +178,7 @@ export function lowerChain(chain: Expr[], route: Route, reqName: string | undefi
     return name;
   };
   const needsReq = reads.size > 0 || steps.some(s => s.lowered.req);
+  if (needsReq) requestInModule(app, holder, reads.size ? [...reads][0]!.pos : chain[0]!.pos);
   const req = needsReq ? reqName && !route.params.includes(reqName) ? reqName : fresh("req") : undefined;
   if (steps.some(s => s.lowered.res) && !route.res) {
     route.res = fresh("res");
@@ -181,8 +203,7 @@ export function lowerChain(chain: Expr[], route: Route, reqName: string | undefi
  * of a router mounted on `path`: a layer function, declared with the handlers, and the
  * functions made from arrows written in place, before it.
  */
-export function lowerUse(path: string, chain: Expr[], pos: number, owner: ExpressScope, app: ExpressApp): FnDecl[] {
-  if (!owner.entry) fail("router.use is not supported yet in an imported module", pos, "declare the middleware with app.use in the file of the application");
+export function lowerUse(path: string, chain: Expr[], pos: number, owner: ExpressScope, app: ExpressApp, entry: ExpressScope): FnDecl[] {
   const covered = app.routes.find(r => under(r.path, path));
   if (covered) fail("declare the middleware before the routes it applies to", pos,
     `Express only applies it to the routes declared after it; ${covered.path} is declared before`);
@@ -192,10 +213,12 @@ export function lowerUse(path: string, chain: Expr[], pos: number, owner: Expres
         c?.kind === "Identifier" && (c.name === owner.imports.cors || c.name === owner.imports.morgan))
       fail("give express.json(), cors() and morgan() alone to app.use, before the routes", m.pos);
   }
-  const reserved = owner.reserved;
+  const reserved = entry.reserved;
   const prefix = path === "/" ? "app" : path.slice(1).replace(/[^A-Za-z0-9]+/g, "_");
   const created: FnDecl[] = [];
-  const steps = lowerSteps(chain, owner, app, prefix, created);
+  const steps = lowerSteps(chain, owner, entry, app, prefix, created);
+  // An arrow written in the router.use of a module stays there: the layer imports it.
+  if (!owner.entry) owner.handlers.push(...created.map(fn => ({ fn, before: owner.program.body[0]! })));
   const base = (steps.length === 1 ? steps[0]!.lowered.fn.name : prefix) + "_layer";
   let name = base;
   for (let n = 2; reserved.has(name) || reserved.has(rustName(name)); n++) name = base + n;
@@ -204,6 +227,7 @@ export function lowerUse(path: string, chain: Expr[], pos: number, owner: Expres
   const params: Param[] = [];
   if (steps.some(s => s.lowered.req)) {
     requests.add(app);
+    app.request!.requestDefault = true;
     layer.req = "req";
     params.push({ name: "req", type: typeRef(app.request!.name, pos), pos });
   }
@@ -216,7 +240,7 @@ export function lowerUse(path: string, chain: Expr[], pos: number, owner: Expres
   const fn: FnDecl = { kind: "FnDecl", name, params, returnType: undefined, body: { kind: "Block", body, pos }, exported: false, pos,
     ...(async && { async: true }) };
   (app.layers ??= new Map()).set(fn, layer);
-  return [...created, fn];
+  return [...(owner.entry ? created : []), fn];
 }
 
 /**
@@ -244,24 +268,34 @@ function under(path: string, mount: string): boolean {
 }
 
 /** The source of a middleware argument, and the arguments of its factory. */
-function resolve(m: Expr, program: Program, cache: Map<object, Lowered>): { source: FnDecl | ArrowExpr; args: Expr[] } {
-  if (m.kind === "ArrowExpr") return { source: m, args: [] };
+function resolve(m: Expr, owner: ExpressScope, cache: Map<object, Lowered>):
+  { source: FnDecl | ArrowExpr; args: Expr[]; scope: ExpressScope; local?: string } {
+  if (m.kind === "ArrowExpr") return { source: m, args: [], scope: owner };
   const name = m.kind === "Identifier" ? m.name : m.kind === "CallExpr" && m.callee.kind === "Identifier" ? m.callee.name : undefined;
-  const fn = name !== undefined ? program.body.find((s): s is FnDecl => s.kind === "FnDecl" && s.name === name) : undefined;
+  let scope = owner;
+  let fn = name !== undefined ? owner.program.body.find((s): s is FnDecl => s.kind === "FnDecl" && s.name === name) : undefined;
+  // import { authenticate } from "./middleware/auth": an exported function of a module.
+  const origin = !fn && name !== undefined ? owner.origin?.(name) : undefined;
+  if (origin) {
+    scope = origin.scope;
+    fn = scope.program.body.find((s): s is FnDecl => s.kind === "FnDecl" && s.exported && s.name === origin.name);
+  }
   if (!fn || (m.kind === "CallExpr" && (m.awaited || m.typeArgs)))
     return fail("this Express middleware is not supported yet", m.pos, SHAPES);
+  const local = origin ? name : undefined;
+  if (local && scope.entry) fail("this Express middleware is not supported yet", m.pos, SHAPES);
   const factory = cache.has(fn) ? cache.get(fn)!.factory !== undefined : isFactory(fn);
   if (m.kind === "Identifier") {
-    if (factory) fail(`\`${fn.name}\` makes a middleware: call it`, m.pos, `${fn.name}(...)`);
-    return { source: fn, args: [] };
+    if (factory) fail(`\`${name}\` makes a middleware: call it`, m.pos, `${name}(...)`);
+    return { source: fn, args: [], scope, local };
   }
   const args = (m as CallExpr).args;
-  if (!factory) fail(`\`${fn.name}\` is not a middleware factory`, m.pos, "a factory returns the middleware: return (req, res, next) => { ... };");
+  if (!factory) fail(`\`${name}\` is not a middleware factory`, m.pos, "a factory returns the middleware: return (req, res, next) => { ... };");
   for (const a of args) {
     const value = a.kind === "UnaryExpr" && a.op === "-" ? a.operand : a;
     if (value.kind !== "Literal") fail("the arguments of a middleware factory are literals yet", a.pos, `${fn.name}("admin")`);
   }
-  return { source: fn, args };
+  return { source: fn, args, scope, local };
 }
 
 /** `function requireRole(role: string) { return (req, res, next) => { ... }; }` */
@@ -331,6 +365,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
       fail(`a middleware cannot use \`${e.name}\` yet`, e.pos, "shared variables are only supported in route handlers");
     }
   });
+  if (usesReq) requestInModule(app, owner, reqParam!.pos);
   if (!next && !usesRes) fail("this middleware neither replies nor calls next()", arrow.pos, "add next: (req, res, next) => { ...; next(); }");
 
   body.body = finish(body.body, next, res, true);
@@ -353,7 +388,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
       ...(isAsync && { async: true }), comments: source.comments };
     source.comments = undefined;
   }
-  return { fn, ...(fromFactory && { factory: factory.length }), req: usesReq, res: usesRes };
+  return { fn, ...(fromFactory && { factory: factory.length }), req: usesReq, res: usesRes, scope: owner };
 }
 
 /**
@@ -448,4 +483,23 @@ pub fn express_under(path: &str, mount: &str) -> bool {
         && path.as_bytes()[..mount.len()].eq_ignore_ascii_case(mount.as_bytes())
         && matches!(path.as_bytes().get(mount.len()), None | Some(b'/'))
 }`;
+}
+
+/**
+ * After the routes: the middleware that no route uses (`export function requireAdmin(req,
+ * res, next)` of a module), recognized by their `next: NextFunction`. Only Express can call
+ * a middleware: they go, as unused handlers do.
+ */
+export function dropUnused(app: ExpressApp, scopes: Iterable<ExpressScope>): void {
+  const cache = lowered.get(app);
+  const takesNext = (params: Param[]) => params[2]?.type?.kind === "TypeRef" && params[2].type.name === "express:NextFunction";
+  for (const scope of scopes) {
+    const body = scope.program.body;
+    for (let i = body.length - 1; i >= 0; i--) {
+      const s = body[i]!;
+      if (s.kind !== "FnDecl" || cache?.has(s)) continue;
+      const arrow = isFactory(s) ? (s.body.body[0] as { value: ArrowExpr }).value : undefined;
+      if (takesNext(arrow ? arrow.params : s.params)) body.splice(i, 1);
+    }
+  }
 }

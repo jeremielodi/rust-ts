@@ -8,9 +8,10 @@ import type { ArrowExpr, Block, CallExpr, Comment, Expr, FnDecl, InterfaceDecl, 
 import { fail, forEachExpr, rustName, type Ctx } from "./context.js";
 import { ty, type Ty } from "./types.js";
 import { WS_CLIENTS_FN, WS_EVENTS, WS_SIZE_FN, declareWsFunctions, type WsEventKind } from "./ws.js";
-import { collectRouterRoutes, findRouters, handlerOf, mountRouter, removeHandlerSources, renameExpressTypes } from "./expressRouter.js";
+import { collectRouterRoutes, findRouters, handlerOf, type HandlerScope, mountRouter, removeHandlerSources, renameExpressTypes } from "./expressRouter.js";
 import { ExpressModules, at, declarationBodies, type ExpressScope, type ModuleReader } from "./expressModules.js";
-import { dropUnusedRequest, finishLayers, lowerChain, lowerUse, requestInterface, requestReads, type Layer } from "./expressMiddleware.js";
+import { dropMiddlewareImports, type RequestSource } from "./expressImports.js";
+import { dropUnused, dropUnusedRequest, finishLayers, lowerChain, lowerUse, requestInterface, requestReads, type Layer } from "./expressMiddleware.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
@@ -116,10 +117,10 @@ export interface ExpressApp {
   files?: Set<string>;
   /** `interface ExpressRequest`: the fields that middleware sets on the request (expressMiddleware.ts). */
   request?: InterfaceDecl;
+  /** The file that declares the augmentation (expressImports.ts). */
+  requestSource?: RequestSource;
   /** The layer functions of `app.use(authenticate)` and `router.use(...)`. */
   layers?: Map<FnDecl, Layer>;
-  /** A layer creates the ExpressRequest: it derives Default. */
-  requestDefault?: boolean;
 }
 
 /** A WebSocketServer attached to the Express server, and its connection handler. */
@@ -173,8 +174,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     fail("create the application with const app = express();", decl.pos);
   const app: ExpressApp = { app: decl.name, decl, routes: [], handlers: new Map(), middleware: [],
     shared: new Map(), bodies: new WeakSet() };
-  const request = requestInterface(program);
-  if (request) app.request = request;
+  requestInterface(app, program, path, reader);
 
   const allowed = new Set<Expr>([init.callee]);
   const reserved = topLevelNames(program);
@@ -189,7 +189,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   const handlers: FnDecl[] = [];
   const removed = new Set<Stmt>();
   const entry: ExpressScope = { path, entry: true, program, stmts, imports, app, routers, top, nested, removed, used: new Map(),
-    handlers: [], allowed, consumed: new Set(), refs: new Map(), reserved, imported: local => modules.imported(entry, local) };
+    handlers: [], allowed, consumed: new Set(), refs: new Map(), reserved, imported: local => modules.imported(entry, local),
+    origin: local => modules.imported(entry, local, false), importPath: imp => reader!.resolve(path, imp) };
   const used = entry.used;
   const modules = new ExpressModules(reader, app);
   modules.scopes.set(path, entry);
@@ -207,7 +208,10 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     route.fn.after = target.after;
     target.ref?.handlers.push(route.fn);
     s.comments = undefined;
-    if (holder.entry) handlers.push(...before, route.fn);
+    // The functions of middleware arrows stay in the file of the route.
+    if (owner.entry) handlers.push(...before);
+    else owner.handlers.push(...before.map(fn => ({ fn, before: s as object })));
+    if (holder.entry) handlers.push(route.fn);
     else holder.handlers.push({ fn: route.fn, before: target.ref?.fn ?? target.ref?.method?.decl ?? s });
     return route;
   };
@@ -222,8 +226,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     if (i < index) fail(`\`${app.app}\` is used before its declaration`, member.pos);
     if (app.listen) fail("app.listen must be the last statement", app.listen.pos);
     // app.use("/api", router), app.use(router): the router's routes, in their order.
-    const layers = (base: string, chain: Expr[], pos: number) => {
-      const fns = lowerUse(base, chain, pos, entry, app);
+    const layers = (base: string, chain: Expr[], pos: number, owner?: HandlerScope) => {
+      const fns = lowerUse(base, chain, pos, (owner as ExpressScope | undefined) ?? entry, app, entry);
       handlers.push(...fns);
       app.middleware.push({ kind: "layer", layer: fns.at(-1)!.name, ...(s.comments && { comments: s.comments }) });
       s.comments = undefined;
@@ -277,7 +281,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   });
   if (!app.listen) fail("start the server at the end: app.listen(port);", decl.pos);
   finishLayers(app);
-  dropUnusedRequest(program, app);
+  dropUnused(app, modules.scopes.values());
+  dropUnusedRequest(app);
   for (const router of routers.values()) {
     if (!router.mounted) fail(`mount \`${router.decl.name}\` on the application`, router.decl.pos, `app.use("/api", ${router.decl.name});`);
     removed.add(router.decl);
@@ -336,6 +341,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   modules.dropConsumed(entry, declarationBodies(program.body));
   for (const scope of modules.scopes.values()) if (!scope.entry) modules.dropConsumed(scope, declarationBodies(scope.program.body));
   program.body.splice(program.body.indexOf(main), 0, ...handlers);
+  // Imported middleware that only the routes named.
+  for (const scope of modules.scopes.values()) dropMiddlewareImports(scope, declarationBodies(scope.program.body));
   app.modules = modules.apps();
   app.files = new Set([...modules.scopes.keys()].filter(p => p !== path));
   ctx.express = app;

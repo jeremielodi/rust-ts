@@ -2,8 +2,9 @@
 import { isBuiltin } from "node:module";
 import { ResolverFactory } from "oxc-resolver";
 import { bindPath } from "./codegen/nodePath.js";
-import { EXPRESS_APP, lowerExpress, type ExpressApp, type ExpressImports } from "./codegen/express.js";
+import { EXPRESS_APP, collectNames, lowerExpress, type ExpressApp, type ExpressImports } from "./codegen/express.js";
 import type { ModuleReader } from "./codegen/expressModules.js";
+import { bindRequestTypes } from "./codegen/expressImports.js";
 import { lowerPg } from "./codegen/postgres.js";
 import { STRING } from "./codegen/types.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -164,8 +165,6 @@ export function compileModules(source: string, file: string, program: Program, e
               "move local variables and control flow into a function");
           if (stmt.kind === "FnDecl" && stmt.name === "main")
             fail("only the entry file can declare main", stmt.pos);
-          if (stmt.kind === "InterfaceDecl" && stmt.expressRequest)
-            fail("declare the Request augmentation in the file of the application yet", stmt.pos);
         }
       }
       const reserved = new Set(unit.program.body.flatMap(s => s.kind === "FnDecl" ? [rustName(s.name)] : []));
@@ -181,7 +180,7 @@ export function compileModules(source: string, file: string, program: Program, e
       const lowerApplication = () => {
         lowered = true;
         const augmentation = unit.program.body.find(s => s.kind === "InterfaceDecl" && s.expressRequest);
-        if (!express?.express && augmentation)
+        if (entry && !express?.express && augmentation)
           fail("the Request augmentation needs an Express application", augmentation.pos, 'import express from "express";');
         if (!express) return;
         if (!express.express) fail(express.ws ? 'a WebSocketServer is attached to an Express server: import express from "express";'
@@ -191,8 +190,13 @@ export function compileModules(source: string, file: string, program: Program, e
         unit.ctx.features.add("http");
         if (unit.ctx.express?.ws) unit.ctx.features.add("ws");
       };
-      for (const imp of [...imports.filter(i => !isLocal(i)), ...imports.filter(isLocal)]) {
-        if (!lowered && isLocal(imp)) lowerApplication();
+      // The local imports are read after the lowering, which can add some (expressImports.ts).
+      function* importOrder(): Generator<ImportDecl> {
+        yield* imports.filter(i => !isLocal(i));
+        if (!lowered) lowerApplication();
+        yield* imports.filter(isLocal);
+      }
+      for (const imp of importOrder()) {
         if (imp.source === "node:buffer" || imp.source === "buffer") {
           for (const b of imp.bindings) {
             if (b.name !== "Buffer" || b.local !== "Buffer")
@@ -282,6 +286,20 @@ export function compileModules(source: string, file: string, program: Program, e
           (unit.runtimeDeps ??= []).push(dep);
       }
       if (!lowered) lowerApplication();
+      // The Express request, global in TypeScript: its types for the modules that use it.
+      const request = application?.requestSource;
+      if (request && request.path !== path && collectNames(unit.program).has(request.decl.name)) {
+        if (active.has(request.path)) fail("cyclic import: the module of the Request augmentation imports a module that uses it", request.decl.pos);
+        const home = units.get(request.path) ?? visit(request.path, readFileSync(request.path, "utf8"));
+        if (!unit.deps.includes(home)) unit.deps.push(home);
+        // The types of its fields come from the module that exports them.
+        const homeOf = (name: string) => {
+          const u = [...units.values()].find(u => u.name && u.program.body.some(s => "exported" in s && s.exported && "name" in s && s.name === name));
+          return u && { name: u.name, types: u.ctx.types };
+        };
+        bindRequestTypes(request.decl.name, { name: home.name, types: home.ctx.types }, homeOf,
+          unit.ctx.types, unit.ctx.importedTypes, unit.ctx.lazyUses);
+      }
       // The handlers of a module of the application, in its own Rust module.
       const handlers = application?.modules?.get(path);
       if (!entry && handlers) {

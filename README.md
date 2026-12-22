@@ -550,7 +550,7 @@ async fn get_editor() -> ExpressResponse {
 - Les middleware se placent entre le chemin et le handler d'une route, dans l'application ou dans un router : `router.get("/x", authenticate, requireRole("admin"), ctrl.list)`. Un middleware est une fonction du fichier `(req, res, next)`, une flèche écrite sur place, ou l'appel d'une fabrique avec des arguments littéraux (`requireRole("admin")`, une fonction qui fait `return (req, res, next) => { ... };`). Il peut être `async`.
 - Chaque middleware devient une fonction qui renvoie `true` là où il appelle `next()` et `false` là où il s'arrête. Le handler les appelle dans l'ordre et renvoie la réponse dès que l'un d'eux s'arrête. Une fabrique devient une seule fonction, ses paramètres en premier. Une flèche écrite sur place devient une fonction nommée d'après le handler (`get_guest_middleware`). `req` et `res` ne sont passés qu'aux middleware qui les utilisent, en `&` ou `&mut` selon qu'ils les modifient.
 - `next()` s'écrit à la fin du middleware, ou `return next();` n'importe où. `return;`, `return res.status(403).json(...)` ou la fin du middleware arrêtent la requête. `next(error)` n'est pas encore pris en charge.
-- Les champs de la requête se déclarent avec l'augmentation standard d'Express (`declare global { namespace Express { interface Request { ... } } }`), tous optionnels, dans le fichier de l'application. Elle devient la struct `ExpressRequest`, créée vide pour chaque requête. Les middleware et les handlers lisent et modifient ces champs (`req.user = ...`, `req.user!.id`). `x!.champ` devient `x.as_ref().expect(...)`, qui s'arrête comme le `TypeError` de Node.js quand la valeur manque (Node.js répond alors 500, le serveur natif ferme la connexion).
+- Les champs de la requête se déclarent avec l'augmentation standard d'Express (`declare global { namespace Express { interface Request { ... } } }`), tous optionnels, une seule fois dans le programme : dans le fichier de l'application ou dans un module importé (voir [Middleware dans des modules](#middleware-dans-des-modules)). Elle devient la struct `ExpressRequest`, créée vide pour chaque requête. Les middleware et les handlers lisent et modifient ces champs (`req.user = ...`, `req.user!.id`). `x!.champ` devient `x.as_ref().expect(...)`, qui s'arrête comme le `TypeError` de Node.js quand la valeur manque (Node.js répond alors 500, le serveur natif ferme la connexion).
 - Un middleware n'utilise pas encore les variables partagées, `req.params`, `req.body` ni les en-têtes de la requête (étape P1c).
 
 Voir [middleware.ts](examples/http/middleware.ts), comparé à Node.js par `tests/middleware.test.ts`.
@@ -569,9 +569,69 @@ api.use(requireRole("editor"));          // les requêtes qui entrent dans le ro
 
 - `app.use(middleware)`, `app.use("/api", middleware...)`, `app.use("/api", middleware..., router)` et `router.use(middleware)` deviennent chacun une couche Axum (`.layer(from_fn(authenticate_layer))`), dans l'ordre d'Express, `express.json()`, `cors()` et `morgan()` compris. Comme dans Express, la couche s'applique à toutes les requêtes sous son chemin (`/api`, `/api/...`, sans distinguer la casse), y compris les chemins inconnus et les méthodes sans route (404), et `OPTIONS`. Un `router.use` s'applique sous le chemin de montage du router.
 - La couche remplit l'`ExpressRequest` de la requête et la passe au handler par les extensions de la requête Axum : le handler la reçoit avec `ExpressLocals(req): ExpressLocals<ExpressRequest>`. `ExpressRequest` dérive alors `Clone` et `Default`. Les middleware de route s'exécutent après les couches.
-- Un middleware d'application se déclare avant les routes qu'il couvre (Express ne l'applique qu'aux routes déclarées après lui), et un `router.use` avant les routes de son router. `router.use("/chemin", ...)`, les middleware des modules importés et `router.use` dans un module ne sont pas encore pris en charge.
+- Un middleware d'application se déclare avant les routes qu'il couvre (Express ne l'applique qu'aux routes déclarées après lui), et un `router.use` avant les routes de son router. `router.use("/chemin", ...)` n'est pas encore pris en charge.
 
 Voir [layers.ts](examples/http/layers.ts), comparé à Node.js par `tests/layers.test.ts`.
+
+#### Middleware dans des modules
+
+```ts
+// types.ts
+export interface AuthUser { id: int; name: string; role: string; }
+declare global {
+  namespace Express {
+    interface Request {
+      user?: AuthUser;
+    }
+  }
+}
+
+// middleware/auth.ts
+import type { NextFunction, Request, Response } from "express";
+import "../types";
+export function authenticate(req: Request, res: Response, next: NextFunction): void { ... }
+export function requireRole(role: string) { ... }
+
+// routes.ts
+import { requireRole } from "./middleware/auth";
+router.use(requireRole("editor"));
+router.get("/admin", requireRole("admin"), ProfileController.role);
+
+// server.ts
+import { authenticate } from "./middleware/auth";
+app.use("/api", authenticate, routes);
+```
+
+Rust généré (extrait) :
+
+```rust
+use crate::auth::authenticate;
+use crate::types::ExpressRequest;
+
+mod types {
+    pub struct ExpressRequest {
+        pub user: Option<AuthUser>,
+    }
+}
+
+mod auth {
+    use crate::types::ExpressRequest;
+
+    pub fn authenticate(req: &mut ExpressRequest) -> bool { ... }
+    pub fn require_role(role: &str, req: &ExpressRequest, res: &mut crate::ExpressResponse) -> bool { ... }
+}
+
+mod profile {
+    use crate::auth::require_role;
+    // ...
+}
+```
+
+- Les middleware s'importent comme les handlers (`import { authenticate } from "./middleware/auth"`) et restent dans le module Rust de leur fichier. Ils servent dans les routes, `app.use` et `router.use`, y compris dans un router ou un contrôleur d'un autre fichier. Le handler qui les appelle importe ce qu'il lui faut (`use crate::auth::require_role;`), même quand c'est le fichier du router qui avait écrit l'import.
+- L'augmentation de `Request` se déclare une seule fois, dans n'importe quel fichier atteint par les imports : un fichier de types importé pour son effet (`import "./types";`), ou le fichier des middleware. `ExpressRequest` reste dans le module Rust de ce fichier, et les autres modules l'importent (`use crate::types::ExpressRequest;`) seulement quand leur code la nomme. Le compilateur signale une deuxième augmentation, et un module qui utilise la requête alors que l'augmentation est dans le fichier de l'application.
+- Un middleware exporté qu'aucune route n'utilise ne produit pas de Rust, puisque seul Express l'appelle.
+
+Voir [office](examples/http/office/server.ts), comparé à Node.js par `tests/middlewareModules.test.ts`.
 
 ### WebSockets avec ws
 

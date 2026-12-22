@@ -39,6 +39,12 @@ export interface ExpressScope extends HandlerScope {
   allowed: Set<Expr>;
   /** Local names of imports resolved by the application: routers, controllers, handlers. */
   consumed: Set<string>;
+  /** `import { authenticate } from "./auth"`: the module of a local binding, which keeps its import. */
+  origin?(local: string): { scope: ExpressScope; name: string } | undefined;
+  /** The file that an import of this file reads. */
+  importPath?(imp: ImportDecl): string;
+  /** Local names of imported middleware (expressMiddleware.ts): their imports go when nothing else uses them. */
+  middlewareImports?: Set<string>;
 }
 
 const isLocal = (source: string) => /^\.\.?\//.test(source);
@@ -49,13 +55,13 @@ export class ExpressModules {
   constructor(private readonly reader: ModuleReader | undefined, private readonly main: ExpressApp) {}
 
   /** `import routes from "./routes"`: the module of a local binding and the name it exports. */
-  imported(scope: ExpressScope, local: string): { scope: ExpressScope; name: string } | undefined {
+  imported(scope: ExpressScope, local: string, consume = true): { scope: ExpressScope; name: string } | undefined {
     if (!this.reader) return undefined;
     for (const imp of scope.program.imports ?? []) {
       const b = imp.bindings.find(binding => binding.local === local && !binding.typeOnly);
       if (!b || !isLocal(imp.source)) continue;
       const path = this.reader.resolve(scope.path, imp);
-      scope.consumed.add(local);
+      if (consume) scope.consumed.add(local);
       return { scope: this.scope(path), name: b.name };
     }
     return undefined;
@@ -73,6 +79,8 @@ export class ExpressModules {
       routers: new Map(), top: new Map(), nested: new Set(), removed: new Set(), used: new Map(), handlers: [],
       allowed: new Set(), consumed: new Set(), refs: new Map(), reserved: topLevelNames(program), module: true,
       imported: local => this.imported(scope, local),
+      origin: local => this.imported(scope, local, false),
+      importPath: imp => this.reader!.resolve(path, imp),
       at: check => at(scope, check),
     };
     this.scopes.set(path, scope);
