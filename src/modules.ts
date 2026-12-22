@@ -2,6 +2,7 @@
 import { isBuiltin } from "node:module";
 import { ResolverFactory } from "oxc-resolver";
 import { bindPath } from "./codegen/nodePath.js";
+import { EXPRESS_APP, lowerExpress, type ExpressImports } from "./codegen/express.js";
 import { STRING } from "./codegen/types.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -130,6 +131,7 @@ export function compileModules(source: string, file: string, program: Program, e
       }
       const reserved = new Set(unit.program.body.flatMap(s => s.kind === "FnDecl" ? [rustName(s.name)] : []));
       reserved.add("main");
+      let express: ExpressImports | undefined;
       for (const imp of unit.program.imports ?? []) {
         if (imp.source === "node:buffer" || imp.source === "buffer") {
           for (const b of imp.bindings) {
@@ -149,6 +151,20 @@ export function compileModules(source: string, file: string, program: Program, e
           }
           continue;
         }
+        if (imp.source === "express" || imp.source === "cors" || imp.source === "morgan") {
+          const [b] = imp.bindings;
+          if (imp.bindings.length !== 1 || b!.name !== "default")
+            fail(`only the default export of ${imp.source} is supported`, imp.pos, `import ${imp.source} from "${imp.source}";`);
+          if (!entry) fail("an Express application is declared in the entry file", imp.pos);
+          if (!unit.ctx.unbound(b!.local) || (express && Object.values(express).includes(b!.local))) fail("duplicate import " + b!.local, b!.pos);
+          if (imp.source === "express") {
+            if (express?.express) fail("duplicate import of express", imp.pos);
+            unit.ctx.importedFns.set(b!.local, { source: "express", name: "default", rust: "axum::Router::new" });
+            unit.ctx.fns.set(b!.local, { params: [], ret: EXPRESS_APP });
+          }
+          express = { ...express, pos: express?.pos ?? imp.pos, [imp.source]: b!.local } as ExpressImports;
+          continue;
+        }
         if (imp.source === "node:path" || imp.source === "path") {
           bindPath(imp, unit.ctx, reserved);
           continue;
@@ -160,6 +176,11 @@ export function compileModules(source: string, file: string, program: Program, e
         unit.deps.push(dep);
         if (!imp.bindings.length || imp.bindings.some(b => !b.typeOnly))
           (unit.runtimeDeps ??= []).push(dep);
+      }
+      if (express) {
+        if (!express.express) fail('cors and morgan need an Express application: import express from "express";', express.pos);
+        lowerExpress(unit.program, express, unit.ctx);
+        unit.ctx.features.add("http");
       }
       for (const ns of unit.program.namespaces ?? []) {
         if (unit.ctx.namespaces.has(ns.name) || unit.ctx.fns.has(ns.name) || unit.ctx.types.has(ns.name) ||

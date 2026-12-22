@@ -322,6 +322,57 @@ export async function main(): Promise<void> {
 
 Comme en JavaScript, une réponse HTTP d'erreur (404, 500...) n'est pas une erreur : teste `response.ok` ou `response.status`. Une connexion impossible affiche `error: fetch failed`, et un corps JSON mal formé ou d'un autre type affiche `error: invalid JSON`. Dans les deux cas, le binaire termine avec le code 1, alors que Node.js lève une exception. Les options (`method`, en-têtes, corps de requête), `headers` et les flux restent hors périmètre. Voir [fetch.ts](examples/cli/fetch.ts) et [release.ts](examples/cli/release.ts).
 
+### Serveur HTTP avec Express
+
+```ts
+import express from "express";
+import cors from "cors";
+import morgan from "morgan";
+
+interface User {
+  id: int;
+  name: string;
+}
+
+const users: User[] = [{ id: 1, name: "Ada" }];
+
+const app = express();
+app.use(morgan("dev"));
+app.use(cors());
+app.use(express.json());
+
+app.get("/users/:id", (req, res) => {
+  const user = users.find(u => `${u.id}` === req.params.id);
+  if (!user) {
+    return res.status(404).json({ error: "Not found" });
+  }
+  return res.json(user);
+});
+
+app.post("/users", (req, res) => {
+  const user: User = req.body;
+  users.push(user);
+  return res.status(201).json(user);
+});
+
+app.listen(3000, () => {
+  console.log("Server on :3000");
+});
+```
+
+Le même fichier tourne sous Node.js avec le vrai Express (`node --import tsx examples/http/users.ts`) et se compile vers un serveur [Axum](https://github.com/tokio-rs/axum) avec `rust-ts build examples/http/users.ts`. L'application se déclare au niveau du fichier ou dans `main`, avec `app.use(...)`, puis les routes, puis `app.listen(port)` en dernière instruction. Chaque route devient une fonction `async fn` Axum. Les paramètres `:id` arrivent par `req.params.id` (une `string`).
+
+- Routes : `app.get`, `app.post`, `app.put`, `app.patch` et `app.delete`, avec des chemins fixes et des paramètres `:nom`. Une route masquée par une route précédente est refusée à la compilation, comme toute paire de routes qu'Axum et Express départageraient différemment.
+- Réponses : `res.status(code)`, `res.send(texte)` (`text/html`) et `res.json(valeur)`. Un littéral objet devient `serde_json::json!` dans l'ordre des clés, une interface locale dérive `Serialize`, et les nombres s'écrivent comme `JSON.stringify` (`2`, `1e+21`). `return res.json(...)` est accepté.
+- Middleware : `express.json()` (règles de body-parser : `application/json`, 100 ko, mode strict), `cors()` avec ses options par défaut, et `morgan("dev")` ou `morgan("tiny")`. Il se déclare avant les routes et s'exécute dans l'ordre d'Express.
+- `const user: User = req.body;` décode le corps JSON avec Serde. Un corps mal formé renvoie la même page 400 qu'Express.
+- Une variable de niveau supérieur utilisée par les handlers devient un `static LazyLock<Mutex<...>>`. Chaque handler la verrouille pendant toute son exécution, comme le fil unique de Node.js. Seuls les handlers peuvent l'utiliser, en dehors de sa déclaration.
+- Une route inconnue renvoie la page 404 d'Express (`Cannot GET /chemin`), avec les mêmes en-têtes. Une méthode non déclarée renvoie aussi ce 404, et `OPTIONS` liste les méthodes du chemin.
+
+`tests/express.test.ts` lance chaque exemple sous Node.js (avec `NODE_ENV=production`) et en natif, puis compare statuts, en-têtes et corps, ainsi que les lignes de morgan.
+
+Il reste quelques différences. Le routage d'Axum distingue la casse et la barre finale : `/HELLO` et `/hello/` renvoient 404, alors qu'Express les accepte par défaut. Un `req.body` qui ne correspond pas au type déclaré renvoie 400, alors que Node.js garde l'objet tel quel. Les pages d'erreur sont celles du mode production, sans pile d'appels. Une réponse 204 n'a pas d'en-tête `content-length`, `ETag` n'est pas calculé, et le serveur écoute en IPv4 (`0.0.0.0`). `next()`, les autres middleware, `req.query`, `req.headers`, les handlers `async` et les autres méthodes de `res` restent hors périmètre, avec un diagnostic à la compilation. Voir [server.ts](examples/http/server.ts) et [users.ts](examples/http/users.ts).
+
 ## Analyse TypeScript avec Oxc
 
 Pour inspecter les appels du fichier d’entrée après résolution des imports et des types génériques, lance `rust-ts examples/modules/main.ts --typed-ast`. La commande écrit du JSON sur la sortie standard sans créer de fichier Rust ni lancer `rustc`.

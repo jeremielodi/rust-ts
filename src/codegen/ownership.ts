@@ -255,7 +255,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     // A statement list; a destructuring `let` remembers the statements after it.
     function each(list: Stmt[]): void {
       list.forEach((s, i) => {
-        if (s.kind === "LetDecl" && s.pattern) ctx.following.set(s, list.slice(i + 1));
+        if (s.kind === "LetDecl") ctx.following.set(s, list.slice(i + 1));
         stmt(s);
       });
     }

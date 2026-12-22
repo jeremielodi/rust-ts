@@ -1,6 +1,6 @@
 # rust-ts — Next steps
 
-As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). The last test run passed 650 Vitest tests across 34 files.
+As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The last test run passed 694 Vitest tests across 35 files.
 
 Local modules now support explicit TypeScript namespaces containing functions, including named exports and import aliases. Files without namespaces keep automatic module names. See [the mixed example](examples/modules/namespaces.ts).
 
@@ -342,8 +342,8 @@ The goal is to compile supported Node.js applications into native executables th
 
 ### v0.4 — HTTP and Express routes
 
-- [ ] Add an Axum backend and a prelude for HTTP handlers. Support a first Express subset with `app.get`, `res.json` and `app.listen`.
-- [ ] Compare the Node.js and native responses for `GET /hello` and an unknown route. Check status, content type and response body. Diagnose unsupported middleware at its source location.
+- [x] Add an Axum backend for real Express sources (`import express from "express"`, `cors`, `morgan`). The application lives at the top level or in `main`: `app.use`, `app.get/post/put/patch/delete` with fixed paths and `:params`, then a final `app.listen`. Handlers become `async fn` Axum handlers with `res.status`, `res.send` and `res.json` (`json!` for literals, `Serialize` for interfaces, `JSON.stringify` number format). Middleware: `express.json()` with typed `const x: T = req.body` (Serde), `cors()` and `morgan("dev" | "tiny")`. Top-level variables used by handlers become `static LazyLock<Mutex<…>>`. `const x = arr.find(...); if (!x) { return ...; }` now lowers to `let Some(x) = ... else { ... };` everywhere.
+- [x] Compare the Node.js and native responses: `tests/express.test.ts` runs [server.ts](examples/http/server.ts), [users.ts](examples/http/users.ts) and an inventory fixture under both, and checks status, headers, body and morgan lines (`GET /hello`, unknown routes, other methods, OPTIONS, HEAD, JSON errors, CORS preflight). Unsupported middleware, routes and `req`/`res` uses are diagnosed at their source location. Known differences: case-sensitive and strict-slash routing, typed `req.body` (400 on mismatch), production error pages, no `ETag`, no `content-length` on 204, IPv4 listener.
 
 ### v0.5 — Databases and WebSockets
 

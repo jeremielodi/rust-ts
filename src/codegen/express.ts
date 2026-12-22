@@ -1,0 +1,827 @@
+// Express → Axum. `import express from "express"` declares one application, at the
+// top level or in main: middleware (`app.use`), routes (`app.get`, `app.post`, ...)
+// and a final `app.listen(port)`. Each handler becomes an `async fn` returning an
+// ExpressResponse, which the runtime below turns into the same status, headers and
+// body as Express. Top-level variables used by handlers become shared statics.
+
+import type { ArrowExpr, Block, CallExpr, Expr, FnDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
+import { fail, forEachExpr, rustName, type Ctx } from "./context.js";
+import { ty, type Ty } from "./types.js";
+
+export const EXPRESS_APP = ty("express.Application");
+export const EXPRESS_RES = ty("crate::ExpressResponse");
+export const RESPONSE_METHODS = new Set(["status", "json", "send"]);
+const METHODS = ["get", "post", "put", "patch", "delete"] as const;
+export type Method = typeof METHODS[number];
+
+export interface ExpressImports {
+  express: string;
+  cors?: string;
+  morgan?: string;
+  pos: number;
+}
+
+export interface Middleware {
+  kind: "json" | "cors" | "morgan";
+  format?: "dev" | "tiny";
+  comments?: import("../ast.js").Comment[];
+}
+
+/** A top-level variable used by route handlers: a static behind a Mutex. */
+export interface Shared {
+  name: string;
+  staticName: string;
+  decl: LetDecl;
+  type: TypeNode;
+}
+
+export interface Route {
+  method: Method;
+  /** Path as written in the source: `/users/:id`. */
+  path: string;
+  /** Axum path: `/users/{id}`. */
+  axumPath: string;
+  /** Source identifiers that replace `req.params.<name>`, in path order. */
+  params: string[];
+  /** Shared variables used by the handler, in declaration order. */
+  shared: string[];
+  /** Name of the response parameter (`res`), if the handler declares one. */
+  res?: string;
+  /** The handler reads `req.body`. */
+  body: boolean;
+  fn: FnDecl;
+}
+
+export interface ExpressApp {
+  app: string;
+  decl: LetDecl;
+  routes: Route[];
+  handlers: Map<FnDecl, Route>;
+  listen?: CallExpr;
+  middleware: Middleware[];
+  shared: Map<string, Shared>;
+  /** Placeholders of `req.body` in `const user: User = req.body;`. */
+  bodies: WeakSet<Expr>;
+  staticsEmitted?: boolean;
+  /** Rust name of the parsed body in the handler being emitted. */
+  bodyVar?: string;
+}
+
+const SUPPORTED = "supported: app.use(middleware), app.get/post/put/patch/delete(path, (req, res) => { ... }) and a final app.listen(port)";
+const DECLARATIONS = new Set(["FnDecl", "InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl"]);
+
+/** Validates the Express calls and moves each route handler into a function. */
+export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx): void {
+  const express = imports.express;
+  let main = program.body.find((s): s is FnDecl => s.kind === "FnDecl" && s.name === "main");
+  if (!main) {
+    // Node style: the application is written at the top level of the file.
+    const moved = program.body.filter(s => !DECLARATIONS.has(s.kind));
+    if (!moved.length) fail("create the application: const app = express();", imports.pos);
+    const at = program.body.filter(s => DECLARATIONS.has(s.kind) && s.pos < moved[0]!.pos).length;
+    program.body = program.body.filter(s => DECLARATIONS.has(s.kind));
+    main = { kind: "FnDecl", name: "main", params: [], returnType: undefined, exported: false, pos: moved[0]!.pos,
+      body: { kind: "Block", body: moved, pos: moved[0]!.pos } };
+    program.body.splice(at, 0, main);
+  }
+  const stmts = main.body.body;
+  const index = stmts.findIndex(s => s.kind === "LetDecl" && s.init?.kind === "CallExpr" &&
+    s.init.callee.kind === "Identifier" && s.init.callee.name === express);
+  const decl = stmts[index] as LetDecl | undefined;
+  if (!decl) fail("create the application: const app = express();", imports.pos);
+  const init = decl.init as CallExpr;
+  if (decl.mutable || decl.pattern || decl.type || init.args.length || init.typeArgs || init.awaited)
+    fail("create the application with const app = express();", decl.pos);
+  const app: ExpressApp = { app: decl.name, decl, routes: [], handlers: new Map(), middleware: [],
+    shared: new Map(), bodies: new WeakSet() };
+
+  const allowed = new Set<Expr>([init.callee]);
+  const reserved = topLevelNames(program);
+  const top = new Map<string, LetDecl>();
+  for (const s of stmts) if (s.kind === "LetDecl" && !s.pattern && s !== decl) top.set(s.name, s);
+  const nested = declaredNames(stmts);
+  for (const name of top.keys()) nested.delete(name);
+  const used = new Map<string, Route[]>();
+  const handlers: FnDecl[] = [];
+  stmts.forEach((s, i) => {
+    const call = s.kind === "ExprStmt" && s.expr.kind === "CallExpr" ? s.expr : undefined;
+    const member = call?.callee.kind === "MemberExpr" && call.callee.object.kind === "Identifier" &&
+      call.callee.object.name === app.app ? call.callee : undefined;
+    if (!call || !member) return;
+    allowed.add(member.object);
+    if (i < index) fail(`\`${app.app}\` is used before its declaration`, member.pos);
+    if (app.listen) fail("app.listen must be the last statement", app.listen.pos);
+    if (member.property === "use") {
+      if (call.args.length !== 1 || call.awaited) fail("expected app.use(middleware)", call.pos);
+      if (app.routes.length) fail("declare middleware before the routes", call.pos, "Express only applies it to the routes declared after it");
+      const m = middleware(call.args[0]!, imports, allowed);
+      if (app.middleware.some(other => other.kind === m.kind)) fail("this middleware is already used", call.pos);
+      m.comments = s.comments;
+      s.comments = undefined;
+      app.middleware.push(m);
+      return;
+    }
+    if (member.property === "listen") {
+      if (i !== stmts.length - 1) fail("app.listen must be the last statement", call.pos, "the server runs until the process stops");
+      if (call.awaited || call.typeArgs || !call.args.length || call.args.length > 2 ||
+          (call.args[1] && (call.args[1].kind !== "ArrowExpr" || call.args[1].params.length)))
+        fail("expected app.listen(port) or app.listen(port, () => { ... })", call.pos);
+      app.listen = call;
+      return;
+    }
+    const method = METHODS.find(m => m === member.property);
+    if (!method) fail(`app.${member.property} is not supported yet`, member.pos, SUPPORTED);
+    const [path, handler] = call.args;
+    if (call.args.length !== 2 || call.awaited || call.typeArgs || path?.kind !== "Literal" || typeof path.value !== "string")
+      fail(`expected app.${method}("/path", (req, res) => { ... })`, call.pos);
+    if (handler?.kind !== "ArrowExpr")
+      fail("a route handler must be an arrow function written in place", handler?.pos ?? call.pos, `app.${method}("/path", (req, res) => { ... })`);
+    const route = lowerRoute(method, path.value, path.pos, handler, app, reserved, top, nested);
+    for (const name of route.shared) used.set(name, [...(used.get(name) ?? []), route]);
+    route.fn.comments = s.comments;
+    s.comments = undefined;
+    call.args = [path];
+    handlers.push(route.fn);
+  });
+  if (!app.listen) fail("start the server at the end: app.listen(port);", decl.pos);
+  checkOverlaps(app);
+
+  // Variables of handlers become statics, in declaration order.
+  for (const [name, shared] of top) {
+    const routes = used.get(name);
+    if (!routes) continue;
+    if (!shared.init) fail(`initialize \`${name}\`: the route handlers share it`, shared.pos);
+    const type = shared.type ?? literalType(shared.init);
+    if (!type) fail(`annotate the type of \`${name}\`: the route handlers share it`, shared.pos, `const ${name}: Type = ...;`);
+    const async = routes.find(r => r.fn.async);
+    if (async) fail(`an async route handler cannot use the shared variable \`${name}\` yet`, async.fn.pos);
+    stmts.splice(stmts.indexOf(shared), 1);
+    const staticName = rustName(name).replace(/^r#/, "").toUpperCase();
+    app.shared.set(name, { name, staticName, decl: shared, type });
+  }
+  for (const route of app.routes) {
+    route.shared.sort((a, b) => top.get(a)!.pos - top.get(b)!.pos);
+    for (const p of route.fn.params) if (p.type?.kind === "TypeRef" && p.type.name === "_shared") p.type = app.shared.get(p.name)!.type;
+  }
+
+  // Every other use of the application, of an import or of a shared variable is unsupported.
+  const names = new Set([imports.cors, imports.morgan].filter((n): n is string => !!n));
+  forEachExpr(main.body, e => {
+    if (e.kind !== "Identifier" || allowed.has(e)) return;
+    if (e.name === app.app) fail(`\`${app.app}\` can only declare middleware and routes, then listen`, e.pos, SUPPORTED);
+    if (e.name === express) fail("express can only create the application and express.json()", e.pos);
+    if (names.has(e.name)) fail(`${e.name}() can only be used in app.use(...)`, e.pos);
+    if (app.shared.has(e.name)) fail(`\`${e.name}\` is shared by the route handlers: only they can use it`, e.pos,
+      "initialize it in its declaration");
+  });
+  for (const s of program.body) {
+    if (s !== main && s.kind === "FnDecl" && !app.handlers.has(s)) forEachExpr(s.body, e => {
+      if (e.kind === "Identifier" && (e.name === express || names.has(e.name)))
+        fail("the Express application is declared at the top level or in main", e.pos);
+    });
+  }
+  program.body.splice(program.body.indexOf(main), 0, ...handlers);
+  ctx.express = app;
+}
+
+function middleware(arg: Expr, imports: ExpressImports, allowed: Set<Expr>): Middleware {
+  if (arg.kind === "CallExpr" && !arg.awaited && !arg.typeArgs) {
+    const c = arg.callee;
+    if (c.kind === "MemberExpr" && c.property === "json" && c.object.kind === "Identifier" && c.object.name === imports.express) {
+      if (arg.args.length) fail("express.json() options are not supported yet", arg.pos);
+      allowed.add(c.object);
+      return { kind: "json" };
+    }
+    if (c.kind === "Identifier" && c.name === imports.cors) {
+      if (arg.args.length) fail("cors() options are not supported yet", arg.pos);
+      allowed.add(c);
+      return { kind: "cors" };
+    }
+    if (c.kind === "Identifier" && c.name === imports.morgan) {
+      const format = arg.args[0];
+      if (arg.args.length !== 1 || format?.kind !== "Literal" || (format.value !== "dev" && format.value !== "tiny"))
+        fail('supported morgan formats: morgan("dev") and morgan("tiny")', arg.pos);
+      allowed.add(c);
+      return { kind: "morgan", format: format.value };
+    }
+  }
+  return fail("this Express middleware is not supported yet", arg.pos,
+    'supported: app.use(express.json()), app.use(cors()) and app.use(morgan("dev"))');
+}
+
+function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr, app: ExpressApp,
+  reserved: Set<string>, top: Map<string, LetDecl>, nested: Set<string>): Route {
+  const segments = parsePath(path, pos);
+  const names = segments.filter(isParam).map(s => s.slice(1));
+  if (new Set(names).size !== names.length) fail("a route parameter appears twice", pos);
+  checkRoute(method, segments, path, pos, app);
+  if (arrow.params.length > 2)
+    fail("next() is not supported yet: a route handler takes (req, res)", arrow.params[2]!.pos);
+  for (const p of arrow.params) {
+    if (p.optional || p.defaultValue) fail("route handler parameters have no default value", p.pos);
+  }
+  const [reqParam, resParam] = arrow.params;
+  const body: Block = arrow.body.kind === "Block" ? arrow.body
+    : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
+
+  const taken = new Set<string>([...reserved, ...collectNames(body)]);
+  const identifiers = new Map<string, string>();
+  for (const name of names) {
+    let id = name;
+    for (let n = 2; taken.has(id) || taken.has(rustName(id)); n++) id = `${name}Param${n > 2 ? n - 1 : ""}`;
+    taken.add(id);
+    identifiers.set(name, id);
+  }
+
+  const req = reqParam?.name;
+  const res = resParam?.name;
+  // const user: User = req.body; → decoded from the JSON body (express.json()).
+  let readsBody = false;
+  forEachStmt(body.body, s => {
+    if (s.kind === "LetDecl" && s.init?.kind === "MemberExpr" && s.init.property === "body" &&
+        s.init.object.kind === "Identifier" && s.init.object.name === req) {
+      if (!s.type) fail("req.body needs an explicit type", s.pos, `const ${s.name || "user"}: User = req.body;`);
+      const placeholder: CallExpr = { kind: "CallExpr", callee: { kind: "Identifier", name: "req.body", pos: s.init.pos }, args: [], pos: s.init.pos };
+      app.bodies.add(placeholder);
+      s.init = placeholder;
+      readsBody = true;
+    }
+  });
+  if (readsBody && !app.middleware.some(m => m.kind === "json"))
+    fail("req.body needs app.use(express.json()) before the routes", pos);
+
+  const local = declaredNames(body.body);
+  for (const p of arrow.params) local.add(p.name);
+  const callees = new Set<Expr>();
+  forEachExpr(body, e => {
+    if (e.kind === "CallExpr") callees.add(e.callee);
+    if (e.kind === "ArrowExpr") for (const p of e.params) local.add(p.name);
+  });
+  const shared = new Set<string>();
+  forEachExpr(body, e => {
+    if (req && e.kind === "MemberExpr" && e.object.kind === "MemberExpr" && e.object.property === "params" &&
+        e.object.object.kind === "Identifier" && e.object.object.name === req) {
+      const id = identifiers.get(e.property);
+      if (!id) fail(`\`${e.property}\` is not a parameter of ${path}`, e.pos, names.length ? "parameters: " + names.join(", ") : undefined);
+      Object.assign(e, { kind: "Identifier", name: id, object: undefined, property: undefined });
+      return;
+    }
+    if (req && e.kind === "MemberExpr" && e.property === "body" && e.object.kind === "Identifier" && e.object.name === req)
+      fail("read req.body in a declaration with its type", e.pos, "const user: User = req.body;");
+    if (res && e.kind === "MemberExpr" && e.object.kind === "Identifier" && e.object.name === res) {
+      if (!RESPONSE_METHODS.has(e.property))
+        fail(`res.${e.property} is not supported yet`, e.pos, "supported: res.status(code), res.json(value) and res.send(text)");
+      if (!callees.has(e)) fail(`call res.${e.property}(...)`, e.pos);
+      return;
+    }
+    if (e.kind === "AssignExpr" && e.op === "=" && e.target.kind === "Identifier" && top.has(e.target.name) && !local.has(e.target.name) &&
+        top.get(e.target.name)!.init?.kind === "ArrayExpr")
+      fail(`\`${e.target.name}\` is shared by the route handlers: modify it in place`, e.pos, `${e.target.name}.push(...), ${e.target.name}.splice(...)`);
+    if (e.kind !== "Identifier") return;
+    if (e.name === req) fail("only req.params.<name> and req.body are supported", e.pos);
+    if (e.name === res && !isResponseReceiver(e, body))
+      fail("the response can only be used to send a reply", e.pos, "res.status(code), res.json(value), res.send(text)");
+    if (local.has(e.name)) return;
+    if (top.has(e.name)) shared.add(e.name);
+    else if (nested.has(e.name))
+      fail(`a route handler cannot use \`${e.name}\`, declared in a nested block`, e.pos, "declare it at the top level, or inside the handler");
+  });
+  body.body = body.body.flatMap(s => splitReturns(s, res));
+
+  const fnName = handlerName(method, segments, reserved);
+  reserved.add(fnName);
+  const params = names.map(name => ({ name: identifiers.get(name)!, type: typeRef("string", pos), pos }));
+  for (const name of shared) params.push({ name, type: typeRef("_shared", pos), pos });
+  if (res) params.push({ name: res, type: typeRef("express.Response", resParam!.pos), pos: resParam!.pos });
+  const fn: FnDecl = { kind: "FnDecl", name: fnName, async: !!(arrow as { async?: boolean }).async, params,
+    returnType: undefined, body, exported: false, pos: arrow.pos };
+  const route: Route = { method, path, axumPath: axumPath(segments, app), params: names.map(n => identifiers.get(n)!),
+    shared: [...shared], res, body: readsBody, fn };
+  app.routes.push(route);
+  app.handlers.set(fn, route);
+  return route;
+}
+
+function typeRef(name: string, pos: number): TypeNode {
+  return { kind: "TypeRef", name, args: [], pos };
+}
+
+/** `let count = 0;` → int: the type of a shared variable initialized by a literal. */
+function literalType(e: Expr): TypeNode | undefined {
+  const value = e.kind === "UnaryExpr" && e.op === "-" ? e.operand : e;
+  if (value.kind !== "Literal") return;
+  if (value.litKind === "string") return typeRef("string", e.pos);
+  if (value.litKind === "boolean") return typeRef("boolean", e.pos);
+  return typeRef(/[.eE]/.test(String((value as { raw?: string }).raw ?? value.value)) ? "double" : "int", e.pos);
+}
+
+/** `res.json(...)`, `res.status(404).send(...)`: the identifier is the receiver of a response call. */
+function isResponseReceiver(id: Expr, body: Block): boolean {
+  let found = false;
+  forEachExpr(body, e => {
+    if (e.kind === "MemberExpr" && e.object === id && RESPONSE_METHODS.has(e.property)) found = true;
+  });
+  return found;
+}
+
+/** `return res.json(x);` → `res.json(x); return;` (Express code often returns the reply). */
+function splitReturns(s: Stmt, res: string | undefined): Stmt[] {
+  const one = (st: Stmt): Stmt => {
+    const out = splitReturns(st, res);
+    return out.length === 1 ? out[0]! : { kind: "Block", body: out, pos: st.pos };
+  };
+  switch (s.kind) {
+    case "ReturnStmt": {
+      if (!s.value) return [s];
+      if (!res || !sendsReply(s.value, res))
+        fail("a route handler returns no value", s.value.pos, "send the reply with res.json(...) or res.send(...), then return;");
+      return [{ kind: "ExprStmt", expr: s.value, pos: s.pos, comments: s.comments },
+        { kind: "ReturnStmt", value: undefined, pos: s.pos, after: s.after }];
+    }
+    case "Block": s.body = s.body.flatMap(st => splitReturns(st, res)); return [s];
+    case "IfStmt": s.then = one(s.then); if (s.else) s.else = one(s.else); return [s];
+    case "LoopStmt": case "ForOfStmt": s.body = one(s.body); return [s];
+    case "SwitchStmt": for (const c of s.cases) c.body = c.body.flatMap(st => splitReturns(st, res)); return [s];
+    default: return [s];
+  }
+}
+
+function sendsReply(e: Expr, res: string): boolean {
+  if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || !RESPONSE_METHODS.has(e.callee.property)) return false;
+  const object = e.callee.object;
+  return (object.kind === "Identifier" && object.name === res) || sendsReply(object, res);
+}
+
+// ---------- paths ----------
+
+const isParam = (segment: string) => segment.startsWith(":");
+const sameSegment = (a: string, b: string) => isParam(a) === isParam(b) && (isParam(a) || a.toLowerCase() === b.toLowerCase());
+
+function parsePath(path: string, pos: number): string[] {
+  if (!path.startsWith("/")) fail("a route path starts with /", pos);
+  if (path === "/") return [];
+  if (path.endsWith("/")) fail("remove the trailing / of the route path", pos);
+  return path.slice(1).split("/").map(segment => {
+    if (isParam(segment)) {
+      if (!/^:[A-Za-z_][A-Za-z0-9_]*$/.test(segment))
+        fail(`unsupported route parameter \`${segment}\``, pos, "use :name, made of letters, digits and _");
+      return segment;
+    }
+    if (!segment) fail("a route path has no empty segment", pos);
+    if (!/^[A-Za-z0-9._~!$&'@,;=-]+$/.test(segment))
+      fail(`unsupported route path segment \`${segment}\``, pos, "patterns (*, ?, +, parentheses) are not supported yet");
+    return segment;
+  });
+}
+
+/** Express tries routes in order: a route matched by an earlier one never runs. */
+function checkRoute(method: Method, segments: string[], path: string, pos: number, app: ExpressApp): void {
+  for (const earlier of app.routes) {
+    const before = parsePath(earlier.path, 0);
+    if (before.length !== segments.length) continue;
+    const same = before.every((s, i) => sameSegment(s, segments[i]!));
+    if (same && before.some((s, i) => !isParam(s) && s !== segments[i]))
+      fail(`write ${path} exactly like ${earlier.path}`, pos, "Axum routes are case-sensitive");
+    const covers = before.every((s, i) => isParam(s) || (!isParam(segments[i]!) && s.toLowerCase() === segments[i]!.toLowerCase()));
+    if (earlier.method === method && covers)
+      fail(`route ${method.toUpperCase()} ${path} is unreachable: ${earlier.path} is declared before it and matches the same paths`, pos,
+        "declare the more specific route first");
+  }
+}
+
+/**
+ * Axum picks the most specific path, then its method; Express picks the first route
+ * matching both. They agree when the specific path handles every method of the general one.
+ */
+function checkOverlaps(app: ExpressApp): void {
+  const shapes = new Map<string, { segments: string[]; methods: Set<Method>; route: Route }>();
+  for (const route of app.routes) {
+    const shape = shapes.get(route.axumPath);
+    if (shape) shape.methods.add(route.method);
+    else shapes.set(route.axumPath, { segments: parsePath(route.path, 0), methods: new Set([route.method]), route });
+  }
+  const list = [...shapes.values()];
+  for (const a of list) for (const b of list) {
+    if (a === b || a.segments.length !== b.segments.length) continue;
+    const pairs = a.segments.map((s, i) => [s, b.segments[i]!] as const);
+    if (!pairs.every(([x, y]) => isParam(x) || isParam(y) || x.toLowerCase() === y.toLowerCase())) continue;
+    const aSpecific = pairs.every(([x, y]) => !isParam(x) || isParam(y));
+    const bSpecific = pairs.every(([x, y]) => !isParam(y) || isParam(x));
+    if (!aSpecific && !bSpecific)
+      fail(`routes ${a.route.path} and ${b.route.path} match the same paths in different ways`, a.route.fn.pos, "make one of them more specific");
+    if (!aSpecific) continue;
+    for (const m of b.methods) {
+      if (!a.methods.has(m))
+        fail(`${m.toUpperCase()} ${a.route.path} would run the ${b.route.path} handler in Express, but not in Axum`, a.route.fn.pos,
+          `declare app.${m}("${a.route.path}", ...) too, or rename one of the paths`);
+    }
+  }
+}
+
+/** Parameters at the same position share one Axum name: handlers extract them by position. */
+function axumPath(segments: string[], app: ExpressApp): string {
+  if (!segments.length) return "/";
+  const key = (s: string[], i: number) => s.slice(0, i).map(p => isParam(p) ? ":" : p.toLowerCase()).join("/");
+  const known = new Map<string, string>();
+  for (const route of app.routes) {
+    const other = parsePath(route.path, 0);
+    const axum = route.axumPath.slice(1).split("/");
+    other.forEach((s, i) => { if (isParam(s)) known.set(key(other, i), axum[i]!.slice(1, -1)); });
+  }
+  return "/" + segments.map((s, i) => isParam(s) ? `{${known.get(key(segments, i)) ?? s.slice(1)}}` : s).join("/");
+}
+
+function handlerName(method: Method, segments: string[], reserved: Set<string>): string {
+  const words = segments.map(s => rustName(s.replace(/^:/, "")).replace(/^r#/, "").replace(/[^A-Za-z0-9_]/g, "_"));
+  const base = (method + "_" + (words.join("_") || "root")).replace(/_+/g, "_").replace(/_$/, "");
+  let name = base;
+  for (let n = 2; reserved.has(name); n++) name = `${base}_${n}`;
+  return name;
+}
+
+/** `GET,HEAD,POST`: the Allow list Express sends for OPTIONS, in route order. */
+export function allowList(routes: Route[]): string {
+  const methods: string[] = [];
+  for (const r of routes) for (const m of r.method === "get" ? ["GET", "HEAD"] : [r.method.toUpperCase()])
+    if (!methods.includes(m)) methods.push(m);
+  return methods.join(",");
+}
+
+// ---------- names ----------
+
+function topLevelNames(program: Program): Set<string> {
+  const names = new Set<string>(["main"]);
+  for (const s of program.body) {
+    if ("name" in s && typeof s.name === "string") { names.add(s.name); names.add(rustName(s.name)); }
+  }
+  for (const imp of program.imports ?? []) for (const b of imp.bindings) { names.add(b.local); names.add(rustName(b.local)); }
+  return names;
+}
+
+/** Every `name` written in a subtree: identifiers, declarations, fields, bindings. */
+function collectNames(node: unknown, out = new Set<string>()): Set<string> {
+  if (Array.isArray(node)) for (const item of node) collectNames(item, out);
+  else if (node && typeof node === "object") {
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "name" && typeof value === "string") out.add(value);
+      else if (key !== "comments" && key !== "after" && key !== "endComments") collectNames(value, out);
+    }
+  }
+  return out;
+}
+
+/** Visits statements, nested blocks included (not nested functions). */
+function forEachStmt(stmts: Stmt[], visit: (s: Stmt) => void): void {
+  const walk = (s: Stmt | undefined): void => {
+    if (!s) return;
+    visit(s);
+    switch (s.kind) {
+      case "Block": s.body.forEach(walk); break;
+      case "IfStmt": walk(s.then); walk(s.else); break;
+      case "LoopStmt": walk(s.init); walk(s.body); break;
+      case "ForOfStmt": walk(s.body); break;
+      case "SwitchStmt": s.cases.forEach(c => c.body.forEach(walk)); break;
+      default: break;
+    }
+  };
+  stmts.forEach(walk);
+}
+
+/** Variables declared by statements (nested blocks included, nested functions excluded). */
+function declaredNames(stmts: Stmt[]): Set<string> {
+  const out = new Set<string>();
+  forEachStmt(stmts, s => {
+    if (s.kind === "LetDecl") {
+      if (s.pattern) collectNames(s.pattern, out); else out.add(s.name);
+    } else if (s.kind === "ForOfStmt") {
+      const loop = s as { pattern?: unknown; name?: unknown };
+      collectNames(loop.pattern, out);
+      if (typeof loop.name === "string") out.add(loop.name);
+    }
+  });
+  return out;
+}
+
+export function isExpressCall(e: Expr, ctx: Ctx, ...properties: string[]): e is CallExpr {
+  return e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && properties.includes(e.callee.property) &&
+    e.callee.object.kind === "Identifier" && e.callee.object.name === ctx.express?.app;
+}
+
+export const ROUTE_METHODS: readonly string[] = METHODS;
+
+export function isResponse(t: Ty): boolean {
+  return t.name === EXPRESS_RES.name;
+}
+
+// ---------- runtime ----------
+
+// Express 4 behavior: X-Powered-By on every response, text/html for send(),
+// JSON.stringify output for json(), finalhandler error pages (as with
+// NODE_ENV=production), body-parser's JSON rules, cors() and morgan defaults.
+export const expressRuntime = `
+#[allow(dead_code)]
+struct ExpressResponse {
+    status: i32,
+    content_type: &'static str,
+    body: Option<String>,
+    error: Option<axum::http::StatusCode>,
+}
+
+#[allow(dead_code)]
+impl ExpressResponse {
+    fn new() -> Self {
+        Self { status: 200, content_type: "", body: None, error: None }
+    }
+
+    /// The error page Express sends when a request cannot reach the handler.
+    fn error(status: u16) -> Self {
+        Self { error: axum::http::StatusCode::from_u16(status).ok(), ..Self::new() }
+    }
+
+    fn status(&mut self, code: i32) -> &mut Self {
+        self.status = code;
+        self
+    }
+
+    fn send(&mut self, text: &str) {
+        self.reply("text/html; charset=utf-8", text.to_owned());
+    }
+
+    fn json<T: serde::Serialize + ?Sized>(&mut self, value: &T) {
+        let mut out = Vec::new();
+        let mut serializer = serde_json::Serializer::with_formatter(&mut out, ExpressJsonFormatter);
+        value.serialize(&mut serializer).expect("JSON value");
+        self.reply("application/json; charset=utf-8", String::from_utf8(out).expect("UTF-8 JSON"));
+    }
+
+    fn reply(&mut self, content_type: &'static str, body: String) {
+        if self.body.is_some() {
+            eprintln!("Error [ERR_HTTP_HEADERS_SENT]: Cannot set headers after they are sent to the client");
+            return;
+        }
+        self.content_type = content_type;
+        self.body = Some(body);
+    }
+}
+
+impl axum::response::IntoResponse for ExpressResponse {
+    fn into_response(self) -> axum::response::Response {
+        use axum::http::StatusCode;
+        if let Some(status) = self.error {
+            return express_error_page(status, status.canonical_reason().unwrap_or(""));
+        }
+        let Some(body) = self.body else {
+            eprintln!("error: the route handler sent no response");
+            return express_error_page(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+        };
+        let Some(status) = u16::try_from(self.status).ok().and_then(|code| StatusCode::from_u16(code).ok()) else {
+            eprintln!("RangeError [ERR_HTTP_INVALID_STATUS_CODE]: Invalid status code: {}", self.status);
+            return express_error_page(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+        };
+        // Express strips the body and its type from 204 and 304 replies.
+        if status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED {
+            return (status, [("x-powered-by", "Express")]).into_response();
+        }
+        (status, [("x-powered-by", "Express"), ("content-type", self.content_type)], body).into_response()
+    }
+}
+
+/// JSON.stringify number format: \`2\` rather than \`2.0\`, \`1e+21\` rather than \`1e21\`.
+struct ExpressJsonFormatter;
+
+impl serde_json::ser::Formatter for ExpressJsonFormatter {
+    fn write_f64<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()> {
+        let abs = value.abs();
+        let text = if value == 0.0 {
+            "0".to_owned()
+        } else if abs >= 1e21 || abs < 1e-6 {
+            let exponent = format!("{value:e}");
+            match exponent.split_once('e') {
+                Some((mantissa, power)) if !power.starts_with('-') => format!("{mantissa}e+{power}"),
+                _ => exponent,
+            }
+        } else {
+            format!("{value}")
+        };
+        writer.write_all(text.as_bytes())
+    }
+
+    fn write_f32<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: f32) -> std::io::Result<()> {
+        self.write_f64(writer, f64::from(value))
+    }
+}
+
+/// finalhandler's HTML page.
+fn express_error_page(status: axum::http::StatusCode, message: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let message = message.replace('&', "&amp;").replace('\\'', "&#39;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+    let body = format!("<!DOCTYPE html>\\n<html lang=\\"en\\">\\n<head>\\n<meta charset=\\"utf-8\\">\\n<title>Error</title>\\n</head>\\n<body>\\n<pre>{message}</pre>\\n</body>\\n</html>\\n");
+    let headers = [
+        ("x-powered-by", "Express"),
+        ("content-security-policy", "default-src 'none'"),
+        ("x-content-type-options", "nosniff"),
+        ("content-type", "text/html; charset=utf-8"),
+    ];
+    (status, headers, body).into_response()
+}
+
+/// "Cannot GET /path", with the path encoded like encodeurl.
+async fn express_not_found(method: axum::http::Method, uri: axum::http::Uri) -> axum::response::Response {
+    let mut path = String::new();
+    let bytes = uri.path().as_bytes();
+    for (i, &byte) in bytes.iter().enumerate() {
+        let encoded = byte == b'%'
+            && !(i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit());
+        let allowed = matches!(byte, 0x21 | 0x23..=0x3B | 0x3D | 0x3F..=0x5F | 0x61..=0x7A | 0x7C | 0x7E);
+        if allowed && !encoded {
+            path.push(byte as char);
+        } else {
+            path.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    express_error_page(axum::http::StatusCode::NOT_FOUND, &format!("Cannot {method} {path}"))
+}
+
+/// A path's methods, as listed in its Allow header. Each other method gets the 404
+/// page (listing them all keeps Axum from adding its own 405 Allow header).
+fn express_route(router: axum::routing::MethodRouter, allow: &'static str) -> axum::routing::MethodRouter {
+    use axum::response::IntoResponse;
+    use axum::routing::MethodFilter;
+    let methods: Vec<&str> = allow.split(',').collect();
+    let mut router = router;
+    for (name, filter) in [
+        ("GET", MethodFilter::GET),
+        ("HEAD", MethodFilter::HEAD),
+        ("POST", MethodFilter::POST),
+        ("PUT", MethodFilter::PUT),
+        ("PATCH", MethodFilter::PATCH),
+        ("DELETE", MethodFilter::DELETE),
+        ("TRACE", MethodFilter::TRACE),
+        ("CONNECT", MethodFilter::CONNECT),
+    ] {
+        if !methods.contains(&name) {
+            router = router.on(filter, express_not_found);
+        }
+    }
+    router
+        .options(move || async move {
+            let headers = [("x-powered-by", "Express"), ("allow", allow), ("content-type", "text/html; charset=utf-8")];
+            (headers, allow).into_response()
+        })
+        .fallback(express_not_found)
+}
+
+/// req.body: the JSON value parsed by express_json, \`{}\` when there was none.
+#[derive(Clone)]
+#[allow(dead_code)]
+struct ExpressBody(serde_json::Value);
+
+#[allow(dead_code)]
+impl ExpressBody {
+    fn decode<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        serde_json::from_value(self.0.clone()).ok()
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ExpressBody {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(parts.extensions.remove::<ExpressBody>().unwrap_or(ExpressBody(serde_json::Value::Object(Default::default()))))
+    }
+}
+
+/// express.json(): body-parser's defaults (application/json, 100kb, strict).
+#[allow(dead_code)]
+async fn express_json(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    let (mut parts, body) = request.into_parts();
+    let headers = &parts.headers;
+    let has_body = headers.contains_key(header::TRANSFER_ENCODING) || headers.contains_key(header::CONTENT_LENGTH);
+    let content_type = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let mut fields = content_type.split(';');
+    let is_json = fields.next().is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/json"));
+    let mut value = serde_json::Value::Object(Default::default());
+    if has_body && is_json {
+        let fail = |status: StatusCode| express_error_page(status, status.canonical_reason().unwrap_or(""));
+        let charset = fields
+            .filter_map(|field| field.split_once('='))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("charset"))
+            .map(|(_, value)| value.trim().trim_matches('"').to_ascii_lowercase())
+            .unwrap_or_else(|| "utf-8".to_owned());
+        let encoding = headers.get(header::CONTENT_ENCODING).and_then(|value| value.to_str().ok()).unwrap_or("identity");
+        if !charset.starts_with("utf-") || !encoding.eq_ignore_ascii_case("identity") {
+            return fail(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        }
+        let Ok(bytes) = axum::body::to_bytes(body, 102_400).await else {
+            return fail(StatusCode::PAYLOAD_TOO_LARGE);
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.strip_prefix('\\u{feff}').unwrap_or(&text);
+        if !text.is_empty() {
+            let first = text.trim_start_matches([' ', '\\t', '\\n', '\\r']).chars().next();
+            if first != Some('{') && first != Some('[') {
+                return fail(StatusCode::BAD_REQUEST);
+            }
+            match serde_json::from_str(text) {
+                Ok(parsed) => value = parsed,
+                Err(_) => return fail(StatusCode::BAD_REQUEST),
+            }
+        }
+        parts.extensions.insert(ExpressBody(value));
+        return next.run(axum::extract::Request::from_parts(parts, axum::body::Body::empty())).await;
+    }
+    parts.extensions.insert(ExpressBody(value));
+    next.run(axum::extract::Request::from_parts(parts, body)).await
+}
+
+/// cors(): any origin; preflight requests get 204 with the default methods.
+#[allow(dead_code)]
+async fn express_cors(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::http::{HeaderValue, Method, StatusCode};
+    use axum::response::IntoResponse;
+    if request.method() == Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        let headers = response.headers_mut();
+        headers.insert("x-powered-by", HeaderValue::from_static("Express"));
+        headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
+        headers.insert("access-control-allow-methods", HeaderValue::from_static("GET,HEAD,PUT,PATCH,POST,DELETE"));
+        headers.insert("vary", HeaderValue::from_static("Access-Control-Request-Headers"));
+        if let Some(requested) = request.headers().get("access-control-request-headers").filter(|value| !value.is_empty()) {
+            headers.insert("access-control-allow-headers", requested.clone());
+        }
+        headers.insert("content-length", HeaderValue::from_static("0"));
+        return response;
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert("access-control-allow-origin", HeaderValue::from_static("*"));
+    response
+}
+
+#[allow(dead_code)]
+async fn express_morgan_dev(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    express_morgan(request, next, true).await
+}
+
+#[allow(dead_code)]
+async fn express_morgan_tiny(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    express_morgan(request, next, false).await
+}
+
+/// morgan("dev") and morgan("tiny"): one line on stdout per response.
+#[allow(dead_code)]
+async fn express_morgan(request: axum::extract::Request, next: axum::middleware::Next, dev: bool) -> axum::response::Response {
+    let start = std::time::Instant::now();
+    let method = request.method().clone();
+    let preflight = method == axum::http::Method::OPTIONS;
+    let url = request.uri().path_and_query().map_or("/", |path| path.as_str()).to_owned();
+    let response = next.run(request).await;
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let status = response.status().as_u16();
+    // Axum adds content-length after the middleware: read the body size. Node drops
+    // the length of 204 and 304 replies, except the one cors() sets.
+    let header = response.headers().get("content-length").and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let length = match header.or_else(|| axum::body::HttpBody::size_hint(response.body()).exact().map(|n| n.to_string())) {
+        Some(_) if (status == 204 || status == 304) && !preflight => "-".to_owned(),
+        Some(length) => length,
+        None => "-".to_owned(),
+    };
+    if !dev {
+        println!("{method} {url} {status} {length} - {ms:.3} ms");
+    } else if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        println!("{method} {url} {status} {ms:.3} ms - {length}");
+    } else {
+        let color = match status {
+            500.. => 31,
+            400.. => 33,
+            300.. => 36,
+            200.. => 32,
+            _ => 0,
+        };
+        println!("\\x1b[0m{method} {url} \\x1b[{color}m{status}\\x1b[0m {ms:.3} ms - {length}\\x1b[0m");
+    }
+    response
+}
+
+#[allow(dead_code)]
+fn express_listen(app: axum::Router, port: i32, ready: impl FnOnce()) {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("Tokio runtime");
+    runtime.block_on(express_serve(app, port, ready));
+}
+
+async fn express_serve(app: axum::Router, port: i32, ready: impl FnOnce()) {
+    let Ok(port) = u16::try_from(port) else {
+        eprintln!("RangeError [ERR_SOCKET_BAD_PORT]: options.port should be >= 0 and < 65536. Received {port}.");
+        std::process::exit(1);
+    };
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.unwrap_or_else(|error| {
+        eprintln!("error: cannot listen on port {port}: {error}");
+        std::process::exit(1)
+    });
+    ready();
+    if let Err(error) = axum::serve(listener, app).await {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    }
+}
+`;

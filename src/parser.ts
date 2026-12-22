@@ -219,6 +219,9 @@ class Lowering {
         if (s.attributes?.length || (!s.specifiers.length && s.importKind === "type"))
           fail(s, "only named imports are supported", 'import { add } from "./math"');
         const bindings = s.specifiers.map(b => {
+          // import express from "express": the default export of a supported package.
+          if (b.type === "ImportDefaultSpecifier" && ["express", "cors", "morgan"].includes(s.source.value) && s.importKind !== "type")
+            return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
           return { name: b.imported.name, local: b.local.name, pos: b.start,

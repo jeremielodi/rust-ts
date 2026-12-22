@@ -5,6 +5,7 @@ import { applyComments } from "./comments.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
 import { BYTES, isBytes, RESPONSE } from "./types.js";
+import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { fieldType, instantiate, linkBounds, methodSig, requireBound, turbofish } from "./generics.js";
 import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
@@ -845,6 +846,9 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (recvTy.name === RESPONSE.name && c.property === "text") return { async: true, params: [], ret: STRING };
   // The type of response.json() comes from the declaration that receives it.
   if (recvTy.name === RESPONSE.name && c.property === "json") return { async: true, params: [], ret: UNKNOWN };
+  // Express: res.status(code) returns the response for chaining.
+  if (isResponse(recvTy)) return { params: [], ret: c.property === "status" ? EXPRESS_RES : UNIT };
+  if (recvTy.name === EXPRESS_APP.name) return { params: [], ret: UNIT };
   if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
   if (recvTy.name === "Vec") {
@@ -964,8 +968,71 @@ function requireJsonType(t: Ty, ctx: Ctx, pos: number, what = "JSON.parse"): voi
   for (const field of info.fields.values()) requireJsonType(field.ty, ctx, pos, what);
 }
 
+// ---------- Express replies ----------
+
+/** res.status(code), res.send(text), res.json(value) on the ExpressResponse of a route handler. */
+function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
+  const arg = e.args[0];
+  if (!arg || e.args.length !== 1 || e.typeArgs || e.awaited) fail(`res.${c.property} expects one argument`, e.pos);
+  const recv = emitExpr(c.object, ctx);
+  if (c.property === "status") {
+    checkFieldValue(arg, I32, "status code", ctx);
+    if (!isInt(inferType(arg, ctx))) fail("a status code is an int", arg.pos);
+    return `${recv}.status(${emitExpr(arg, ctx, I32)})`;
+  }
+  if (c.property === "send") {
+    if (!isString(inferType(arg, ctx))) fail("res.send expects a string", arg.pos, "use res.json(value) for other values");
+    return `${recv}.send(${arg.kind === "Literal" ? rustStringLiteral(String(arg.value)) : "&" + wrap(arg, ctx, UNARY)})`;
+  }
+  return `${recv}.json(&${arg.kind === "ObjectExpr" || arg.kind === "ArrayExpr"
+    ? "serde_json::json!(" + jsonLiteral(arg, ctx) + ")" : wrap(arg, ctx, UNARY, serializable(arg, ctx))})`;
+}
+
+/** Object and array literals keep their key order: `json!({ "id": id, "tags": ["a"] })`. */
+function jsonLiteral(e: Expr, ctx: Ctx): string {
+  if (e.kind === "ObjectExpr") {
+    if (!e.fields.length) return "{}";
+    return "{ " + e.fields.map(f => `${rustStringLiteral(f.name)}: ${jsonLiteral(f.value, ctx)}`).join(", ") + " }";
+  }
+  if (e.kind === "ArrayExpr") return "[" + e.items.map(item => jsonLiteral(item.value, ctx)).join(", ") + "]";
+  if (e.kind === "Literal" && e.litKind === "string") return rustStringLiteral(String(e.value));
+  const code = e.kind === "Literal" ? emitExpr(e, ctx) : emitExpr(e, ctx, serializable(e, ctx));
+  return e.kind === "Literal" || /^[A-Za-z_][A-Za-z0-9_.]*$/.test(code) ? code : `(${code})`;
+}
+
+function serializable(e: Expr, ctx: Ctx): Ty {
+  const t = inferType(e, ctx);
+  requireSerializable(t, ctx, e.pos);
+  return t;
+}
+
+/** JSON.stringify of primitives, arrays, tuples and local data interfaces (derive Serialize). */
+function requireSerializable(t: Ty, ctx: Ctx, pos: number): void {
+  if (isNumeric(t) || isString(t) || t.name === "bool") return;
+  if (isBytes(t)) fail("res.json does not support Buffer values", pos, "send text with res.send(buffer.toString())");
+  if (t.name === "Vec") return requireSerializable(innerOf(t), ctx, pos);
+  if (t.name === "Tuple") return t.args.forEach(arg => requireSerializable(arg, ctx, pos));
+  if (t.name === "Option") fail("res.json does not support optional values yet", pos);
+  if (isCollection(t)) fail("JSON.stringify turns a Map or a Set into {}", pos, "convert it to an array or an object literal first");
+  const info = ctx.types.get(t.name);
+  if (!isKnown(t) || !info || info.isClass || info.isTrait || !info.fields.size || ctx.importedTypes.has(t.name) || info.tags?.size)
+    fail("res.json expects primitives, arrays, object literals or local data interfaces", pos);
+  if (ctx.serializeTypes.has(t.name)) return;
+  ctx.serializeTypes.add(t.name);
+  for (const field of info.fields.values()) requireSerializable(field.ty, ctx, pos);
+}
+
 function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
   const c = e.callee;
+  // const user: User = req.body; → the JSON body decoded by Serde, or Express's 400 page.
+  if (ctx.express?.bodies.has(e)) {
+    if (!expected || !isKnown(expected)) fail("req.body needs an explicit type", e.pos, "const user: User = req.body;");
+    requireJsonType(expected, ctx, e.pos, "req.body");
+    return `match ${ctx.express.bodyVar}.decode::<${renderType(expected, ctx.uses)}>() {
+    Some(value) => value,
+    None => return ExpressResponse::error(400),
+}`;
+  }
   const target = boundCall(c, ctx, e.args.length);
   if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);
   if (c.kind === "Identifier" && c.name === "fetch" && ctx.unbound(c.name)) {
@@ -992,6 +1059,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     std::process::exit(1)
 })`;
   }
+  if (!target && c.kind === "MemberExpr" && isResponse(inferType(c.object, ctx))) return emitResponseCall(e, c, ctx);
   if (e.awaited && !target?.sig?.async) fail("await requires an async function call", e.pos);
   if (target?.sig?.async && !e.awaited) fail("async calls must be awaited", e.pos);
   if (c.kind === "MemberExpr" && bufferStatic(c, ctx)) return emitBuffer(e, c, ctx);

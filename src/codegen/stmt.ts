@@ -15,6 +15,9 @@ import { F64, I32, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown
 import { runtimeCode } from "./runtime.js";
 import { isThreadType } from "./threads.js";
 import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
+import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route } from "./express.js";
+import { emitClosure } from "./expr.js";
+import type { ArrowExpr, CallExpr } from "../ast.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
 class Out {
@@ -207,6 +210,9 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       enterGenerics(s.typeParams, ctx);
       ctx.fns.set(s.name, { ...sigOf(s.params, s.returnType), typeParams: s.typeParams, async: s.async });
       leaveGenerics(s.typeParams, ctx);
+      // Route handlers own their path parameters and modify their response.
+      const route = ctx.express?.handlers.get(s);
+      if (route) ctx.fns.get(s.name)!.params.forEach((p, i) => { p.mode = i < route.params.length ? "owned" : "mut"; });
     } else if (s.kind === "InterfaceDecl" || s.kind === "ClassDecl") {
       const info = ctx.types.get(s.name);
       if (!info) continue;
@@ -298,6 +304,8 @@ function literalType(e: Expr): Ty {
 // ---------- functions ----------
 
 function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
+  const route = ctx.express?.handlers.get(fn);
+  if (route) return emitRouteHandler(fn, route, ctx, comments);
   const out = new Out();
   out.comments(comments, { doc: true });
   if (fn.testName) out.line("#[test]");
@@ -314,7 +322,9 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
       name = ctx.freshName("rust_ts_async_main");
       out.line("#[cfg(not(test))]");
       out.line("fn main() {");
-      out.line('    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("Tokio runtime");');
+      // A server spreads its requests over the cores, like a hand-written Axum program.
+      const flavor = ctx.features.has("http") ? "new_multi_thread" : "new_current_thread";
+      out.line(`    let runtime = tokio::runtime::Builder::${flavor}().enable_all().build().expect("Tokio runtime");`);
       const run = `runtime.block_on(${name}())`;
       out.line("    " + (ret.name === "i32" ? `std::process::exit(${run});` : run + ";"));
       out.line("}");
@@ -365,6 +375,170 @@ function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
   if (mode === "ref") return rn + ": &" + (type === "String" ? "str" : type);
   if (mode === "mut") return rn + ": &mut " + type;
   return `${ctx.mutated.has(param) ? "mut " : ""}${rn}: ${type}`;
+}
+
+/**
+ * `const user = users.find(...); if (!user) { return; }` → `let Some(user) = ... else { return; };`:
+ * after the guard, `user` holds the value itself, as TypeScript narrows it.
+ */
+function emitLetElse(s: LetDecl, ret: Ty, out: Out, ctx: Ctx): boolean {
+  const guard = ctx.following.get(s)?.[0];
+  if (s.pattern || s.type || !s.init || guard?.kind !== "IfStmt" || guard.else) return false;
+  const test = guard.test;
+  if (test.kind !== "UnaryExpr" || test.op !== "!" || test.operand.kind !== "Identifier" || test.operand.name !== s.name) return false;
+  const t = inferType(s.init, ctx);
+  if (t.name !== "Option") return false;
+  const body = guard.then.kind === "Block" ? guard.then.body : [guard.then];
+  if (!alwaysReturns(body, ctx) && body.at(-1)?.kind !== "LoopControl")
+    fail(`after if (!${s.name}), the block must leave: return, throw, break or continue`, guard.pos);
+  const name = rustName(s.name);
+  out.line(`let Some(${s.mutable && ctx.mutated.has(s) ? "mut " : ""}${name}) = ${emitExpr(s.init, ctx, t)} else {`);
+  out.comments(guard.comments);
+  emitBlockBody(guard.then, ret, out, ctx);
+  out.line("};");
+  out.comments(guard.after);
+  ctx.declare(s.name, { rustName: name, ty: t.args[0]!, mutable: s.mutable });
+  ctx.absorbed.add(guard);
+  return true;
+}
+
+// ---------- Express routes ----------
+
+/** A Rust name for an import, unless the program already uses it. */
+function imported(name: string, path: string, ctx: Ctx): string {
+  if (ctx.freshName(name) !== name || ctx.types.has(name)) return path;
+  ctx.uses.add(`use ${path};`);
+  return name;
+}
+
+/** `app.get("/users/:id", (req, res) => ...)` → `async fn get_users_id(Path(id): Path<String>) -> ExpressResponse`. */
+function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment[]): string[] {
+  const out = new Out();
+  const app = ctx.express!;
+  if (!app.staticsEmitted) {
+    app.staticsEmitted = true;
+    emitSharedStatics(app, out, ctx);
+  }
+  out.comments(comments, { doc: true });
+  const sig = ctx.fns.get(fn.name)!;
+  ctx.currentRet = UNIT;
+  ctx.currentFn = fn.name;
+  ctx.inAsync = !!fn.async;
+  ctx.pushScope();
+  const args: string[] = [];
+  if (route.params.length) {
+    const path = imported("Path", "axum::extract::Path", ctx);
+    const used = new Set<string>();
+    forEachExpr(fn.body, e => { if (e.kind === "Identifier") used.add(e.name); });
+    const names = route.params.map((name, i) => {
+      const rn = rustName(name);
+      ctx.declare(name, { rustName: rn, ty: ty("String"), mutable: true });
+      if (!used.has(name)) return "_";
+      return (ctx.mutated.has(sig.params[i]!) ? "mut " : "") + rn;
+    });
+    args.push(names.length === 1 ? `${path}(${names[0]}): ${path}<String>`
+      : `${path}((${names.join(", ")})): ${path}<(${names.map(() => "String").join(", ")})>`);
+  }
+  if (route.body) {
+    app.bodyVar = ctx.freshName("body", [...route.shared.map(rustName), ...(route.res ? [rustName(route.res)] : [])]);
+    args.push(`${app.bodyVar}: ExpressBody`);
+  }
+  out.line(`async fn ${rustName(fn.name)}(${args.join(", ")}) -> ExpressResponse {`);
+  // Shared variables stay locked during the handler, which runs whole as in Node.
+  route.shared.forEach((name, i) => {
+    const param = sig.params[route.params.length + i]!;
+    const shared = app.shared.get(name)!;
+    const rn = rustName(name);
+    const mutated = ctx.mutated.has(param);
+    if (isCopy(param.ty)) {
+      out.line(`    let ${mutated ? "mut " : ""}${rn} = ${shared.staticName}.lock().unwrap();`);
+      ctx.declare(name, { rustName: "*" + rn, ty: param.ty, mutable: true });
+    } else {
+      const guard = ctx.freshName(rn + "_guard");
+      out.line(`    let ${mutated ? "mut " : ""}${guard} = ${shared.staticName}.lock().unwrap();`);
+      out.line(`    let ${rn} = &${mutated ? "mut " : ""}*${guard};`);
+      ctx.declare(name, { rustName: rn, ty: param.ty, mutable: true, mode: mutated ? "mut" : "ref" });
+    }
+  });
+  let used = false;
+  if (route.res) forEachExpr(fn.body, e => { if (e.kind === "Identifier" && e.name === route.res) used = true; });
+  const res = used ? rustName(route.res!) : "ExpressResponse::new()";
+  if (used) {
+    ctx.declare(route.res!, { rustName: res, ty: EXPRESS_RES, mutable: true });
+    out.line(`    let mut ${res} = ExpressResponse::new();`);
+  }
+  ctx.handlerResponse = res;
+  try {
+    emitBody(fn.body, UNIT, fn.name, fn.pos, out, ctx, []);
+  } finally {
+    ctx.handlerResponse = undefined;
+    app.bodyVar = undefined;
+    ctx.inAsync = false;
+    ctx.popScope();
+  }
+  const stmts = fn.body.body;
+  if (!alwaysReturns(stmts, ctx) || stmts.at(-1)?.kind === "ReturnStmt") out.line("    " + res);
+  out.line("}");
+  out.comments(fn.after);
+  return out.lines;
+}
+
+/** `const users: User[] = [];` used by handlers → `static USERS: LazyLock<Mutex<Vec<User>>>`. */
+function emitSharedStatics(app: ExpressApp, out: Out, ctx: Ctx): void {
+  if (!app.shared.size) return;
+  const lazy = imported("LazyLock", "std::sync::LazyLock", ctx);
+  const mutex = imported("Mutex", "std::sync::Mutex", ctx);
+  for (const shared of app.shared.values()) {
+    const t = resolveType(shared.type, ctx.types);
+    ctx.pushScope();
+    const init = emitOwned(shared.decl.init!, ctx, t);
+    ctx.popScope();
+    out.comments(shared.decl.comments);
+    out.line(`static ${shared.staticName}: ${lazy}<${mutex}<${renderType(t, ctx.uses)}>> = ${lazy}::new(|| ${mutex}::new(${init}));`);
+    out.comments(shared.decl.after);
+  }
+  out.line();
+}
+
+/** `const app = express();` → the Axum router: every route of the file, then the middleware. */
+function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
+  out.comments(app.decl.comments);
+  const router = imported("Router", "axum::Router", ctx);
+  const name = rustName(app.app);
+  ctx.declare(app.app, { rustName: name, ty: ty("axum::Router"), mutable: false });
+  out.line(`let ${name} = ${router}::new()`);
+  const paths = new Map<string, Route[]>();
+  for (const r of app.routes) paths.set(r.axumPath, [...(paths.get(r.axumPath) ?? []), r]);
+  for (const [path, routes] of paths) {
+    const [first, ...others] = routes;
+    const chain = `${imported(first!.method, "axum::routing::" + first!.method, ctx)}(${rustName(first!.fn.name)})` +
+      others.map(r => `.${r.method}(${rustName(r.fn.name)})`).join("");
+    out.line(`    .route(${rustStringLiteral(path)}, express_route(${chain}, "${allowList(routes)}"))`);
+  }
+  out.line("    .fallback(express_not_found)" + (app.middleware.length ? "" : ";"));
+  // The last layer runs first: Express runs middleware in declaration order.
+  const layers = [...app.middleware].reverse();
+  if (layers.length) {
+    const fromFn = imported("from_fn", "axum::middleware::from_fn", ctx);
+    layers.forEach((m, i) => {
+      const handler = m.kind === "morgan" ? "express_morgan_" + m.format : "express_" + m.kind;
+      out.indent();
+      out.comments(m.comments);
+      out.dedent();
+      out.line(`    .layer(${fromFn}(${handler}))${i === layers.length - 1 ? ";" : ""}`);
+    });
+  }
+  out.comments(app.decl.after);
+}
+
+/** `app.listen(port, () => ...)`: binds the port, runs the callback, then serves forever. */
+function emitListen(call: CallExpr, out: Out, ctx: Ctx): void {
+  const [port, ready] = call.args;
+  checkFieldValue(port!, I32, "port", ctx);
+  const code = emitExpr(port!, ctx, I32);
+  const callback = ready ? emitClosure(ready as ArrowExpr, ctx, ty("Fn", UNIT)) : "|| {}";
+  const app = rustName(ctx.express!.app);
+  out.line(ctx.inAsync ? `express_serve(${app}, ${code}, ${callback}).await;` : `express_listen(${app}, ${code}, ${callback});`);
 }
 
 function emitContract(c: Contract, out: Out, ctx: Ctx, ret: Ty, result?: string): void {
@@ -462,6 +636,7 @@ function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
 // ---------- statements ----------
 
 function emitStmt(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
+  if (ctx.absorbed.has(s)) return;
   out.comments(s.comments);
   emitStmtCode(s, ret, out, ctx);
   out.comments(s.after);
@@ -491,7 +666,8 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       return;
     }
     case "LetDecl":
-      out.line(emitLet(s, ctx));
+      if (ctx.express?.decl === s) emitRouter(ctx.express, out, ctx);
+      else if (!emitLetElse(s, ret, out, ctx)) out.line(emitLet(s, ctx));
       return;
     case "ThrowStmt":
       out.line(emitPanic(s.message, ctx) + ";");
@@ -502,7 +678,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       }
       if (!s.value) {
         if (ret.name !== "()") fail(`missing return value (type \`${renderType(ret)}\`)`, s.pos);
-        out.line("return;");
+        out.line(ctx.handlerResponse ? `return ${ctx.handlerResponse};` : "return;");
       } else out.line(`return ${emitReturnValue(s.value, ret, s.pos, ctx)};`);
       return;
     case "IfStmt":
@@ -515,7 +691,9 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       return;
     case "ExprStmt":
       // A match used as a statement is a Rust block: no `;`.
-      if (s.expr.kind === "MatchExpr") out.line(emitMatch(s.expr, ctx, undefined, true));
+      if (isExpressCall(s.expr, ctx, ...ROUTE_METHODS, "use")) return; // registered by emitRouter
+      if (isExpressCall(s.expr, ctx, "listen")) emitListen(s.expr, out, ctx);
+      else if (s.expr.kind === "MatchExpr") out.line(emitMatch(s.expr, ctx, undefined, true));
       else {
         const code = emitExprStmt(s.expr, ctx);
         // `if let ... { } else { }` (Map counter) is already a complete statement.
@@ -998,10 +1176,11 @@ function emitStruct(
   const position = out.lines.length;
   const renames: [number, string][] = [];
   ctx.finishStructs.push(() => {
-    if (ctx.jsonTypes.has(name)) {
+    const serde = [ctx.jsonTypes.has(name) && "serde::Deserialize", ctx.serializeTypes.has(name) && "serde::Serialize"].filter(Boolean);
+    if (serde.length) {
       for (const [index, key] of renames.reverse())
         out.lines.splice(index, 0, `    #[serde(rename = ${rustStringLiteral(key)})]`);
-      out.lines.splice(position, 0, "#[derive(serde::Deserialize)]");
+      out.lines.splice(position, 0, `#[derive(${serde.join(", ")})]`);
     }
     const required = ctx.derives.get(name);
     const traits = STRUCT_TRAITS.filter(b => required?.has(b) && !(b === "PartialEq" && info.standard?.equality));

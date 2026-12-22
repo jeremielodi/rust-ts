@@ -164,6 +164,12 @@ export function rustName(name: string): string {
 export class Ctx {
   readonly features = new Set<import("../cargo.js").CargoFeature>();
   readonly jsonTypes = new Set<string>();
+  /** Interfaces serialized by res.json (derive Serialize). */
+  readonly serializeTypes = new Set<string>();
+  /** The Express application of main, when the file imports express. */
+  express?: import("./express.js").ExpressApp;
+  /** Inside a route handler: `return;` gives back this response. */
+  handlerResponse?: string;
   initializer?: string;
   startup?: string;
   readonly derives = new Map<string, Set<string>>();
@@ -215,6 +221,8 @@ export class Ctx {
   readonly iterated = new Set<string>();
   /** Statements after a destructuring `let` in its block (where its bindings live). */
   readonly following = new WeakMap<LetDecl, Stmt[]>();
+  /** Statements already emitted with the declaration before them (let-else guards). */
+  readonly absorbed = new WeakSet<Stmt>();
   /** Liveness of the variables captured by each `spawn` (from the ownership pass). */
   readonly spawns = new WeakMap<CallExpr, SpawnInfo>();
   /**
