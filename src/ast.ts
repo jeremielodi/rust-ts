@@ -215,6 +215,8 @@ export interface MemberExpr {
   object: Expr;
   property: string;
   pos: number;
+  /** `req.user!.id`: the object is an optional value, asserted to be set. */
+  nonNull?: boolean;
 }
 
 // ---------- Statements ----------
@@ -382,6 +384,11 @@ export interface InterfaceDecl extends Commented {
   pos: number;
   /** Comments before the closing `}`. */
   endComments?: Comment[];
+  /**
+   * `declare global { namespace Express { interface Request { user?: User } } }`:
+   * the fields that middleware sets on the request (expressMiddleware.ts).
+   */
+  expressRequest?: boolean;
 }
 
 export interface ClassDecl extends Commented {

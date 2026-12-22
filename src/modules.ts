@@ -164,6 +164,8 @@ export function compileModules(source: string, file: string, program: Program, e
               "move local variables and control flow into a function");
           if (stmt.kind === "FnDecl" && stmt.name === "main")
             fail("only the entry file can declare main", stmt.pos);
+          if (stmt.kind === "InterfaceDecl" && stmt.expressRequest)
+            fail("declare the Request augmentation in the file of the application yet", stmt.pos);
         }
       }
       const reserved = new Set(unit.program.body.flatMap(s => s.kind === "FnDecl" ? [rustName(s.name)] : []));
@@ -178,6 +180,9 @@ export function compileModules(source: string, file: string, program: Program, e
       let lowered = false;
       const lowerApplication = () => {
         lowered = true;
+        const augmentation = unit.program.body.find(s => s.kind === "InterfaceDecl" && s.expressRequest);
+        if (!express?.express && augmentation)
+          fail("the Request augmentation needs an Express application", augmentation.pos, 'import express from "express";');
         if (!express) return;
         if (!express.express) fail(express.ws ? 'a WebSocketServer is attached to an Express server: import express from "express";'
           : 'cors and morgan need an Express application: import express from "express";', express.pos);

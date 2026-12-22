@@ -11,7 +11,10 @@ import type { ExpressScope } from "./expressModules.js";
 /** `const router = express.Router();`: its routes, added to the application where it is mounted. */
 export interface RouterDecl {
   decl: LetDecl;
-  routes: { method: Method; path: string; pathPos: number; handler: Expr; stmt: Stmt }[];
+  /** `chain`: the middleware given before the handler. */
+  routes: { method: Method; path: string; pathPos: number; handler: Expr; chain: Expr[]; stmt: Stmt }[];
+  /** `router.use(authenticate)`, before its routes: layers under the mount path. */
+  middleware: { chain: Expr[]; pos: number }[];
   mounted?: boolean;
 }
 
@@ -40,7 +43,7 @@ export function findRouters(stmts: Stmt[], imports: ExpressImports, allowed: Set
         (s.type.name !== imports.router && s.type.name !== imports.express + ".Router")))
       fail("a router has the type Router", s.type.pos);
     allowed.add(c.kind === "MemberExpr" ? c.object : c);
-    routers.set(s.name, { decl: s, routes: [] });
+    routers.set(s.name, { decl: s, routes: [], middleware: [] });
   }
   return routers;
 }
@@ -55,33 +58,52 @@ export function collectRouterRoutes(stmts: Stmt[], routers: Map<string, RouterDe
     const name = router.decl.name;
     allowed.add(member.object);
     if (i < stmts.indexOf(router.decl)) fail(`\`${name}\` is used before its declaration`, member.pos);
-    if (member.property === "use")
-      fail(`${name}.use is not supported yet`, member.pos, "declare the middleware with app.use(...), before the routes");
+    if (member.property === "use") {
+      // router.use(authenticate): it runs for every request that enters the router.
+      if (call.args[0]?.kind === "Literal") fail(`paths in ${name}.use are not supported yet`, call.pos, `${name}.use(middleware)`);
+      if (call.awaited || !call.args.length) fail(`expected ${name}.use(middleware)`, call.pos);
+      if (call.args.some(a => a.kind === "CallExpr" && a.callee.kind === "MemberExpr"))
+        fail(`${name}.use is not supported yet with express.json(), cors() or morgan()`, call.pos, "declare them with app.use(...), before the routes");
+      if (router.routes.length) fail(`declare ${name}.use before the routes of the router`, call.pos);
+      router.middleware.push({ chain: call.args, pos: call.pos });
+      removed.add(s);
+      return;
+    }
     const method = ROUTE_METHODS.find(m => m === member.property) as Method | undefined;
     if (!method) fail(`${name}.${member.property} is not supported yet`, member.pos, `supported: ${name}.get/post/put/patch/delete(path, handler)`);
-    const [path, handler] = call.args;
-    if (call.args.length !== 2 || call.awaited || call.typeArgs || path?.kind !== "Literal" || typeof path.value !== "string")
+    const [path, ...chain] = call.args;
+    const handler = chain.pop();
+    if (!handler || call.awaited || call.typeArgs || path?.kind !== "Literal" || typeof path.value !== "string")
       fail(`expected ${name}.${method}("/path", handler)`, call.pos);
-    router.routes.push({ method, path: path.value, pathPos: path.pos, handler: handler!, stmt: s });
+    router.routes.push({ method, path: path.value, pathPos: path.pos, handler, chain, stmt: s });
     removed.add(s);
   });
 }
 
 /** `app.use("/api", router)` or `app.use(router)`: adds the router's routes, in their order. False for another app.use. */
 export function mountRouter(call: CallExpr, s: Stmt, routerOf: (name: string) => { router: RouterDecl; scope: HandlerScope } | undefined,
-  allowed: Set<Expr>, addRoute: AddRoute): boolean {
+  allowed: Set<Expr>, addRoute: AddRoute, layers?: (base: string, chain: Expr[], pos: number) => void): boolean {
   const mounted = call.args.at(-1);
   const found = mounted?.kind === "Identifier" ? routerOf(mounted.name) : undefined;
   if (!found) return false;
   const { router, scope } = found;
   const name = (mounted as { name: string }).name;
-  const [prefix] = call.args;
-  if (call.args.length > 2 || call.awaited || (call.args.length === 2 && (prefix?.kind !== "Literal" || typeof prefix.value !== "string")))
+  // app.use("/api", authenticate, router): middleware before the router.
+  const first = call.args[0];
+  const prefix = first?.kind === "Literal" ? first : undefined;
+  const chain = call.args.slice(prefix ? 1 : 0, -1);
+  if (call.awaited || (prefix && typeof prefix.value !== "string") || chain.some(m => m.kind === "Literal"))
     fail(`expected app.use("/path", ${name})`, call.pos);
-  const base = prefix?.kind === "Literal" ? String(prefix.value) : "/";
-  if (parsePath(base, prefix!.pos).some(segment => segment.startsWith(":")))
+  const base = prefix ? String(prefix.value) : "/";
+  if (parsePath(base, prefix?.pos ?? call.pos).some(segment => segment.startsWith(":")))
     fail("parameters in a mount path are not supported yet", prefix!.pos, "declare the parameter in the routes of the router");
   if (router.mounted) fail(`\`${name}\` is already mounted`, call.pos, "mount each router once");
+  if ((chain.length || router.middleware.length) && !layers) fail("middleware of a nested router is not supported yet", call.pos);
+  if (chain.length) layers!(base, chain, call.pos);
+  for (const m of router.middleware) (scope.at ?? (check => check()))(() => {
+    if (scope.module) fail("router.use is not supported yet in an imported module", m.pos, "declare the middleware with app.use in the file of the application");
+    layers!(base, m.chain, m.pos);
+  });
   const declared = router.decl.name;
   if (!router.routes.length) (scope.at ?? (check => check()))(() =>
     fail(`\`${declared}\` has no routes`, router.decl.pos, `${declared}.get("/", (req, res) => { ... });`));
@@ -89,7 +111,7 @@ export function mountRouter(call: CallExpr, s: Stmt, routerOf: (name: string) =>
   allowed.add(mounted!);
   router.routes.forEach((r, n) => {
     const path = (scope.at ?? (check => check()))(() => joinPath(base, r.path, r.pathPos));
-    const route = addRoute(r.method, path, r.pathPos, r.handler, r.stmt, name, scope as ExpressScope);
+    const route = addRoute(r.method, path, r.pathPos, r.handler, r.stmt, name, scope as ExpressScope, r.chain);
     if (n === 0) {
       const comments = [...router.decl.comments ?? [], ...router.decl.after ?? [], ...s.comments ?? []];
       if (comments.length) route.mountComments = comments;

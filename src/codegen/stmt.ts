@@ -18,11 +18,12 @@ import { iterSource, patternTypes, rustPattern, type IterSource } from "./iterat
 import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route, type Shared, type WsServer } from "./express.js";
 import { WS_CLIENT, WS_EVENTS } from "./ws.js";
 import { emitClosure } from "./expr.js";
+import { emitLayer } from "./expressLayers.js";
 import { recordResult } from "./postgres.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
-class Out {
+export class Out {
   readonly lines: string[] = [];
   private depth = 0;
   /** Adds a line; multi-line text (e.g. a `match`) is indented line by line. */
@@ -309,6 +310,8 @@ function literalType(e: Expr): Ty {
 function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   const route = ctx.express?.handlers.get(fn);
   if (route) return emitRouteHandler(fn, route, ctx, comments);
+  const layer = ctx.express?.layers?.get(fn);
+  if (layer) return emitLayer(fn, layer, ctx, comments);
   if (ctx.express?.ws?.fn === fn) return emitWsConnection(fn, ctx.express.ws, ctx, comments);
   const out = new Out();
   out.comments(comments, { doc: true });
@@ -417,7 +420,7 @@ function emitLetElse(s: LetDecl, ret: Ty, out: Out, ctx: Ctx): boolean {
 // ---------- Express routes ----------
 
 /** A Rust name for an import, unless the program already uses it. */
-function imported(name: string, path: string, ctx: Ctx): string {
+export function imported(name: string, path: string, ctx: Ctx): string {
   if (ctx.freshName(name) !== name || ctx.types.has(name)) return path;
   ctx.uses.add(`use ${path};`);
   return name;
@@ -450,6 +453,14 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
     });
     args.push(names.length === 1 ? `${path}(${names[0]}): ${path}<String>`
       : `${path}((${names.join(", ")})): ${path}<(${names.map(() => "String").join(", ")})>`);
+  }
+  // The request filled by the layers of app.use: ExpressLocals(req): ExpressLocals<ExpressRequest>.
+  if (route.locals) {
+    const param = sig.params.find(p => p.name === route.locals)!;
+    const rn = rustName(route.locals);
+    ctx.declare(route.locals, { rustName: rn, ty: param.ty, mutable: true });
+    const t = renderType(param.ty, ctx.uses);
+    args.push(`ExpressLocals(${ctx.mutated.has(param) ? "mut " : ""}${rn}): ExpressLocals<${t}>`);
   }
   if (route.body) {
     app.bodyVar = ctx.freshName("body", [...route.shared.map(rustName), ...(route.res ? [rustName(route.res)] : [])]);
@@ -815,7 +826,7 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
   if (layers.length) {
     const fromFn = imported("from_fn", "axum::middleware::from_fn", ctx);
     layers.forEach((m, i) => {
-      const handler = m.kind === "morgan" ? "express_morgan_" + m.format : "express_" + m.kind;
+      const handler = m.layer ? rustName(m.layer) : m.kind === "morgan" ? "express_morgan_" + m.format : "express_" + m.kind;
       out.indent();
       out.comments(m.comments);
       out.dedent();
@@ -874,7 +885,7 @@ function emitDefaults(params: ParamInfo[], out: Out, ctx: Ctx): void {
 }
 
 /** An immediately invoked closure gives early returns and `?` one shared exit. */
-function emitBody(block: Block, ret: Ty, fnName: string, pos: number, out: Out, ctx: Ctx, params: ParamInfo[]): void {
+export function emitBody(block: Block, ret: Ty, fnName: string, pos: number, out: Out, ctx: Ctx, params: ParamInfo[]): void {
   const stmts = block.body;
   const post = block.contracts?.filter(c => c.kind === "ensures") ?? [];
   const result = post.length ? ctx.freshName("__rust_ts_result") : undefined;
@@ -1666,6 +1677,8 @@ function emitStruct(
     }
     const required = ctx.derives.get(name);
     const traits = STRUCT_TRAITS.filter(b => required?.has(b) && !(b === "PartialEq" && info.standard?.equality));
+    // The ExpressRequest of the layers of app.use starts empty (expressLayers.ts).
+    if (ctx.express?.requestDefault && ctx.express.request?.name === name) traits.push("Default");
     if (!traits.length || [...info.fields.values()].some(f => containsTrait(f.ty))) return;
     out.lines.splice(position, 0, `#[derive(${traits.map(b => b.replace("std::fmt::", "")).join(", ")})]`);
   });

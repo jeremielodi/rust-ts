@@ -208,6 +208,10 @@ class Lowering {
     const namespaces: NonNullable<Program["namespaces"]> = [];
     for (const s of n.body) {
       const decl = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+      if (decl?.type === "TSModuleDeclaration" && decl.kind === "global") {
+        body.push(this.expressAugmentation(decl));
+        continue;
+      }
       if (decl?.type === "TSModuleDeclaration") {
         if (decl.declare || decl.kind !== "namespace" || decl.id.type !== "Identifier" ||
             decl.body?.type !== "TSModuleBlock") return unsupported(decl);
@@ -350,7 +354,11 @@ class Lowering {
       case "ClassDeclaration": case "TSInterfaceDeclaration": return this.structure(s);
       case "BlockStatement": return this.block(s);
       case "VariableDeclaration": return this.variable(s);
-      case "ReturnStatement": return { kind: "ReturnStmt", value: s.argument ? this.expr(s.argument) : undefined, pos };
+      case "ReturnStatement": {
+        // function requireRole(role: string) { return async (req, res, next) => { ... }; }
+        if (s.argument?.type === "ArrowFunctionExpression") this.routeHandlers = new Set([s.argument]);
+        return { kind: "ReturnStmt", value: s.argument ? this.expr(s.argument) : undefined, pos };
+      }
       case "ThrowStatement": {
         const error = s.argument;
         // throw e: the error of a catch, given to the next try.
@@ -461,6 +469,25 @@ class Lowering {
     }
     return { kind: "SwitchStmt", subject, cases, pos: s.start,
       endComments: this.comments.take(s.end - 1, cases.at(-1)) };
+  }
+
+  /**
+   * `declare global { namespace Express { interface Request { user?: User } } }`: the
+   * fields that middleware sets on the request, as an interface ExpressRequest.
+   */
+  private expressAugmentation(n: O.TSGlobalDeclaration): InterfaceDecl {
+    const shape = "declare global { namespace Express { interface Request { user?: User } } }";
+    const inner = n.body?.type === "TSModuleBlock" && n.body.body.length === 1 ? n.body.body[0] : undefined;
+    const ns = inner?.type === "TSModuleDeclaration" && inner.kind === "namespace" && inner.id.type === "Identifier" &&
+      inner.id.name === "Express" && inner.body?.type === "TSModuleBlock" ? inner.body : undefined;
+    const request = ns?.body.length === 1 && ns.body[0]!.type === "TSInterfaceDeclaration" ? ns.body[0] : undefined;
+    if (!request || request.id.name !== "Request" || request.typeParameters || request.extends.length)
+      return fail(n, "declare global only supports the fields of Express's Request", shape);
+    const comments = this.comments.take(n.start);
+    const decl = this.structure(request) as InterfaceDecl;
+    if (decl.methods.length) fail(request, "the Request augmentation declares fields only", shape);
+    for (const f of decl.fields) if (!f.optional) throw new CompileError(`make \`${f.name}\` optional: middleware sets it`, f.pos, `${f.name}?: ...`);
+    return { ...decl, name: "ExpressRequest", expressRequest: true, comments: [...comments ?? [], ...decl.comments ?? []], pos: n.start };
   }
 
   private structure(s: O.Class | O.TSInterfaceDeclaration): ClassDecl | InterfaceDecl {
@@ -587,9 +614,9 @@ class Lowering {
   }
 
   private arrow(n: O.ArrowFunctionExpression): ArrowExpr {
-    if (n.async && n !== this.routeHandler)
+    if (n.async && !this.routeHandlers?.has(n))
       fail(n, "async callbacks are not supported yet", "only route handlers can be async: app.get(path, async (req, res) => { ... })");
-    this.routeHandler = undefined;
+    this.routeHandlers = undefined;
     const comments = this.comments.take(n.start);
     const sig = signature(n, undefined, true);
     const body = n.body.type === "BlockStatement" ? this.block(n.body) : this.expr(n.body);
@@ -642,8 +669,11 @@ class Lowering {
     return { kind: "MatchExpr", subject, arms, pos: n.start, endComments: this.comments.take(object.end - 1) };
   }
 
-  /** The argument that may be an async arrow: a route handler. */
-  private routeHandler?: O.Node;
+  /**
+   * The arguments that may be async arrows: route handlers and middleware, and the
+   * middleware returned by a factory (`return async (req, res, next) => { ... }`).
+   */
+  private routeHandlers?: Set<O.Node>;
 
   private arguments(args: O.Argument[]): Expr[] {
     return args.map(a => a.type === "SpreadElement" ? unsupported(a)
@@ -670,6 +700,8 @@ class Lowering {
         if (n.name === "undefined") fail(n, "`undefined` is not allowed in rust-ts", "use Option<T>");
         return { kind: "Identifier", name: n.name, pos };
       case "ThisExpression": return { kind: "ThisExpr", pos };
+      case "TSNonNullExpression":
+        return fail(n, "the non-null assertion ! is only supported before a field access yet", "req.user!.id");
       case "TSAsExpression":
         if (n.typeAnnotation.type === "TSAnyKeyword") return unsupported(n);
         return { kind: "CastExpr", value: this.expr(n.expression), target: typeNode(n.typeAnnotation), pos };
@@ -707,9 +739,11 @@ class Lowering {
       }
       case "MemberExpression": {
         if (n.optional || n.property.type === "PrivateIdentifier") return unsupported(n);
-        const object = this.expr(n.object);
+        // req.user!.id: the optional value is asserted to be set.
+        const nonNull = n.object.type === "TSNonNullExpression" && !n.computed;
+        const object = this.expr(n.object.type === "TSNonNullExpression" && !n.computed ? n.object.expression : n.object);
         if (n.computed) return { kind: "IndexExpr", object, index: this.expr(n.property), pos };
-        return { kind: "MemberExpr", object, property: n.property.name, pos: n.property.start };
+        return { kind: "MemberExpr", object, property: n.property.name, pos: n.property.start, ...(nonNull && { nonNull }) };
       }
       case "CallExpression": {
         if (n.typeArguments && n.callee.type !== "Identifier")
@@ -721,15 +755,17 @@ class Lowering {
             fail(n, "a contract must be at the start of the function body");
         }
         const callee = this.expr(n.callee);
-        // app.get("/path", async (req, res) => ...): the only place for an async arrow.
-        const [path, handler] = n.arguments;
-        const route = n.callee.type === "MemberExpression" && !n.callee.computed && n.callee.property.type === "Identifier" &&
-          ["get", "post", "put", "patch", "delete"].includes(n.callee.property.name) && n.arguments.length === 2 &&
+        // app.get("/path", authenticate, async (req, res) => ...), app.use(async (req, res, next) => ...):
+        // async arrows of a route (handler and middleware) and of app.use.
+        const [path, ...handlers] = n.arguments;
+        const property = n.callee.type === "MemberExpression" && !n.callee.computed && n.callee.property.type === "Identifier"
+          ? n.callee.property.name : undefined;
+        const route = property !== undefined && ["get", "post", "put", "patch", "delete"].includes(property) && n.arguments.length >= 2 &&
           path?.type === "Literal" && typeof path.value === "string";
-        const outer = this.routeHandler;
-        this.routeHandler = route ? handler : undefined;
+        const outer = this.routeHandlers;
+        this.routeHandlers = route ? new Set(handlers) : property === "use" ? new Set(n.arguments) : undefined;
         const args = this.arguments(n.arguments);
-        this.routeHandler = outer;
+        this.routeHandlers = outer;
         const last = args.at(-1);
         if (last?.kind === "ArrowExpr") last.after = this.comments.take(n.end - 1);
         return { kind: "CallExpr", callee, args, pos,

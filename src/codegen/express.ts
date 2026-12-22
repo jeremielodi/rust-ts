@@ -4,12 +4,13 @@
 // ExpressResponse, which the runtime below turns into the same status, headers and
 // body as Express. Top-level variables used by handlers become shared statics.
 
-import type { ArrowExpr, Block, CallExpr, Comment, Expr, FnDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
+import type { ArrowExpr, Block, CallExpr, Comment, Expr, FnDecl, InterfaceDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx } from "./context.js";
 import { ty, type Ty } from "./types.js";
 import { WS_CLIENTS_FN, WS_EVENTS, WS_SIZE_FN, declareWsFunctions, type WsEventKind } from "./ws.js";
 import { collectRouterRoutes, findRouters, handlerOf, mountRouter, removeHandlerSources, renameExpressTypes } from "./expressRouter.js";
 import { ExpressModules, at, declarationBodies, type ExpressScope, type ModuleReader } from "./expressModules.js";
+import { dropUnusedRequest, finishLayers, lowerChain, lowerUse, requestInterface, requestReads, type Layer } from "./expressMiddleware.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
@@ -31,8 +32,10 @@ export interface ExpressImports {
 }
 
 export interface Middleware {
-  kind: "json" | "cors" | "morgan";
+  kind: "json" | "cors" | "morgan" | "layer";
   format?: "dev" | "tiny";
+  /** `app.use(authenticate)`: the layer function (expressMiddleware.ts). */
+  layer?: string;
   comments?: import("../ast.js").Comment[];
 }
 
@@ -77,13 +80,16 @@ export interface Route {
   mountComments?: Comment[];
   /** The imported module whose Rust module holds the handler (see expressModules.ts). */
   module?: string;
+  /** The request set by the layers of the application (`app.use(authenticate)`): its name in the handler. */
+  locals?: string;
 }
 
 /**
  * Lowers a route of the application, its handler given in place or by reference.
  * `owner` is the file that declares the route: the entry file by default.
  */
-export type AddRoute = (method: Method, path: string, pathPos: number, handler: Expr, s: Stmt, group?: string, owner?: ExpressScope) => Route;
+export type AddRoute = (method: Method, path: string, pathPos: number, handler: Expr, s: Stmt, group?: string, owner?: ExpressScope,
+  middleware?: Expr[]) => Route;
 
 export interface ExpressApp {
   app: string;
@@ -108,6 +114,12 @@ export interface ExpressApp {
   moduleNames?: Map<string, string>;
   /** In the entry file: the imported modules that the application reads (routers, controllers). */
   files?: Set<string>;
+  /** `interface ExpressRequest`: the fields that middleware sets on the request (expressMiddleware.ts). */
+  request?: InterfaceDecl;
+  /** The layer functions of `app.use(authenticate)` and `router.use(...)`. */
+  layers?: Map<FnDecl, Layer>;
+  /** A layer creates the ExpressRequest: it derives Default. */
+  requestDefault?: boolean;
 }
 
 /** A WebSocketServer attached to the Express server, and its connection handler. */
@@ -131,7 +143,7 @@ export interface WsServer {
   after?: Comment[];
 }
 
-const SUPPORTED = "supported: app.use(middleware), app.get/post/put/patch/delete(path, handler), app.use(\"/api\", router) and a final app.listen(port)";
+const SUPPORTED = "supported: app.use(middleware), app.get/post/put/patch/delete(path, ...middleware, handler), app.use(\"/api\", router) and a final app.listen(port)";
 const DECLARATIONS = new Set(["FnDecl", "InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl"]);
 
 /**
@@ -161,6 +173,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     fail("create the application with const app = express();", decl.pos);
   const app: ExpressApp = { app: decl.name, decl, routes: [], handlers: new Map(), middleware: [],
     shared: new Map(), bodies: new WeakSet() };
+  const request = requestInterface(program);
+  if (request) app.request = request;
 
   const allowed = new Set<Expr>([init.callee]);
   const reserved = topLevelNames(program);
@@ -182,17 +196,18 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
 
   collectRouterRoutes(stmts, routers, allowed, removed);
 
-  const addRoute: AddRoute = (method, path, pathPos, handler, s, group, owner = entry) => {
+  const addRoute: AddRoute = (method, path, pathPos, handler, s, group, owner = entry, chain = []) => {
     const target = at(owner, () => handlerOf(handler, owner));
     const holder = target.scope as ExpressScope;
     const route = at(holder, () => lowerRoute(method, path, pathPos, target.arrow, app, holder, target.name, group, check => at(owner, check)));
+    const before = at(owner, () => lowerChain(chain, route, target.arrow.params[0]?.name, owner, holder, app));
     for (const name of route.shared) holder.used.set(name, [...(holder.used.get(name) ?? []), route]);
     route.fn.comments = [...target.comments ?? [], ...s.comments ?? []];
     if (!route.fn.comments.length) route.fn.comments = undefined;
     route.fn.after = target.after;
     target.ref?.handlers.push(route.fn);
     s.comments = undefined;
-    if (holder.entry) handlers.push(route.fn);
+    if (holder.entry) handlers.push(...before, route.fn);
     else holder.handlers.push({ fn: route.fn, before: target.ref?.fn ?? target.ref?.method?.decl ?? s });
     return route;
   };
@@ -207,7 +222,29 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     if (i < index) fail(`\`${app.app}\` is used before its declaration`, member.pos);
     if (app.listen) fail("app.listen must be the last statement", app.listen.pos);
     // app.use("/api", router), app.use(router): the router's routes, in their order.
-    if (member.property === "use" && mountRouter(call, s, name => modules.router(entry, name), allowed, addRoute)) {
+    const layers = (base: string, chain: Expr[], pos: number) => {
+      const fns = lowerUse(base, chain, pos, entry, app);
+      handlers.push(...fns);
+      app.middleware.push({ kind: "layer", layer: fns.at(-1)!.name, ...(s.comments && { comments: s.comments }) });
+      s.comments = undefined;
+    };
+    // app.use(base, router): the mount path is a string literal.
+    const [first] = call.args;
+    const last = call.args.at(-1);
+    if (member.property === "use" && call.args.length >= 2 && first?.kind === "Identifier" && top.has(first.name) &&
+        last?.kind === "Identifier" && (routers.has(last.name) || modules.router(entry, last.name)))
+      fail(`expected app.use("/path", ${last.name})`, call.pos);
+    if (member.property === "use" && mountRouter(call, s, name => modules.router(entry, name), allowed, addRoute, layers)) {
+      removed.add(s);
+      return;
+    }
+    // app.use(authenticate), app.use("/api", authenticate): a layer of the application.
+    if (member.property === "use" && isLayer(call, imports)) {
+      const [first, ...rest] = call.args;
+      const prefixed = first?.kind === "Literal" && typeof first.value === "string";
+      if (prefixed) parsePath(String(first.value), first.pos);
+      if (call.awaited || (prefixed && !rest.length)) fail("expected app.use(\"/path\", middleware)", call.pos);
+      layers(prefixed ? String(first.value) : "/", prefixed ? rest : call.args, call.pos);
       removed.add(s);
       return;
     }
@@ -231,13 +268,16 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     }
     const method = METHODS.find(m => m === member.property);
     if (!method) fail(`app.${member.property} is not supported yet`, member.pos, SUPPORTED);
-    const [path, handler] = call.args;
-    if (call.args.length !== 2 || call.awaited || call.typeArgs || path?.kind !== "Literal" || typeof path.value !== "string")
+    const [path, ...chain] = call.args;
+    const handler = chain.pop();
+    if (!handler || call.awaited || call.typeArgs || path?.kind !== "Literal" || typeof path.value !== "string")
       fail(`expected app.${method}("/path", (req, res) => { ... })`, call.pos);
-    addRoute(method, path.value, path.pos, handler!, s);
+    addRoute(method, path.value, path.pos, handler, s, undefined, entry, chain);
     call.args = [path];
   });
   if (!app.listen) fail("start the server at the end: app.listen(port);", decl.pos);
+  finishLayers(app);
+  dropUnusedRequest(program, app);
   for (const router of routers.values()) {
     if (!router.mounted) fail(`mount \`${router.decl.name}\` on the application`, router.decl.pos, `app.use("/api", ${router.decl.name});`);
     removed.add(router.decl);
@@ -299,6 +339,13 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   app.modules = modules.apps();
   app.files = new Set([...modules.scopes.keys()].filter(p => p !== path));
   ctx.express = app;
+}
+
+/** `app.use(authenticate)`: not express.json(), cors() or morgan() alone. */
+function isLayer(call: CallExpr, imports: ExpressImports): boolean {
+  const [only] = call.args;
+  return call.args.length !== 1 || only?.kind === "Identifier" || only?.kind === "ArrowExpr" || only?.kind === "Literal" ||
+    (only?.kind === "CallExpr" && only.callee.kind === "Identifier" && only.callee.name !== imports.cors && only.callee.name !== imports.morgan);
 }
 
 function middleware(arg: Expr, imports: ExpressImports, allowed: Set<Expr>): Middleware {
@@ -379,6 +426,8 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
   if (readsBody && !app.middleware.some(m => m.kind === "json"))
     fail("req.body needs app.use(express.json()) before the routes", pos);
 
+  // req.user: a field of the Express augmentation, set by middleware.
+  const fields = requestReads(body, req, app.request);
   const local = declaredNames(body.body);
   for (const p of arrow.params) local.add(p.name);
   const callees = new Set<Expr>();
@@ -407,7 +456,7 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
         top.get(e.target.name)!.init?.kind === "ArrayExpr")
       fail(`\`${e.target.name}\` is shared by the route handlers: modify it in place`, e.pos, `${e.target.name}.push(...), ${e.target.name}.splice(...)`);
     if (e.kind !== "Identifier") return;
-    if (e.name === req) fail("only req.params.<name> and req.body are supported", e.pos);
+    if (e.name === req && !fields.has(e)) fail("only req.params.<name> and req.body are supported", e.pos);
     if (e.name === res && !isResponseReceiver(e, body))
       fail("the response can only be used to send a reply", e.pos, "res.status(code), res.json(value), res.send(text)");
     if (local.has(e.name)) return;
@@ -447,7 +496,7 @@ export function literalType(e: Expr): TypeNode | undefined {
 }
 
 /** `res.json(...)`, `res.status(404).send(...)`: the identifier is the receiver of a response call. */
-function isResponseReceiver(id: Expr, body: Block): boolean {
+export function isResponseReceiver(id: Expr, body: Block): boolean {
   let found = false;
   forEachExpr(body, e => {
     if (e.kind === "MemberExpr" && e.object === id && RESPONSE_METHODS.has(e.property)) found = true;
@@ -480,7 +529,7 @@ function splitReturns(s: Stmt, res: string | undefined): Stmt[] {
   }
 }
 
-function sendsReply(e: Expr, res: string): boolean {
+export function sendsReply(e: Expr, res: string): boolean {
   if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || !RESPONSE_METHODS.has(e.callee.property)) return false;
   const object = e.callee.object;
   return (object.kind === "Identifier" && object.name === res) || sendsReply(object, res);
@@ -613,7 +662,7 @@ export function collectNames(node: unknown, out = new Set<string>()): Set<string
 }
 
 /** Visits statements, nested blocks included (not nested functions). */
-function forEachStmt(stmts: Stmt[], visit: (s: Stmt) => void): void {
+export function forEachStmt(stmts: Stmt[], visit: (s: Stmt) => void): void {
   const walk = (s: Stmt | undefined): void => {
     if (!s) return;
     visit(s);
@@ -631,7 +680,7 @@ function forEachStmt(stmts: Stmt[], visit: (s: Stmt) => void): void {
 }
 
 /** Variables declared by statements (nested blocks included, nested functions excluded). */
-function declaredNames(stmts: Stmt[]): Set<string> {
+export function declaredNames(stmts: Stmt[]): Set<string> {
   const out = new Set<string>();
   forEachStmt(stmts, s => {
     if (s.kind === "LetDecl") {

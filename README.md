@@ -397,7 +397,7 @@ Le même fichier tourne sous Node.js avec le vrai Express (`node --import tsx ex
 
 `tests/express.test.ts` lance chaque exemple sous Node.js (avec `NODE_ENV=production`) et en natif, puis compare statuts, en-têtes et corps, ainsi que les lignes de morgan.
 
-Il reste quelques différences. Le routage d'Axum distingue la casse et la barre finale : `/HELLO` et `/hello/` renvoient 404, alors qu'Express les accepte par défaut. Un `req.body` qui ne correspond pas au type déclaré renvoie 400, alors que Node.js garde l'objet tel quel. Les pages d'erreur sont celles du mode production, sans pile d'appels. Une réponse 204 n'a pas d'en-tête `content-length`, `ETag` n'est pas calculé, et le serveur écoute en IPv4 (`0.0.0.0`). `next()`, les autres middleware, `req.query`, `req.headers` et les autres méthodes de `res` restent hors périmètre, avec un diagnostic à la compilation. Voir [server.ts](examples/http/server.ts), [users.ts](examples/http/users.ts) et [api.ts](examples/db/api.ts) (API JSON sur PostgreSQL).
+Il reste quelques différences. Le routage d'Axum distingue la casse et la barre finale : `/HELLO` et `/hello/` renvoient 404, alors qu'Express les accepte par défaut. Un `req.body` qui ne correspond pas au type déclaré renvoie 400, alors que Node.js garde l'objet tel quel. Les pages d'erreur sont celles du mode production, sans pile d'appels. Une réponse 204 n'a pas d'en-tête `content-length`, `ETag` n'est pas calculé, et le serveur écoute en IPv4 (`0.0.0.0`). Les middleware et `next()` sont décrits [plus bas](#middleware-express). `req.query`, `req.headers` et les autres méthodes de `res` restent hors périmètre, avec un diagnostic à la compilation. Voir [server.ts](examples/http/server.ts), [users.ts](examples/http/users.ts) et [api.ts](examples/db/api.ts) (API JSON sur PostgreSQL).
 
 ### Routers et contrôleurs Express
 
@@ -424,7 +424,7 @@ app.listen(3000);
 - Un handler peut être une flèche écrite sur place, une fonction du fichier (`router.get("/", health)`) ou une méthode de contrôleur : une méthode d'instance (`productsController.list`, avec `const productsController = new ProductsController();`) ou une méthode statique (`ProductsController.count`). Les méthodes peuvent être `async`. Express appelle la méthode sans son objet, donc `this` y est refusé, et un contrôleur ne contient que des méthodes. Chaque handler devient une `async fn` nommée d'après la fonction (`health`, `products_controller_list`). Une fonction donnée à deux routes est copiée pour chacune. La fonction, la méthode, l'instance et la classe disparaissent du code Rust quand plus rien ne les utilise, et leurs commentaires passent sur le handler.
 - Les paramètres peuvent être typés avec `Request` et `Response` importés d'express (ou `express.Request`). Ces types ne servent qu'aux paramètres des handlers.
 
-Voir [router.ts](examples/http/router.ts), comparé à Node.js par `tests/router.test.ts`. Les middleware de router (`router.use`), `next()` et les paramètres dans le chemin de montage ne sont pas encore pris en charge.
+Voir [router.ts](examples/http/router.ts), comparé à Node.js par `tests/router.test.ts`. Les paramètres dans le chemin de montage ne sont pas encore pris en charge. Les middleware de route et `router.use` sont décrits dans [Middleware Express](#middleware-express).
 
 ### Express en plusieurs fichiers
 
@@ -472,6 +472,106 @@ Le fichier d'entrée écrit `import routes from "./routes";` puis `app.use("/api
 - Une interface sérialisée par `res.json` ou décodée depuis `req.body` doit être déclarée dans le module du handler, comme pour `JSON.parse`.
 
 Voir [shop/server.ts](examples/http/shop/server.ts), comparé à Node.js par `tests/expressModules.test.ts`.
+
+### Middleware Express
+
+```ts
+import express, { type NextFunction, type Request, type Response } from "express";
+
+interface AuthUser {
+  id: int;
+  name: string;
+  role: string;
+}
+
+// Les champs que les middleware ajoutent à la requête.
+declare global {
+  namespace Express {
+    interface Request {
+      user?: AuthUser;
+    }
+  }
+}
+
+function authenticate(req: Request, res: Response, next: NextFunction): void {
+  req.user = { id: 1, name: "Ada", role: "editor" };
+  next();
+}
+
+function requireRole(role: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (req.user!.role !== role) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+    next();
+  };
+}
+
+const app = express();
+app.get("/editor", authenticate, requireRole("editor"), (req, res) => {
+  res.send(`Welcome, ${req.user!.name}`);
+});
+app.listen(3000);
+```
+
+Rust généré (extrait) :
+
+```rust
+struct ExpressRequest {
+    user: Option<AuthUser>,
+}
+
+fn authenticate(req: &mut ExpressRequest) -> bool {
+    req.user = Some(AuthUser { id: 1, name: String::from("Ada"), role: String::from("editor") });
+    true
+}
+
+fn require_role(role: &str, req: &ExpressRequest, res: &mut crate::ExpressResponse) -> bool {
+    if req.user.as_ref().expect("TypeError: ...").role != role {
+        res.status(403).json(&serde_json::json!({ "message": "Forbidden" }));
+        return false;
+    }
+    true
+}
+
+async fn get_editor() -> ExpressResponse {
+    let mut res = ExpressResponse::new();
+    let mut req: ExpressRequest = ExpressRequest { user: None };
+    if !authenticate(&mut req) {
+        return res;
+    }
+    if !require_role("editor", &req, &mut res) {
+        return res;
+    }
+    // ...
+}
+```
+
+- Les middleware se placent entre le chemin et le handler d'une route, dans l'application ou dans un router : `router.get("/x", authenticate, requireRole("admin"), ctrl.list)`. Un middleware est une fonction du fichier `(req, res, next)`, une flèche écrite sur place, ou l'appel d'une fabrique avec des arguments littéraux (`requireRole("admin")`, une fonction qui fait `return (req, res, next) => { ... };`). Il peut être `async`.
+- Chaque middleware devient une fonction qui renvoie `true` là où il appelle `next()` et `false` là où il s'arrête. Le handler les appelle dans l'ordre et renvoie la réponse dès que l'un d'eux s'arrête. Une fabrique devient une seule fonction, ses paramètres en premier. Une flèche écrite sur place devient une fonction nommée d'après le handler (`get_guest_middleware`). `req` et `res` ne sont passés qu'aux middleware qui les utilisent, en `&` ou `&mut` selon qu'ils les modifient.
+- `next()` s'écrit à la fin du middleware, ou `return next();` n'importe où. `return;`, `return res.status(403).json(...)` ou la fin du middleware arrêtent la requête. `next(error)` n'est pas encore pris en charge.
+- Les champs de la requête se déclarent avec l'augmentation standard d'Express (`declare global { namespace Express { interface Request { ... } } }`), tous optionnels, dans le fichier de l'application. Elle devient la struct `ExpressRequest`, créée vide pour chaque requête. Les middleware et les handlers lisent et modifient ces champs (`req.user = ...`, `req.user!.id`). `x!.champ` devient `x.as_ref().expect(...)`, qui s'arrête comme le `TypeError` de Node.js quand la valeur manque (Node.js répond alors 500, le serveur natif ferme la connexion).
+- Un middleware n'utilise pas encore les variables partagées, `req.params`, `req.body` ni les en-têtes de la requête (étape P1c).
+
+Voir [middleware.ts](examples/http/middleware.ts), comparé à Node.js par `tests/middleware.test.ts`.
+
+#### Middleware d'application et de router
+
+```ts
+app.use(express.json());
+app.use(tagVisit);                       // toutes les requêtes
+app.use("/api", authenticate, api);      // les requêtes sous /api, puis le router
+app.use("/admin", authenticate, requireRole("admin"));
+
+const api = express.Router();
+api.use(requireRole("editor"));          // les requêtes qui entrent dans le router
+```
+
+- `app.use(middleware)`, `app.use("/api", middleware...)`, `app.use("/api", middleware..., router)` et `router.use(middleware)` deviennent chacun une couche Axum (`.layer(from_fn(authenticate_layer))`), dans l'ordre d'Express, `express.json()`, `cors()` et `morgan()` compris. Comme dans Express, la couche s'applique à toutes les requêtes sous son chemin (`/api`, `/api/...`, sans distinguer la casse), y compris les chemins inconnus et les méthodes sans route (404), et `OPTIONS`. Un `router.use` s'applique sous le chemin de montage du router.
+- La couche remplit l'`ExpressRequest` de la requête et la passe au handler par les extensions de la requête Axum : le handler la reçoit avec `ExpressLocals(req): ExpressLocals<ExpressRequest>`. `ExpressRequest` dérive alors `Clone` et `Default`. Les middleware de route s'exécutent après les couches.
+- Un middleware d'application se déclare avant les routes qu'il couvre (Express ne l'applique qu'aux routes déclarées après lui), et un `router.use` avant les routes de son router. `router.use("/chemin", ...)`, les middleware des modules importés et `router.use` dans un module ne sont pas encore pris en charge.
+
+Voir [layers.ts](examples/http/layers.ts), comparé à Node.js par `tests/layers.test.ts`.
 
 ### WebSockets avec ws
 

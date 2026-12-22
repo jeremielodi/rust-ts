@@ -204,7 +204,7 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   if (member) return member.info.members.has(member.member) ? enumTy(member.owner) : UNKNOWN;
   const narrowed = narrowedFieldInfo(e, ctx);
   if (narrowed) return narrowed.ty;
-  const objTy = inferType(e.object, ctx);
+  const objTy = e.nonNull ? nonNullType(e, ctx) : inferType(e.object, ctx);
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
   if (objTy.name === ERROR.name) return errorMemberType(e.property, e.pos);
   if (isWs(objTy)) return wsMemberType(e.property, e.pos);
@@ -218,6 +218,13 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   const collection = collectionMemberType(objTy, e.property);
   if (collection) return collection;
   return fieldType(objTy, e.property, ctx);
+}
+
+/** `x!.field`: the type of the optional object once set. */
+function nonNullType(e: MemberExpr, ctx: Ctx): Ty {
+  const t = inferType(e.object, ctx);
+  if (t.name !== "Option") fail("the non-null assertion ! applies to an optional value", e.object.pos, "remove the !");
+  return t.args[0]!;
 }
 
 function constructorInstance(e: Extract<Expr, { kind: "NewExpr" }>, ctx: Ctx, validate = false, expected?: Ty) {
@@ -786,8 +793,10 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   if (e.object.kind === "Identifier" && !ctx.lookup(e.object.name) && ctx.types.has(e.object.name)) {
     fail(`\`${e.object.name}.${e.property}\`: static fields are not supported`, e.pos, "use a `static` method");
   }
-  const objTy = inferType(e.object, ctx);
-  const obj = wrap(e.object, ctx, ATOM);
+  const objTy = e.nonNull ? nonNullType(e, ctx) : inferType(e.object, ctx);
+  // req.user!.id: TypeError in Node when the value is not set.
+  const obj = e.nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` +
+    `.expect("TypeError: Cannot read properties of undefined (reading '${e.property}')")` : wrap(e.object, ctx, ATOM);
   if (objTy.name === RESPONSE.name || objTy.name === ERROR.name) {
     memberType(e, ctx);
     return obj + "." + e.property;
