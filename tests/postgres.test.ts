@@ -1,5 +1,5 @@
-import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,6 +59,16 @@ describe("pg queries", () => {
     expect(p.rust).toContain("drop(client);");
   });
 
+  it("shares a pool between main and async Express handlers without a lock", () => {
+    const p = compileProject(readFileSync("examples/db/api.ts", "utf8"), "api.ts");
+    expect(p.rust).toMatch(/static POOL: LazyLock<sqlx::PgPool> = LazyLock::new\(\|\| crate::rust_ts_pg_pool\(/);
+    expect(p.rust).toContain("static SERVED: LazyLock<tokio::sync::Mutex<i32>> = LazyLock::new(|| tokio::sync::Mutex::new(0));");
+    expect(p.rust).toContain("async fn get_books() -> ExpressResponse {\n    let pool = &*POOL;");
+    expect(p.rust).toContain("    drop(served_guard);\n    let result = crate::RustTsPgResult::rows(");
+    expect(p.rust).toContain("pub async fn rust_ts_async_main() {\n    let pool = &*POOL;");
+    expect(p.rust).toContain('#[derive(serde::Serialize, sqlx::FromRow)]\nstruct Book {');
+  });
+
   it("binds optional values as nullable parameters", () => {
     const p = compileMain('  const email: Option<string> = None;\n  const age: Option<int> = Some(3);\n  await pool.query("INSERT INTO people (email, age) VALUES ($1, $2)", [email, age]);');
     expect(p.rust).toContain(".bind(email.as_deref()).bind(age).execute(&pool).await");
@@ -110,6 +120,7 @@ describe.skipIf(!hasRustc() || !hasDocker())("pg: Node and native", () => {
   const container = `rust-ts-pg-test-${process.pid}`;
   const exe = (name: string) => join(dir, process.platform === "win32" ? name + ".exe" : name);
   let url = "";
+  let apiPorts = { native: 0, node: 0 };
 
   const freePort = () => new Promise<number>(resolve => {
     const server = createServer().listen(0, "127.0.0.1", () => {
@@ -141,12 +152,22 @@ describe.skipIf(!hasRustc() || !hasDocker())("pg: Node and native", () => {
     // The program sees its own arguments, as in `node users.ts <url>`.
     writeFileSync(join(dir, "run.mjs"), "const [file] = process.argv.splice(2, 1);\nconst m = await import(file);\nawait m.main();\n");
     writeFileSync(join(dir, "mismatch.ts"), 'import pg from "pg";\ninterface Row {\n  id: string;\n}\nexport async function main(): Promise<void> {\n  const pool = new pg.Pool({ connectionString: process.argv[2] });\n  const result = await pool.query("SELECT 1 AS id");\n  const rows = result.rows as Row[];\n  console.log(rows.length);\n}\n');
-    const builds = await Promise.all([build("users", "examples/db/users.ts"), build("books", "examples/db/books.ts"), build("mismatch", join(dir, "mismatch.ts"))]);
+    apiPorts = { native: await freePort(), node: await freePort() };
+    const api = readFileSync("examples/db/api.ts", "utf8");
+    writeFileSync(join(dir, "api-native.ts"), api.replace("app.listen(3000", `app.listen(${apiPorts.native}`));
+    writeFileSync(join(dir, "api-node.ts"), api.replace("app.listen(3000", `app.listen(${apiPorts.node}`));
+    const builds = await Promise.all([build("users", "examples/db/users.ts"), build("books", "examples/db/books.ts"),
+      build("mismatch", join(dir, "mismatch.ts")), build("api", join(dir, "api-native.ts"))]);
     for (const b of builds) expect(b.stderr).not.toMatch(/warning/);
     await waitForPostgres();
   }, 900000);
 
   afterAll(async () => {
+    await Promise.all(servers.map(server => new Promise(resolve => {
+      if (server.exitCode !== null) return resolve(null);
+      server.once("exit", resolve);
+      server.kill();
+    })));
     await run("docker", ["rm", "-f", container]).catch(() => {});
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
@@ -170,6 +191,65 @@ describe.skipIf(!hasRustc() || !hasDocker())("pg: Node and native", () => {
     expect(native).toBe(node);
     expect(native).toContain("1 Dune Herbert 4.75\n2 Anonymous unknown 4.5\n");
   }, 60000);
+
+  const servers: ChildProcess[] = [];
+  // Starts a server and waits for the line printed by app.listen's callback.
+  function start(command: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<ChildProcess> {
+    const child = spawn(command, args, { env: { ...process.env, ...env } });
+    servers.push(child);
+    let log = "";
+    return new Promise((resolve, reject) => {
+      child.stdout!.on("data", chunk => {
+        log += chunk;
+        if (log.includes("listening")) resolve(child);
+      });
+      child.stderr!.on("data", chunk => { log += chunk; });
+      child.on("exit", code => reject(new Error(`server exited with ${code}: ${log}`)));
+    });
+  }
+
+  async function request(port: number, method: string, path: string, body?: string) {
+    const headers = body ? { "content-type": "application/json" } : undefined;
+    const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers, body });
+    const kept = [...r.headers].filter(([k]) => !["date", "connection", "keep-alive", "etag"].includes(k));
+    return { status: r.status, headers: Object.fromEntries(kept), body: await r.text() };
+  }
+
+  it("serves async Express handlers that await pg queries like Node", async () => {
+    // One database each: both servers recreate their table.
+    await run("docker", ["exec", container, "psql", "-h", "127.0.0.1", "-U", "postgres", "-c", "CREATE DATABASE api_native", "-c", "CREATE DATABASE api_node"]);
+    const base = url.slice(0, url.lastIndexOf("/") + 1);
+    const [native, node] = await Promise.all([
+      start(exe("api"), [base + "api_native"]),
+      start(process.execPath, ["--import", "tsx", join(dir, "run.mjs"), pathToFileURL(join(dir, "api-node.ts")).href, base + "api_node"],
+        { NODE_ENV: "production", NODE_PATH: join(process.cwd(), "node_modules") }),
+    ]);
+    const compare = async (method: string, path: string, body?: string) => {
+      const [a, b] = await Promise.all([request(apiPorts.native, method, path, body), request(apiPorts.node, method, path, body)]);
+      expect(a, `${method} ${path}`).toEqual(b);
+      return a;
+    };
+    expect((await compare("GET", "/books")).body).toBe('[{"id":1,"title":"Dune","year":1965},{"id":2,"title":"Neuromancer","year":1984}]');
+    expect((await compare("GET", "/books/2")).body).toBe('{"id":2,"title":"Neuromancer","year":1984}');
+    expect((await compare("GET", "/books/9")).status).toBe(404);
+    await compare("GET", "/books/abc");
+    expect((await compare("POST", "/books", '{"title":"Hyperion","year":1989}')).status).toBe(201);
+    await compare("POST", "/books", '{"title":');
+    await compare("GET", "/nope");
+    // Concurrent requests: each handler unlocks `served` while it waits for PostgreSQL.
+    await Promise.all(Array.from({ length: 20 }, () => compare("GET", "/books")));
+    expect((await compare("GET", "/stats")).body).toBe('{"served":25}');
+
+    // An SQL error in an async handler stops the server, as with Express 4.
+    const exited = (child: ChildProcess) => new Promise<number | null>(resolve => {
+      if (child.exitCode !== null) resolve(child.exitCode);
+      else child.once("exit", resolve);
+    });
+    for (const child of [native, node]) child.removeAllListeners("exit");
+    const exits = [native, node].map(exited);
+    await Promise.all([apiPorts.native, apiPorts.node].map(port => fetch(`http://127.0.0.1:${port}/broken`).catch(() => undefined)));
+    expect(await Promise.all(exits)).toEqual([1, 1]);
+  }, 120000);
 
   it("stops with a clear error when a column does not fit its field", async () => {
     const error = await run(exe("mismatch"), [url]).then(() => undefined, (e: { code: number; stderr: string }) => e);

@@ -165,9 +165,10 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
   return { typeParams };
 }
 
-function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
+function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, asyncArrow = false): { params: Param[]; returnType: TypeNode | undefined } {
   if (n.typeParameters && n.type !== "FunctionDeclaration") fail(n, "declare type parameters on a function or class");
-  if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration")))
+  // An async arrow is checked by the code generator: only route handlers may be async.
+  if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration" && !asyncArrow)))
     fail(n, "async methods, async callbacks and generators are not supported yet");
   const seen = new Set<string>();
   let optional = false;
@@ -545,10 +546,13 @@ class Lowering {
   }
 
   private arrow(n: O.ArrowFunctionExpression): ArrowExpr {
+    if (n.async && n !== this.routeHandler)
+      fail(n, "async callbacks are not supported yet", "only route handlers can be async: app.get(path, async (req, res) => { ... })");
+    this.routeHandler = undefined;
     const comments = this.comments.take(n.start);
-    const sig = signature(n);
+    const sig = signature(n, undefined, true);
     const body = n.body.type === "BlockStatement" ? this.block(n.body) : this.expr(n.body);
-    return { kind: "ArrowExpr", ...sig, body, comments, pos: n.start };
+    return { kind: "ArrowExpr", ...(n.async && { async: true }), ...sig, body, comments, pos: n.start };
   }
 
   private match(n: O.CallExpression): MatchExpr {
@@ -596,6 +600,9 @@ class Lowering {
     }
     return { kind: "MatchExpr", subject, arms, pos: n.start, endComments: this.comments.take(object.end - 1) };
   }
+
+  /** The argument that may be an async arrow: a route handler. */
+  private routeHandler?: O.Node;
 
   private arguments(args: O.Argument[]): Expr[] {
     return args.map(a => a.type === "SpreadElement" ? unsupported(a)
@@ -673,7 +680,15 @@ class Lowering {
             fail(n, "a contract must be at the start of the function body");
         }
         const callee = this.expr(n.callee);
+        // app.get("/path", async (req, res) => ...): the only place for an async arrow.
+        const [path, handler] = n.arguments;
+        const route = n.callee.type === "MemberExpression" && !n.callee.computed && n.callee.property.type === "Identifier" &&
+          ["get", "post", "put", "patch", "delete"].includes(n.callee.property.name) && n.arguments.length === 2 &&
+          path?.type === "Literal" && typeof path.value === "string";
+        const outer = this.routeHandler;
+        this.routeHandler = route ? handler : undefined;
         const args = this.arguments(n.arguments);
+        this.routeHandler = outer;
         const last = args.at(-1);
         if (last?.kind === "ArrowExpr") last.after = this.comments.take(n.end - 1);
         return { kind: "CallExpr", callee, args, pos,

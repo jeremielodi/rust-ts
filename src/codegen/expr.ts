@@ -1346,6 +1346,7 @@ function closureSig(t: Ty): FnSig | undefined {
 }
 
 export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty): string {
+  if (arrow.async) fail("async callbacks are not supported yet", arrow.pos, "only route handlers can be async: app.get(path, async (req, res) => { ... })");
   const sig = expected && closureSig(expected);
   const types = sig ? sig.params.map(p => p.ty) : arrow.params.map(p =>
     p.type ? resolveType(p.type, ctx.types) : fail("annotate the closure parameter " + p.name, p.pos));

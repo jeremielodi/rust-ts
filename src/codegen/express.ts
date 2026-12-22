@@ -27,12 +27,24 @@ export interface Middleware {
   comments?: import("../ast.js").Comment[];
 }
 
-/** A top-level variable used by route handlers: a static behind a Mutex. */
+/**
+ * A top-level variable used by route handlers: a static, behind a Mutex when a
+ * handler modifies it.
+ */
 export interface Shared {
   name: string;
   staticName: string;
   decl: LetDecl;
   type: TypeNode;
+  /** A `const` also used outside the handlers (`await pool.query(...)` in main): its declaration stays. */
+  kept: boolean;
+  /** No Mutex: no handler modifies it (known once the handlers are analyzed). */
+  readOnly?: boolean;
+  /**
+   * A Tokio Mutex: an async handler unlocks it during its awaits. Its guard can stay in
+   * scope across an await (rustc ignores drop() when checking that a future is Send).
+   */
+  asyncLock?: boolean;
 }
 
 export interface Route {
@@ -147,17 +159,19 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   checkOverlaps(app);
 
   // Variables of handlers become statics, in declaration order.
+  const outside = new Set<string>();
+  forEachExpr(main.body, e => { if (e.kind === "Identifier") outside.add(e.name); });
   for (const [name, shared] of top) {
     const routes = used.get(name);
     if (!routes) continue;
     if (!shared.init) fail(`initialize \`${name}\`: the route handlers share it`, shared.pos);
     const type = shared.type ?? literalType(shared.init);
     if (!type) fail(`annotate the type of \`${name}\`: the route handlers share it`, shared.pos, `const ${name}: Type = ...;`);
-    const async = routes.find(r => r.fn.async);
-    if (async) fail(`an async route handler cannot use the shared variable \`${name}\` yet`, async.fn.pos);
-    stmts.splice(stmts.indexOf(shared), 1);
+    // A constant (a pg pool...) can also serve main, before app.listen.
+    const kept = outside.has(name) && !shared.mutable;
+    if (!kept) stmts.splice(stmts.indexOf(shared), 1);
     const staticName = rustName(name).replace(/^r#/, "").toUpperCase();
-    app.shared.set(name, { name, staticName, decl: shared, type });
+    app.shared.set(name, { name, staticName, decl: shared, type, kept });
   }
   for (const route of app.routes) {
     route.shared.sort((a, b) => top.get(a)!.pos - top.get(b)!.pos);
@@ -171,8 +185,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     if (e.name === app.app) fail(`\`${app.app}\` can only declare middleware and routes, then listen`, e.pos, SUPPORTED);
     if (e.name === express) fail("express can only create the application and express.json()", e.pos);
     if (names.has(e.name)) fail(`${e.name}() can only be used in app.use(...)`, e.pos);
-    if (app.shared.has(e.name)) fail(`\`${e.name}\` is shared by the route handlers: only they can use it`, e.pos,
-      "initialize it in its declaration");
+    if (app.shared.has(e.name) && !app.shared.get(e.name)!.kept)
+      fail(`\`${e.name}\` is shared by the route handlers: only they can use it`, e.pos, "initialize it in its declaration, or declare it with const");
   });
   for (const s of program.body) {
     if (s !== main && s.kind === "FnDecl" && !app.handlers.has(s)) forEachExpr(s.body, e => {
@@ -306,8 +320,9 @@ function typeRef(name: string, pos: number): TypeNode {
   return { kind: "TypeRef", name, args: [], pos };
 }
 
-/** `let count = 0;` → int: the type of a shared variable initialized by a literal. */
+/** `let count = 0;` → int: the type of a shared variable initialized by a literal or a pg pool. */
 function literalType(e: Expr): TypeNode | undefined {
+  if (e.kind === "NewExpr" && e.className === "pg:Pool") return typeRef("pg:Pool", e.pos);
   const value = e.kind === "UnaryExpr" && e.op === "-" ? e.operand : e;
   if (value.kind !== "Literal") return;
   if (value.litKind === "string") return typeRef("string", e.pos);

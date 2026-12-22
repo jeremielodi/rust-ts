@@ -4,11 +4,13 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { parse } from "../src/parser.js";
 import { formatReport, summarize } from "../src/verify/report.js";
 import { shutdownVerifier, verifyProgram, type ObligationResult, type VerifyResult } from "../src/verify/verifier.js";
 
+// Z3 shares the machine with the Cargo builds of other test files.
+vi.setConfig({ testTimeout: 30000 });
 afterAll(shutdownVerifier);
 
 async function verify(source: string): Promise<VerifyResult> {

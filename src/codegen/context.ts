@@ -129,6 +129,18 @@ export function switchCovers(s: SwitchStmt, ctx: Ctx): boolean {
   return [...info.members.keys()].every(m => covered.has(m));
 }
 
+/** A shared variable of an async route handler, locked between awaits. */
+export interface HandlerGuard {
+  /** `USERS.lock().await` */
+  lock: string;
+  /** Rust names of the MutexGuard and of the reference to its value. */
+  guard: string;
+  alias: string;
+  mutated: boolean;
+  copy: boolean;
+  ty: Ty;
+}
+
 export interface VarInfo {
   mode?: ParamInfo["mode"];
   rustName: string;
@@ -172,6 +184,10 @@ export class Ctx {
   express?: import("./express.js").ExpressApp;
   /** Inside a route handler: `return;` gives back this response. */
   handlerResponse?: string;
+  /** Async route handler: shared variables locked between awaits, as in Node (see lockShared). */
+  handlerGuards?: Map<string, HandlerGuard>;
+  /** For each statement: the shared variables used until the next await of its block. */
+  guardSegments?: WeakMap<Stmt, string[]>;
   initializer?: string;
   startup?: string;
   readonly derives = new Map<string, Set<string>>();

@@ -75,6 +75,38 @@ describe("Express routes", () => {
     expect(p.rust).not.toMatch(/fn main\(\) \{\n\s+let (hits|names)/);
   });
 
+  it("awaits in async handlers", () => {
+    const p = compileApp('app.get("/n", async (req, res) => {\n  const n = await count();\n  res.json(n);\n});', "async function count(): Promise<int> {\n  return 2;\n}\n");
+    expect(p.rust).toContain("async fn get_n() -> ExpressResponse {\n    let mut res = ExpressResponse::new();\n    let n = count().await;\n    res.json(&n);");
+  });
+
+  it("shares read-only variables without a Mutex", () => {
+    const p = compileApp('const greeting = "hello";\nconst limit = 3;\napp.get("/", (req, res) => res.send(`${greeting} ${limit}`));');
+    expect(p.rust).toContain('static GREETING: LazyLock<String> = LazyLock::new(|| String::from("hello"));');
+    expect(p.rust).toContain("static LIMIT: LazyLock<i32> = LazyLock::new(|| 3);");
+    expect(p.rust).toContain("    let greeting = &*GREETING;\n    let limit = *LIMIT;");
+    expect(p.rust).not.toContain("Mutex");
+  });
+
+  it("unlocks shared variables during the awaits of a handler, as Node runs other requests", () => {
+    const p = compileApp('let hits = 0;\nlet names: string[] = [];\napp.get("/", async (req, res) => {\n  hits += 1;\n  const label = `visit ${hits}`;\n  const n = await count();\n  names.push(label);\n  res.json({ hits: hits, n: n, names: names });\n});\napp.get("/hits", (req, res) => res.json(hits));',
+      "async function count(): Promise<int> {\n  return 2;\n}\n");
+    expect(p.rust).toContain("static HITS: LazyLock<tokio::sync::Mutex<i32>> = LazyLock::new(|| tokio::sync::Mutex::new(0));");
+    expect(p.rust).toContain([
+      "    let mut hits_guard = HITS.lock().await;", "    let hits = &mut *hits_guard;", "    *hits += 1;",
+      '    let label = format!("visit {}", *hits);', "    drop(hits_guard);", "    let n = count().await;",
+      "    let mut hits_guard = HITS.lock().await;", "    let hits = &mut *hits_guard;",
+      "    let mut names_guard = NAMES.lock().await;", "    let names = &mut *names_guard;", "    names.push(label);",
+    ].join("\n"));
+    // A handler without await keeps its variables locked from start to end.
+    expect(p.rust).toContain("async fn get_hits() -> ExpressResponse {\n    let hits = HITS.lock().await;");
+  });
+
+  it("finds the shared variables of a handler by name, whatever their order of use", () => {
+    const p = compileApp('let first = 0;\nlet second: string[] = [];\napp.get("/", (req, res) => {\n  second.push("x");\n  first += 1;\n  res.json(second);\n});');
+    expect(p.rust).toContain("    let mut first = FIRST.lock().unwrap();\n    let mut second_guard = SECOND.lock().unwrap();\n    let second = &mut *second_guard;");
+  });
+
   it("narrows an Option with `if (!x)` into let-else, also outside Express", () => {
     const p = compileProject("function first(values: int[]): int {\n  const found = values.find(v => v > 1);\n  if (!found) {\n    return -1;\n  }\n  return found * 2;\n}\nconsole.log(first([1, 5]));\n");
     expect(p.rust).toMatch(/let Some\(found\) = values\.iter\(\)\.find\([^]*\)\.copied\(\) else \{\n        return -1;\n    \};\n    found \* 2/);
@@ -103,10 +135,15 @@ describe("Express diagnostics", () => {
     ['app.get("/", (req, res) => res.send(5));', /res.send expects a string/],
     ['app.get("/", (req, res) => res.json(new Map<string, int>()));', /turns a Map or a Set into \{\}/],
     ['app.get("/:id", (req, res) => res.send(req.params.name));', /`name` is not a parameter of \/:id/],
-    ['const items: int[] = [];\nconsole.log(items.length);\napp.get("/", (req, res) => res.json(items));', /shared by the route handlers: only they can use it/],
+    ['let items: int[] = [];\nconsole.log(items.length);\napp.get("/", (req, res) => res.json(items));', /shared by the route handlers: only they can use it/],
+    ['const items: int[] = [];\nconsole.log(items.length);\napp.get("/", (req, res) => {\n  items.push(1);\n  res.json(items);\n});', /`items` is modified, so only the route handlers can use it/],
+    ['let users: User[] = [];\napp.get("/", async (req, res) => {\n  users.push(await load());\n  res.json(users);\n});', /this await is in a statement that uses the shared variable `users`/],
+    ['let users: User[] = [];\napp.get("/", async (req, res) => {\n  for (const u of users) {\n    await load();\n  }\n  users.push({ id: 2, name: "b" });\n  res.send("x");\n});', /its condition cannot use the shared variable `users`/],
+    ['let hits = 0;\napp.get("/", async (req, res) => {\n  if (hits > 1) {\n    await load();\n  }\n  hits += 1;\n  res.send("x");\n});', /its condition cannot use the shared variable `hits`/],
+    ['const doubled = [1, 2].map(async x => x * 2);\napp.get("/", (req, res) => res.send("x"));', /async callbacks are not supported yet/],
     ['if (true) {\n  const n = 1;\n}\napp.get("/", (req, res) => res.json(n));', /declared in a nested block/],
   ])("diagnoses %s", (body, message) => {
-    expect(() => compileApp(body, users + "function reply(x: int): void {}\n")).toThrow(message);
+    expect(() => compileApp(body, users + "function reply(x: int): void {}\nasync function load(): Promise<User> {\n  return { id: 1, name: \"a\" };\n}\n")).toThrow(message);
   });
 
   it("requires app.listen as the last statement", () => {

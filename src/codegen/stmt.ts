@@ -14,7 +14,7 @@ import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatc
 import { F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, ty, type Ty } from "./types.js";
 import { isThreadType } from "./threads.js";
 import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
-import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route } from "./express.js";
+import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route, type Shared } from "./express.js";
 import { emitClosure } from "./expr.js";
 import { recordResult } from "./postgres.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
@@ -442,22 +442,34 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
     args.push(`${app.bodyVar}: ExpressBody`);
   }
   out.line(`async fn ${rustName(fn.name)}(${args.join(", ")}) -> ExpressResponse {`);
-  // Shared variables stay locked during the handler, which runs whole as in Node.
-  route.shared.forEach((name, i) => {
-    const param = sig.params[route.params.length + i]!;
+  // A handler without await runs whole, as in Node: its shared variables stay locked.
+  // With awaits, lockShared locks them between two awaits.
+  const waits = hasAwait(fn.body.body);
+  route.shared.forEach(name => {
+    const param = sharedParam(route, name, ctx);
     const shared = app.shared.get(name)!;
     const rn = rustName(name);
     const mutated = ctx.mutated.has(param);
-    if (isCopy(param.ty)) {
-      out.line(`    let ${mutated ? "mut " : ""}${rn} = ${shared.staticName}.lock().unwrap();`);
+    if (shared.readOnly) {
+      out.line(isCopy(param.ty) ? `    let ${rn} = *${shared.staticName};` : `    let ${rn} = &*${shared.staticName};`);
+      ctx.declare(name, { rustName: rn, ty: param.ty, mutable: false, ...(!isCopy(param.ty) && { mode: "ref" as const }) });
+    } else if (waits) {
+      ctx.handlerGuards ??= new Map();
+      ctx.handlerGuards.set(name, { lock: lockCall(shared), guard: ctx.freshName(rn + "_guard"), alias: rn,
+        mutated, copy: isCopy(param.ty), ty: param.ty });
+      // Locked by lockShared before its first use.
+      ctx.declare(name, { rustName: rn, ty: param.ty, mutable: true });
+    } else if (isCopy(param.ty)) {
+      out.line(`    let ${mutated ? "mut " : ""}${rn} = ${lockCall(shared)};`);
       ctx.declare(name, { rustName: "*" + rn, ty: param.ty, mutable: true });
     } else {
       const guard = ctx.freshName(rn + "_guard");
-      out.line(`    let ${mutated ? "mut " : ""}${guard} = ${shared.staticName}.lock().unwrap();`);
+      out.line(`    let ${mutated ? "mut " : ""}${guard} = ${lockCall(shared)};`);
       out.line(`    let ${rn} = &${mutated ? "mut " : ""}*${guard};`);
       ctx.declare(name, { rustName: rn, ty: param.ty, mutable: true, mode: mutated ? "mut" : "ref" });
     }
   });
+  if (ctx.handlerGuards) ctx.guardSegments = guardSegments(fn.body.body, ctx.handlerGuards, ctx);
   let used = false;
   if (route.res) forEachExpr(fn.body, e => { if (e.kind === "Identifier" && e.name === route.res) used = true; });
   const res = used ? rustName(route.res!) : "ExpressResponse::new()";
@@ -470,6 +482,8 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
     emitBody(fn.body, UNIT, fn.name, fn.pos, out, ctx, []);
   } finally {
     ctx.handlerResponse = undefined;
+    ctx.handlerGuards = undefined;
+    ctx.guardSegments = undefined;
     app.bodyVar = undefined;
     ctx.inAsync = false;
     ctx.popScope();
@@ -484,18 +498,147 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
 /** `const users: User[] = [];` used by handlers → `static USERS: LazyLock<Mutex<Vec<User>>>`. */
 function emitSharedStatics(app: ExpressApp, out: Out, ctx: Ctx): void {
   if (!app.shared.size) return;
+  // Without a Mutex when no handler modifies it (a pg pool, settings...).
+  for (const shared of app.shared.values()) {
+    shared.readOnly = !(shared.kept && ctx.mutated.has(shared.decl)) &&
+      app.routes.every(r => !r.shared.includes(shared.name) || !ctx.mutated.has(sharedParam(r, shared.name, ctx)));
+    shared.asyncLock = !shared.readOnly && app.routes.some(r => r.shared.includes(shared.name) && hasAwait(r.fn.body.body));
+  }
   const lazy = imported("LazyLock", "std::sync::LazyLock", ctx);
-  const mutex = imported("Mutex", "std::sync::Mutex", ctx);
+  const mutex = [...app.shared.values()].some(s => !s.readOnly && !s.asyncLock) ? imported("Mutex", "std::sync::Mutex", ctx) : "";
   for (const shared of app.shared.values()) {
     const t = resolveType(shared.type, ctx.types);
     ctx.pushScope();
     const init = emitOwned(shared.decl.init!, ctx, t);
     ctx.popScope();
-    out.comments(shared.decl.comments);
-    out.line(`static ${shared.staticName}: ${lazy}<${mutex}<${renderType(t, ctx.uses)}>> = ${lazy}::new(|| ${mutex}::new(${init}));`);
-    out.comments(shared.decl.after);
+    if (!shared.kept) out.comments(shared.decl.comments);
+    const type = renderType(t, ctx.uses);
+    const lock = shared.asyncLock ? "tokio::sync::Mutex" : mutex;
+    out.line(shared.readOnly ? `static ${shared.staticName}: ${lazy}<${type}> = ${lazy}::new(|| ${init});`
+      : `static ${shared.staticName}: ${lazy}<${lock}<${type}>> = ${lazy}::new(|| ${lock}::new(${init}));`);
+    if (!shared.kept) out.comments(shared.decl.after);
   }
   out.line();
+}
+
+const lockCall = (shared: Shared) => `${shared.staticName}.lock()${shared.asyncLock ? ".await" : ".unwrap()"}`;
+
+/** The parameter of a handler for a shared variable (after the path parameters, in order of use). */
+function sharedParam(route: Route, name: string, ctx: Ctx): ParamInfo {
+  return ctx.fns.get(route.fn.name)!.params.slice(route.params.length).find(p => p.name === name)!;
+}
+
+/** `const pool = new pg.Pool(...)` also used in main: a reference to its static. */
+function emitKeptShared(s: LetDecl, out: Out, ctx: Ctx): boolean {
+  const shared = ctx.express && [...ctx.express.shared.values()].find(x => x.decl === s && x.kept);
+  if (!shared) return false;
+  if (!shared.readOnly) fail(`\`${s.name}\` is modified, so only the route handlers can use it`, s.pos, "keep it out of main, or do not modify it");
+  const t = resolveType(shared.type, ctx.types);
+  const rn = rustName(s.name);
+  out.line(isCopy(t) ? `let ${rn} = *${shared.staticName};` : `let ${rn} = &*${shared.staticName};`);
+  ctx.declare(s.name, { rustName: rn, ty: t, mutable: false, ...(!isCopy(t) && { mode: "ref" as const }) });
+  return true;
+}
+
+const hasAwait = (stmts: Stmt[]) => {
+  let found = false;
+  forEachExpr(stmts, e => { if (e.kind === "CallExpr" && e.awaited) found = true; });
+  return found;
+};
+
+/** `const x = f(); if (!x) { ... }`: the `if` is emitted with the declaration (let-else). */
+function letElsePartner(s: Stmt, ctx: Ctx): Stmt | undefined {
+  const next = s.kind === "LetDecl" ? ctx.following.get(s)?.[0] : undefined;
+  return next?.kind === "IfStmt" && !next.else && next.test.kind === "UnaryExpr" && next.test.op === "!" &&
+    next.test.operand.kind === "Identifier" && next.test.operand.name === (s as LetDecl).name ? next : undefined;
+}
+
+/** Shared variables used by statements, in declaration order. */
+function sharedNames(stmts: Stmt[], guards: Map<string, unknown>): string[] {
+  const used = new Set<string>();
+  forEachExpr(stmts, e => { if (e.kind === "Identifier" && guards.has(e.name)) used.add(e.name); });
+  return [...guards.keys()].filter(name => used.has(name));
+}
+
+/** Statement lists inside a compound statement. */
+function innerLists(s: Stmt): Stmt[][] {
+  const list = (x: Stmt | undefined): Stmt[][] => !x ? [] : [x.kind === "Block" ? x.body : [x]];
+  switch (s.kind) {
+    case "IfStmt": return [...list(s.then), ...list(s.else)];
+    case "LoopStmt": case "ForOfStmt": return list(s.body);
+    case "SwitchStmt": return s.cases.map(c => c.body);
+    case "Block": return [s.body];
+    default: return [];
+  }
+}
+
+/** For each statement of the lists: the shared variables it and the next ones use before an await. */
+function guardSegments(stmts: Stmt[], guards: Map<string, unknown>, ctx: Ctx, map = new WeakMap<Stmt, string[]>()): WeakMap<Stmt, string[]> {
+  let segment = new Set<string>();
+  for (let i = stmts.length - 1; i >= 0; i--) {
+    const s = stmts[i]!;
+    const partner = letElsePartner(s, ctx);
+    const parts = partner ? [s, partner] : [s];
+    if (hasAwait(parts)) {
+      segment = new Set();
+      for (const inner of [...innerLists(s), ...(partner ? innerLists(partner) : [])]) guardSegments(inner, guards, ctx, map);
+    } else for (const name of sharedNames(parts, guards)) segment.add(name);
+    map.set(s, [...segment]);
+  }
+  return map;
+}
+
+/** Expressions a compound statement evaluates before its body. */
+function headOf(s: Stmt): Stmt[] {
+  const expr = (e: Expr | undefined): Stmt[] => e ? [{ kind: "ExprStmt", expr: e, pos: e.pos }] : [];
+  switch (s.kind) {
+    case "IfStmt": return [...expr(s.test), ...(s.else?.kind === "IfStmt" ? headOf(s.else) : [])];
+    case "LoopStmt": return [...(s.init ? [s.init] : []), ...expr(s.test), ...expr(s.update)];
+    case "ForOfStmt": return expr(s.iterable);
+    case "SwitchStmt": return [...expr(s.subject), ...s.cases.flatMap(c => c.tests.flatMap(expr))];
+    case "LetDecl": return expr(s.init);
+    default: return [];
+  }
+}
+
+/**
+ * Async route handler: Node runs the code between two awaits without interruption,
+ * and other requests run during an await. A shared variable is locked before the
+ * first statement that uses it, and unlocked before each await.
+ */
+function lockShared(s: Stmt, out: Out, ctx: Ctx): void {
+  const guards = ctx.handlerGuards;
+  if (!guards) return;
+  const partner = letElsePartner(s, ctx);
+  const parts = partner ? [s, partner] : [s];
+  const names = (stmts: Stmt[]) => sharedNames(stmts, guards);
+  const held = (name: string) => ctx.lookup("#guard " + name)?.mutable === true;
+  if (hasAwait(parts)) {
+    const simple = !partner && ["ExprStmt", "LetDecl", "ReturnStmt", "ThrowStmt"].includes(s.kind);
+    const [name] = names(simple ? parts : headOf(s));
+    if (name) fail(simple ? `this await is in a statement that uses the shared variable \`${name}\``
+      : `this statement waits in its body, so its condition cannot use the shared variable \`${name}\``, s.pos,
+      simple ? "await into a const first: const value = await f(); then use it" : `read ${name} into a const before it`);
+    for (const [shared, g] of guards) if (held(shared)) {
+      out.line(`drop(${g.guard});`);
+      ctx.declare("#guard " + shared, { rustName: g.guard, ty: UNIT, mutable: false });
+    }
+    return;
+  }
+  // The first statement that needs a variable locks every variable of its segment, in
+  // declaration order: two handlers never wait for each other's locks.
+  const needed = names(parts);
+  if (needed.every(held)) return;
+  const segment = ctx.guardSegments?.get(s) ?? needed;
+  for (const name of [...guards.keys()].filter(n => segment.includes(n) || needed.includes(n))) {
+    if (held(name)) continue;
+    const g = guards.get(name)!;
+    out.line(`let ${g.mutated ? "mut " : ""}${g.guard} = ${g.lock};`);
+    out.line(`let ${g.alias} = &${g.mutated ? "mut " : ""}*${g.guard};`);
+    ctx.declare(name, g.copy ? { rustName: "*" + g.alias, ty: g.ty, mutable: true }
+      : { rustName: g.alias, ty: g.ty, mutable: true, mode: g.mutated ? "mut" : "ref" });
+    ctx.declare("#guard " + name, { rustName: g.guard, ty: UNIT, mutable: true });
+  }
 }
 
 /** `const app = express();` → the Axum router: every route of the file, then the middleware. */
@@ -635,6 +778,7 @@ function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
 
 function emitStmt(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
   if (ctx.absorbed.has(s)) return;
+  lockShared(s, out, ctx);
   out.comments(s.comments);
   emitStmtCode(s, ret, out, ctx);
   out.comments(s.after);
@@ -665,6 +809,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
     }
     case "LetDecl":
       if (ctx.express?.decl === s) emitRouter(ctx.express, out, ctx);
+      else if (emitKeptShared(s, out, ctx)) return;
       else if (!emitLetElse(s, ret, out, ctx)) {
         out.line(emitLet(s, ctx));
         if (!s.pattern) recordResult(ctx.lookup(s.name), s.init);

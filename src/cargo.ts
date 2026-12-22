@@ -28,7 +28,8 @@ function dependencies(features: Features): string[] {
   const tokio: string[] = (["rt", "fs"] as const).filter(f => features.has(f));
   const http = features.has("http");
   if (http) {
-    tokio.push("rt-multi-thread", "net");
+    // sync: the Mutex of variables shared by async route handlers.
+    tokio.push("rt-multi-thread", "net", "sync");
     lines.push('axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }');
   }
   if (features.has("postgres"))
