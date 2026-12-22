@@ -101,6 +101,10 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   }
   // Response parameter of an Express route handler (see express.ts).
   if (name === "express.Response" && !userTypes.has(name)) return ty("crate::ExpressResponse");
+  // Request, Response and NextFunction imported from express (renamed by express.ts).
+  if (name.startsWith("express:"))
+    throw new CompileError(`the Express ${name.slice(8)} type can only annotate a route handler parameter`, pos,
+      "(req: Request, res: Response) => { ... }");
   if (name === "Buffer" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("Buffer takes no type arguments", pos);
     return BYTES;

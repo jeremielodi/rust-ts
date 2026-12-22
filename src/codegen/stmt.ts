@@ -243,6 +243,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (s.kind === "ClassDecl" && s.ctor?.isPrivate) info.privateMembers.add("constructor");
       for (const m of s.methods) {
         if (info.methods.has(m.name)) fail(`method \`${m.name}\` is declared twice`, m.pos);
+        if (m.async) fail("async methods are not supported yet", m.pos, "only a route handler can be async: router.get(path, controller.method)");
         info.methods.set(m.name, { ...sigOf(m.params, m.returnType), receiver: m.isStatic ? "none" : "ref" });
       }
       const uses = (t: Ty, name: string): boolean => t.name === name || t.args.some(a => uses(a, name));
@@ -795,6 +796,10 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
     const [first, ...others] = routes;
     const chain = `${imported(first!.method, "axum::routing::" + first!.method, ctx)}(${rustName(first!.fn.name)})` +
       others.map(r => `.${r.method}(${rustName(r.fn.name)})`).join("");
+    // The comments of a router and of its app.use, before its first route.
+    out.indent();
+    for (const r of routes) out.comments(r.mountComments);
+    out.dedent();
     out.line(`    .route(${rustStringLiteral(path)}, express_route(${chain}, "${allowList(routes)}"))`);
   }
   out.line("    .fallback(express_not_found)" + (app.middleware.length ? "" : ";"));

@@ -161,17 +161,33 @@ export function compileModules(source: string, file: string, program: Program, e
           continue;
         }
         if (imp.source === "express" || imp.source === "cors" || imp.source === "morgan") {
-          const [b] = imp.bindings;
-          if (imp.bindings.length !== 1 || b!.name !== "default")
-            fail(`only the default export of ${imp.source} is supported`, imp.pos, `import ${imp.source} from "${imp.source}";`);
           if (!entry) fail("an Express application is declared in the entry file", imp.pos);
-          if (!unit.ctx.unbound(b!.local) || (express && Object.values(express).includes(b!.local))) fail("duplicate import " + b!.local, b!.pos);
+          const taken = (local: string) => !unit.ctx.unbound(local) || (!!express &&
+            [express.express, express.cors, express.morgan, express.router, ...Object.values(express.types ?? {})].includes(local));
+          // import express, { Router, type Request, type Response } from "express";
+          const named = imp.source === "express" ? imp.bindings.filter(b => b.name !== "default") : [];
+          const defaults = imp.bindings.filter(b => b.name === "default");
+          if (defaults.length !== 1 || (imp.source !== "express" && imp.bindings.length !== 1))
+            fail(`only the default export of ${imp.source} is supported`, imp.pos, `import ${imp.source} from "${imp.source}";`);
+          const b = defaults[0]!;
+          if (taken(b.local)) fail("duplicate import " + b.local, b.pos);
           if (imp.source === "express") {
             if (express?.express) fail("duplicate import of express", imp.pos);
-            unit.ctx.importedFns.set(b!.local, { source: "express", name: "default", rust: "axum::Router::new" });
-            unit.ctx.fns.set(b!.local, { params: [], ret: EXPRESS_APP });
+            unit.ctx.importedFns.set(b.local, { source: "express", name: "default", rust: "axum::Router::new" });
+            unit.ctx.fns.set(b.local, { params: [], ret: EXPRESS_APP });
           }
-          express = { ...express, pos: express?.pos ?? imp.pos, [imp.source]: b!.local } as ExpressImports;
+          express = { ...express, pos: express?.pos ?? imp.pos, [imp.source]: b.local } as ExpressImports;
+          for (const n of named) {
+            if (taken(n.local)) fail("duplicate import " + n.local, n.pos);
+            if (n.name === "Router") {
+              if (n.typeOnly) fail("import Router as a value: const router = Router();", n.pos);
+              express.router = n.local;
+            } else if (n.name === "Request" || n.name === "Response" || n.name === "NextFunction") {
+              express.types = { ...express.types, [n.name]: n.local };
+            } else {
+              fail(`${n.name} is not supported yet`, n.pos, 'supported: import express, { Router, type Request, type Response } from "express"');
+            }
+          }
           continue;
         }
         if (imp.source === "ws") {

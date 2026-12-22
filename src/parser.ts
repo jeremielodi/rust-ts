@@ -167,10 +167,10 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
   return { typeParams };
 }
 
-function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, asyncArrow = false): { params: Param[]; returnType: TypeNode | undefined } {
+function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsync = false): { params: Param[]; returnType: TypeNode | undefined } {
   if (n.typeParameters && n.type !== "FunctionDeclaration") fail(n, "declare type parameters on a function or class");
-  // An async arrow is checked by the code generator: only route handlers may be async.
-  if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration" && !asyncArrow)))
+  // Async arrows and methods are checked by the code generator: only route handlers may be async.
+  if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration" && !allowAsync)))
     fail(n, "async methods, async callbacks and generators are not supported yet");
   const seen = new Set<string>();
   let optional = false;
@@ -481,7 +481,16 @@ class Lowering {
       } else {
         if (!("kind" in m) || m.kind === "get" || m.kind === "set" || m.optional) return unsupported(m);
         const fn = "params" in m ? m : m.value;
-        const method: MethodDecl = { name, ...signature(fn, e => this.expr(e)), isPrivate, isStatic: m.static,
+        const isAsync = "async" in fn && fn.async;
+        if (isAsync && m.kind === "constructor") fail(m, "a constructor cannot be async");
+        const sig = signature(fn, e => this.expr(e), isAsync);
+        // async list(req, res): Promise<void> → returns void; the code generator checks its use.
+        if (isAsync && sig.returnType) {
+          const t = sig.returnType;
+          if (t.kind !== "TypeRef" || t.name !== "Promise" || t.args.length !== 1) fail(m, "an async method returns a Promise<T>");
+          sig.returnType = returnType(t.args[0]);
+        }
+        const method: MethodDecl = { name, ...sig, isPrivate, isStatic: m.static, ...(isAsync && { async: true }),
           body: "body" in fn && fn.body ? this.block(fn.body, true) : undefined, comments, pos };
         if (m.type === "MethodDefinition" && !method.body) fail(m, "method body expected");
         if (m.kind === "constructor") {

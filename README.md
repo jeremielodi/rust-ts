@@ -399,6 +399,33 @@ Le même fichier tourne sous Node.js avec le vrai Express (`node --import tsx ex
 
 Il reste quelques différences. Le routage d'Axum distingue la casse et la barre finale : `/HELLO` et `/hello/` renvoient 404, alors qu'Express les accepte par défaut. Un `req.body` qui ne correspond pas au type déclaré renvoie 400, alors que Node.js garde l'objet tel quel. Les pages d'erreur sont celles du mode production, sans pile d'appels. Une réponse 204 n'a pas d'en-tête `content-length`, `ETag` n'est pas calculé, et le serveur écoute en IPv4 (`0.0.0.0`). `next()`, les autres middleware, `req.query`, `req.headers` et les autres méthodes de `res` restent hors périmètre, avec un diagnostic à la compilation. Voir [server.ts](examples/http/server.ts), [users.ts](examples/http/users.ts) et [api.ts](examples/db/api.ts) (API JSON sur PostgreSQL).
 
+### Routers et contrôleurs Express
+
+```ts
+import express, { type Request, type Response } from "express";
+
+class ProductsController {
+  async list(req: Request, res: Response): Promise<void> {
+    res.json(products);
+  }
+}
+
+const productsController = new ProductsController();
+
+const router = express.Router();
+router.get("/products", productsController.list);
+
+const app = express();
+app.use("/api", router);
+app.listen(3000);
+```
+
+- `express.Router()` (ou `Router()` importé par son nom) déclare des routes avec `router.get`, `router.post`, etc. `app.use("/api", router)` ou `app.use(router)` les ajoute à l'application, à la place de cet `app.use`, dans l'ordre où Express les essaie. Le chemin de montage s'ajoute devant chaque route : `/api` + `/` donne `/api`. Un router se monte une seule fois, et un même chemin ne peut pas être déclaré dans deux routers différents, car chaque router répond à `OPTIONS` avec ses propres méthodes.
+- Un handler peut être une flèche écrite sur place, une fonction du fichier (`router.get("/", health)`) ou une méthode de contrôleur : une méthode d'instance (`productsController.list`, avec `const productsController = new ProductsController();`) ou une méthode statique (`ProductsController.count`). Les méthodes peuvent être `async`. Express appelle la méthode sans son objet, donc `this` y est refusé, et un contrôleur ne contient que des méthodes. Chaque handler devient une `async fn` nommée d'après la fonction (`health`, `products_controller_list`). Une fonction donnée à deux routes est copiée pour chacune. La fonction, la méthode, l'instance et la classe disparaissent du code Rust quand plus rien ne les utilise, et leurs commentaires passent sur le handler.
+- Les paramètres peuvent être typés avec `Request` et `Response` importés d'express (ou `express.Request`). Ces types ne servent qu'aux paramètres des handlers.
+
+Voir [router.ts](examples/http/router.ts), comparé à Node.js par `tests/router.test.ts`. Les middleware de router (`router.use`), `next()`, les paramètres dans le chemin de montage et les routers déclarés dans un autre fichier ne sont pas encore pris en charge.
+
 ### WebSockets avec ws
 
 ```ts

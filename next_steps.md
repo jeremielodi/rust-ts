@@ -1,6 +1,6 @@
 # rust-ts — Next steps
 
-As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The v0.5 database item is complete: `pg` pools, parameterized queries, transactions and typed rows compile to SQLx. Runtime helpers are emitted as separate modules in `rust_ts/`. Async Express handlers can await pg queries. try/catch/finally catches thrown errors and the errors of JSON.parse, readFile, fetch and pg. WebSocket servers of the `ws` package, attached to the Express server, compile to Axum WebSockets. The last test run passed 807 Vitest tests across 39 files. **Next: the [priority gaps](#priority-gaps-found-in-a-real-nodejs-backend) found in a real Node.js backend, before anything else.**
+As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The v0.5 database item is complete: `pg` pools, parameterized queries, transactions and typed rows compile to SQLx. Runtime helpers are emitted as separate modules in `rust_ts/`. Async Express handlers can await pg queries. try/catch/finally catches thrown errors and the errors of JSON.parse, readFile, fetch and pg. WebSocket servers of the `ws` package, attached to the Express server, compile to Axum WebSockets. P1a is done: Express routers mounted with `app.use`, and handlers given by reference (functions, controller methods). The last test run passed 841 Vitest tests across 40 files (832 passed, 9 skipped; run alone, verify and ws need free memory). **Next: the [priority gaps](#priority-gaps-found-in-a-real-nodejs-backend) found in a real Node.js backend, before anything else.**
 
 Local modules now support explicit TypeScript namespaces containing functions, including named exports and import aliases. Files without namespaces keep automatic module names. See [the mixed example](examples/modules/namespaces.ts).
 
@@ -10,8 +10,11 @@ Local modules now support explicit TypeScript namespaces containing functions, i
 
 ### P1 — Real Express application structure
 
-- [ ] `express.Router()`, mounted with `app.use("/api", ...middleware, router)`; routes declared on the router (460 routes).
-- [ ] Handlers given by reference: functions and methods of controller classes (`router.get("/x", authenticate, ctrl.list)`), not only arrows written in place.
+Decisions (2026-12-22, by the user): `req.user` is typed with the standard Express augmentation (`declare global { namespace Express { interface Request { user?: AuthUser } } }`); `req.query` values are read with casts (`req.query.search as string | undefined`, `String(...)`, `Number(...)`), `Option<String>` natively (first value). Order: P1a Router, mounting and handlers by reference (functions, controller classes, async methods as needed); P1b middleware, `next()` and `req.user`; P1c `req.query`, headers, path, method; P1d response headers, `sendFile`, `static`, catch-all, `urlencoded`; P1e helmet, rate limit, multer.
+
+- [x] `express.Router()` (or `Router()`), mounted with `app.use("/api", router)` or `app.use(router)`: its routes are added in Express order under the mount path (`src/codegen/expressRouter.ts`, `examples/http/router.ts`, `tests/router.test.ts`). Typed `Request`/`Response` parameters.
+- [x] Handlers given by reference: functions of the file, instance and static methods of controller classes (methods may be `async`; `this` is refused, as Express calls them without their object). Each route gets its own copy; unused declarations are removed and their comments move to the handler.
+- [ ] Follow-ups of P1a: middleware in the route arguments and mount (`router.get("/x", authenticate, ctrl.list)`, `app.use("/api", auth, router)`, P1b); `router.use`; nested routers; parameters in a mount path; routers, controllers and handlers declared in other modules (`export default router`, `export default new UsersController()`): the real backend keeps them in separate files; `const handler = async (req, res) => ...` given by name; trailing slash and case-insensitive matching (`/api/`, `/API`), which Express accepts.
 - [ ] Middleware functions `(req, res, next)` with `next()` (37 calls), per route and global, including factories (`hasPermission("MANAGE_BUDGET")` returning a middleware) and early replies (`return res.status(403).json(...)`).
 - [ ] Request data set by a middleware and read by handlers: `req.user` (311 reads). Decide how its type is declared in TypeScript.
 - [ ] `req.query` (154), `req.headers` / `req.get()` (5), `req.path`, `req.method`.
@@ -20,7 +23,7 @@ Local modules now support explicit TypeScript namespaces containing functions, i
 
 ### P2 — Language features used everywhere
 
-- [ ] Async methods in classes: controllers and models are classes whose methods are all `async` (100 classes). The parser refuses them today.
+- [ ] Async methods in classes: controllers and models are classes whose methods are all `async` (100 classes). The parser accepts them now, and controller methods given to routes work (P1a); other async methods are still refused by the code generator.
 - [ ] Object spread `{ ...a, b }` (499) and destructuring with defaults (`const { id, name } = req.body`, `filters = {}`) (546).
 - [ ] Optional chaining on objects and `??` (792 and 191): check the cases not covered yet.
 - [ ] `Promise.all` (75), `setTimeout` / `setInterval` (24), `new Promise`.
