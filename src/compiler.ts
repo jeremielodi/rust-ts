@@ -4,24 +4,25 @@ import { generate, prepare } from "./codegen/stmt.js";
 import { parse } from "./parser.js";
 import { basename } from "node:path";
 import { compileModules } from "./modules.js";
-import { fetchRuntime } from "./codegen/fetch.js";
-import { expressRuntime } from "./codegen/express.js";
+import { inlineRuntime, linkRuntime, runtimeFiles } from "./runtimeModules.js";
 
+/** The program as one Rust file: the runtime modules it needs are inline. */
 export function compile(source: string, file?: string): string {
-  return compileProject(source, file).rust;
+  const project = compileProject(source, file);
+  return inlineRuntime(project.rust, project.runtime);
 }
 
+/** The program (`rust`) and the runtime modules it declares, to write in rust_ts/ next to it. */
 export function compileProject(source: string, file?: string, options: { entryTestsOnly?: boolean } = {}) {
   const program = parse(source, file);
   if (program.imports?.length || program.namespaces?.length) {
     const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly);
-    if (project.features.has("fetch")) project.rust += fetchRuntime;
-    if (project.features.has("http")) project.rust += expressRuntime;
-    return project;
+    const runtime = runtimeFiles(project.features, project.ordered);
+    return { ...project, rust: linkRuntime(project.rust, runtime), runtime };
   }
   const testCount = program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
   const ctx = prepare(program);
-  let rust = generate(program, { file: file && basename(file) }, ctx);
-  if (ctx.features.has("fetch")) rust += fetchRuntime;
-  return { rust, files: file ? [file] : [], testCount, program, features: ctx.features };
+  const rust = generate(program, { file: file && basename(file) }, ctx);
+  const runtime = runtimeFiles(ctx.features, ctx.iterated);
+  return { rust: linkRuntime(rust, runtime), runtime, files: file ? [file] : [], testCount, program, features: ctx.features };
 }

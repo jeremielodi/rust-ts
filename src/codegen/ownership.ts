@@ -5,7 +5,7 @@ import { consumingMethods, fail, mutators, switchCovers, type Ctx, type FnSig, t
 import { callSig, inferType, patternBindingType } from "./expr.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { tagAccess, tagTest, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
-import { I32, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
+import { I32, PG_CLIENT, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { isSpawn } from "./threads.js";
 import { arrayFrom } from "./expr.js";
@@ -182,7 +182,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const recvTy = inferType(object, ctx);
             const mut = fn && "receiver" in fn ? fn.receiver === "mut" : mutators.has(property) && recvTy.name !== "Mutex";
             // Joining a thread consumes its handle.
-            const consumes = consumingMethods.has(property) || (property === "join" && recvTy.name === "JoinHandle");
+            const consumes = consumingMethods.has(property) || (property === "join" && recvTy.name === "JoinHandle") ||
+              (property === "release" && recvTy.name === PG_CLIENT.name);
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
           const consumesArg = e.kind === "CallExpr" && (

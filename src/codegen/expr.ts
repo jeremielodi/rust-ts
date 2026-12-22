@@ -6,6 +6,7 @@ import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
 import { BYTES, isBytes, RESPONSE } from "./types.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
+import { PG_CLIENT, PG_RESULT, emitPgCall, emitPgNew, emitRowCount, isPg, isPgNew, isRowsAccess, pgCallSig, pgResultMember, requireRowType, type PgEmitters } from "./postgres.js";
 import { fieldType, instantiate, linkBounds, methodSig, requireBound, turbofish } from "./generics.js";
 import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
@@ -152,6 +153,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "AssignExpr":
       return UNIT;
     case "NewExpr": {
+      if (isPgNew(e)) return resolveType({ kind: "TypeRef", name: "pg:Pool", args: [], pos: e.pos }, ctx.types);
       if (isCollectionNew(e, ctx)) return collectionNewType(e, ctx);
       if (isMutexNew(e, ctx)) return mutexNewType(e, ctx);
       const info = ctx.types.get(e.className);
@@ -197,6 +199,7 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   const narrowed = narrowedFieldInfo(e, ctx);
   if (narrowed) return narrowed.ty;
   const objTy = inferType(e.object, ctx);
+  if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
   if (objTy.name === RESPONSE.name) {
     if (e.property === "status") return I32;
     if (e.property === "ok") return BOOL;
@@ -472,6 +475,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "BinaryExpr":
       return emitBinary(e, ctx);
     case "CastExpr": {
+      if (isRowsAccess(e.value, x => inferType(x, ctx))) return emitRows(e.value, resolveType(e.target, ctx.types), ctx);
       const from = inferType(e.value, ctx);
       const to = resolveType(e.target, ctx.types);
       if (!isNumeric(from) || !isNumeric(to)) fail("as requires two numeric types", e.pos);
@@ -488,10 +492,16 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "AssignExpr":
       return fail("an assignment cannot be used as a value", e.pos, "write it as a separate statement");
     case "MemberExpr":
+      // const users: User[] = result.rows;
+      if (isRowsAccess(e, x => inferType(x, ctx))) return emitRows(e, expected, ctx);
       return emitMember(e, ctx);
     case "CallExpr":
       return emitCall(e, ctx, expected);
     case "NewExpr": {
+      if (isPgNew(e)) return emitPgNew(e, ctx, url => {
+        if (!isString(inferType(url, ctx))) fail("the connection string must be a string", url.pos);
+        return url.kind === "Literal" ? rustStringLiteral(String(url.value)) : "&" + wrap(url, ctx, UNARY);
+      });
       if (isCollectionNew(e, ctx)) return emitCollectionNew(e, ctx, expected);
       if (isMutexNew(e, ctx)) return emitMutexNew(e, ctx);
       if (ctx.typeOnly.has(e.className)) fail(e.className + " was imported as a type only", e.pos);
@@ -633,6 +643,11 @@ export function cheapDefault(e: Expr): boolean {
 }
 
 function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
+  // `result.rowCount ?? 0`: the types of pg allow null, rust-ts only reads non-null counts.
+  if (isRowCount(left, ctx)) {
+    if (inferType(right, ctx).name !== "i32") fail("the default of rowCount must be an int", right.pos, "result.rowCount ?? 0");
+    return emitExpr(left, ctx);
+  }
   const option = inferType(left, ctx);
   if (option.name !== "Option")
     fail("the value on the left of ?? must be optional", left.pos, "use an optional field or an Option<T>");
@@ -754,6 +769,11 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     memberType(e, ctx);
     return obj + "." + e.property;
   }
+  if (objTy.name === PG_RESULT.name) {
+    if (e.property === "rows") fail("decode the rows into their type", e.pos, "const users = result.rows as User[];");
+    pgResultMember(e.property, e.pos);
+    return emitRowCount(e, e.object.kind === "Identifier" ? ctx.lookup(e.object.name) : undefined, obj);
+  }
   checkAccess(ctx, objTy.name, e.property, e.pos);
   if (e.property === "length" && isString(objTy)) return `${obj}.encode_utf16().count() as i32`;
   if (e.property === "length" && objTy.name === "Vec") return `${obj}.len() as i32`;
@@ -848,6 +868,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (recvTy.name === RESPONSE.name && c.property === "json") return { async: true, params: [], ret: UNKNOWN };
   // Express: res.status(code) returns the response for chaining.
   if (isResponse(recvTy)) return { params: [], ret: c.property === "status" ? EXPRESS_RES : UNIT };
+  if (isPg(recvTy)) return pgCallSig(recvTy, c.property, c.pos);
   if (recvTy.name === EXPRESS_APP.name) return { params: [], ret: UNIT };
   if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
@@ -968,6 +989,17 @@ function requireJsonType(t: Ty, ctx: Ctx, pos: number, what = "JSON.parse"): voi
   for (const field of info.fields.values()) requireJsonType(field.ty, ctx, pos, what);
 }
 
+const isRowCount = (e: Expr, ctx: Ctx) =>
+  e.kind === "MemberExpr" && e.property === "rowCount" && inferType(e.object, ctx).name === PG_RESULT.name;
+
+/** `result.rows as User[]` → `result.decode::<User>()`: rows decoded by column name. */
+function emitRows(e: MemberExpr, target: Ty | undefined, ctx: Ctx): string {
+  if (target?.name !== "Vec" || !target.args[0])
+    fail("decode the rows into an array of a local interface", e.pos, "const users = result.rows as User[];");
+  requireRowType(target.args[0], ctx, e.pos);
+  return `${wrap(e.object, ctx, ATOM)}.decode::<${renderType(target.args[0], ctx.uses)}>()`;
+}
+
 // ---------- Express replies ----------
 
 /** res.status(code), res.send(text), res.json(value) on the ExpressResponse of a route handler. */
@@ -1060,6 +1092,19 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
 })`;
   }
   if (!target && c.kind === "MemberExpr" && isResponse(inferType(c.object, ctx))) return emitResponseCall(e, c, ctx);
+  if (!target && c.kind === "MemberExpr" && isPg(inferType(c.object, ctx))) {
+    if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);
+    const emitters: PgEmitters = {
+      emitExpr: (x, expected) => emitExpr(x, ctx, expected),
+      inferType: x => inferType(x, ctx),
+      // A pool or client parameter is already a reference.
+      receiver: x => {
+        const v = x.kind === "Identifier" ? ctx.lookup(x.name) : undefined;
+        return v && (v.mode === "ref" || v.mode === "mut") ? v.rustName : "&" + wrap(x, ctx, UNARY);
+      },
+    };
+    return emitPgCall(e, c, inferType(c.object, ctx), ctx, emitters);
+  }
   if (e.awaited && !target?.sig?.async) fail("await requires an async function call", e.pos);
   if (target?.sig?.async && !e.awaited) fail("async calls must be awaited", e.pos);
   if (c.kind === "MemberExpr" && bufferStatic(c, ctx)) return emitBuffer(e, c, ctx);
@@ -1639,7 +1684,8 @@ function rootVar(e: Expr, ctx: Ctx): { name: string; mutable: boolean } | undefi
   }
   if (cur.kind !== "Identifier") return undefined;
   const v = ctx.lookup(cur.name);
-  return v ? { name: cur.name, mutable: v.mutable } : undefined;
+  // A `const` pg client: its queries need the connection, not a new value.
+  return v ? { name: cur.name, mutable: v.mutable || v.ty.name === PG_CLIENT.name } : undefined;
 }
 
 // ---------- Option / Result ----------

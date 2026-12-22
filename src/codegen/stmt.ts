@@ -11,12 +11,12 @@ import { applyComments, type CommentOptions } from "./comments.js";
 import { isCollection } from "./collections.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
-import { F64, I32, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, ty, type Ty } from "./types.js";
-import { runtimeCode } from "./runtime.js";
+import { F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, ty, type Ty } from "./types.js";
 import { isThreadType } from "./threads.js";
 import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
 import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route } from "./express.js";
 import { emitClosure } from "./expr.js";
+import { recordResult } from "./postgres.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
@@ -142,8 +142,6 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   for (const item of items) parts.push(item.join("\n"));
   const end: string[] = [];
   applyComments(end, endComments, { blankLines: false });
-  const runtime = options.library ? "" : runtimeCode(ordered);
-  if (runtime) parts.push(runtime);
   if (end.length) parts.push(end.join("\n"));
   return parts.join("\n\n") + "\n";
 }
@@ -667,7 +665,10 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
     }
     case "LetDecl":
       if (ctx.express?.decl === s) emitRouter(ctx.express, out, ctx);
-      else if (!emitLetElse(s, ret, out, ctx)) out.line(emitLet(s, ctx));
+      else if (!emitLetElse(s, ret, out, ctx)) {
+        out.line(emitLet(s, ctx));
+        if (!s.pattern) recordResult(ctx.lookup(s.name), s.init);
+      }
       return;
     case "ThrowStmt":
       out.line(emitPanic(s.message, ctx) + ";");
@@ -1123,8 +1124,9 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   }
 
   const rn = rustName(s.name);
-  // `let` (mutable) only becomes `let mut` when the variable is actually mutated.
-  const mut = (s.mutable && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
+  // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
+  // a `const` pg client too: its queries borrow the connection mutably.
+  const mut = ((s.mutable || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
   ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
@@ -1177,10 +1179,15 @@ function emitStruct(
   const renames: [number, string][] = [];
   ctx.finishStructs.push(() => {
     const serde = [ctx.jsonTypes.has(name) && "serde::Deserialize", ctx.serializeTypes.has(name) && "serde::Serialize"].filter(Boolean);
-    if (serde.length) {
-      for (const [index, key] of renames.reverse())
-        out.lines.splice(index, 0, `    #[serde(rename = ${rustStringLiteral(key)})]`);
-      out.lines.splice(position, 0, `#[derive(${serde.join(", ")})]`);
+    const row = ctx.rowTypes.has(name);
+    if (serde.length || row) {
+      for (const [index, key] of renames.reverse()) {
+        if (row) out.lines.splice(index, 0, `    #[sqlx(rename = ${rustStringLiteral(key)})]`);
+        if (serde.length) out.lines.splice(index, 0, `    #[serde(rename = ${rustStringLiteral(key)})]`);
+      }
+      out.lines.splice(position, 0, `#[derive(${[...serde, ...(row ? ["sqlx::FromRow"] : [])].join(", ")})]`);
+      // Decoded from outside data: TypeScript does not report the fields this program never reads.
+      if ((row || ctx.jsonTypes.has(name)) && !exported) out.lines.splice(position, 0, "#[allow(dead_code)]");
     }
     const required = ctx.derives.get(name);
     const traits = STRUCT_TRAITS.filter(b => required?.has(b) && !(b === "PartialEq" && info.standard?.equality));

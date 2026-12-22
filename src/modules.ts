@@ -3,6 +3,7 @@ import { isBuiltin } from "node:module";
 import { ResolverFactory } from "oxc-resolver";
 import { bindPath } from "./codegen/nodePath.js";
 import { EXPRESS_APP, lowerExpress, type ExpressImports } from "./codegen/express.js";
+import { lowerPg } from "./codegen/postgres.js";
 import { STRING } from "./codegen/types.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -151,6 +152,14 @@ export function compileModules(source: string, file: string, program: Program, e
           }
           continue;
         }
+        if (imp.source === "pg") {
+          const [b] = imp.bindings;
+          if (imp.bindings.length !== 1 || b!.name !== "default")
+            fail("only the default export of pg is supported", imp.pos, 'import pg from "pg"; then new pg.Pool(...)');
+          if (!unit.ctx.unbound(b!.local)) fail("duplicate import " + b!.local, b!.pos);
+          lowerPg(unit.program, b!.local, imp.pos);
+          continue;
+        }
         if (imp.source === "express" || imp.source === "cors" || imp.source === "morgan") {
           const [b] = imp.bindings;
           if (imp.bindings.length !== 1 || b!.name !== "default")
@@ -252,5 +261,5 @@ export function compileModules(source: string, file: string, program: Program, e
     });
 }`);
   for (const unit of emission) for (const feature of unit.ctx.features) root.ctx.features.add(feature);
-  return { rust: rust + "\n" + modules.join("\n\n") + "\n", files: [...units.keys()], testCount, program, features: root.ctx.features };
+  return { rust: rust + "\n" + modules.join("\n\n") + "\n", files: [...units.keys()], testCount, program, features: root.ctx.features, ordered };
 }

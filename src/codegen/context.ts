@@ -166,6 +166,8 @@ export class Ctx {
   readonly jsonTypes = new Set<string>();
   /** Interfaces serialized by res.json (derive Serialize). */
   readonly serializeTypes = new Set<string>();
+  /** Interfaces decoded from database rows (derive sqlx::FromRow). */
+  readonly rowTypes = new Set<string>();
   /** The Express application of main, when the file imports express. */
   express?: import("./express.js").ExpressApp;
   /** Inside a route handler: `return;` gives back this response. */

@@ -77,9 +77,14 @@ function typeNode(n: O.TSType): TypeNode {
       });
       return { kind: "FunctionType", args, result: typeNode(n.returnType.typeAnnotation), pos };
     }
-    case "TSTypeReference":
-      if (n.typeName.type !== "Identifier") return unsupported(n.typeName);
-      return { kind: "TypeRef", name: n.typeName.name, args: n.typeArguments?.params.map(typeNode) ?? [], pos };
+    case "TSTypeReference": {
+      // `pg.Pool`: a type of a default import, resolved by the package's adapter.
+      const name = n.typeName.type === "Identifier" ? n.typeName.name
+        : n.typeName.type === "TSQualifiedName" && n.typeName.left.type === "Identifier" ? n.typeName.left.name + "." + n.typeName.right.name
+        : undefined;
+      if (!name) return unsupported(n.typeName);
+      return { kind: "TypeRef", name, args: n.typeArguments?.params.map(typeNode) ?? [], pos };
+    }
     case "TSArrayType": return { kind: "ArrayType", elem: typeNode(n.elementType), pos };
     case "TSTupleType":
       return { kind: "TupleType", pos, elems: n.elementTypes.map(t => {
@@ -220,7 +225,7 @@ class Lowering {
           fail(s, "only named imports are supported", 'import { add } from "./math"');
         const bindings = s.specifiers.map(b => {
           // import express from "express": the default export of a supported package.
-          if (b.type === "ImportDefaultSpecifier" && ["express", "cors", "morgan"].includes(s.source.value) && s.importKind !== "type")
+          if (b.type === "ImportDefaultSpecifier" && ["express", "cors", "morgan", "pg"].includes(s.source.value) && s.importKind !== "type")
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
@@ -659,7 +664,9 @@ class Lowering {
         return { kind: "MemberExpr", object, property: n.property.name, pos: n.property.start };
       }
       case "CallExpression": {
-        if (n.optional || (n.typeArguments && n.callee.type !== "Identifier")) return unsupported(n);
+        if (n.typeArguments && n.callee.type !== "Identifier")
+          return fail(n.typeArguments, "type arguments on a method call are not supported yet", "annotate the result instead: const users = result.rows as User[];");
+        if (n.optional) return unsupported(n);
         if (n.callee.type === "Identifier") {
           if (n.callee.name === "match") return this.match(n);
           if (n.callee.name === "requires" || n.callee.name === "ensures")
@@ -672,10 +679,15 @@ class Lowering {
         return { kind: "CallExpr", callee, args, pos,
           ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) };
       }
-      case "NewExpression":
-        if (n.callee.type !== "Identifier") return unsupported(n);
-        return { kind: "NewExpr", className: n.callee.name, args: this.arguments(n.arguments), pos,
+      case "NewExpression": {
+        const callee = n.callee;
+        const className = callee.type === "Identifier" ? callee.name
+          : callee.type === "MemberExpression" && !callee.computed && callee.object.type === "Identifier" &&
+            callee.property.type === "Identifier" ? callee.object.name + "." + callee.property.name : undefined;
+        if (!className) return unsupported(n);
+        return { kind: "NewExpr", className, args: this.arguments(n.arguments), pos,
           ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) };
+      }
       case "ArrowFunctionExpression": return this.arrow(n);
       case "ConditionalExpression":
         return { kind: "ConditionalExpr", test: this.expr(n.test), then: this.expr(n.consequent), else: this.expr(n.alternate), pos };

@@ -3,16 +3,16 @@
 export const fetchRuntime = `
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
-struct RustTsFetchResponse {
-    status: i32,
-    ok: bool,
-    url: String,
-    body: std::sync::Arc<std::sync::Mutex<Option<reqwest::Response>>>,
+pub struct RustTsFetchResponse {
+    pub status: i32,
+    pub ok: bool,
+    pub url: String,
+    pub body: std::sync::Arc<std::sync::Mutex<Option<reqwest::Response>>>,
 }
 
 #[allow(dead_code)]
 impl RustTsFetchResponse {
-    async fn get(url: &str) -> Self {
+    pub async fn get(url: &str) -> Self {
         let response = reqwest::get(url).await.unwrap_or_else(|_| {
             eprintln!("error: fetch failed");
             std::process::exit(1)
@@ -25,7 +25,7 @@ impl RustTsFetchResponse {
         }
     }
 
-    async fn text(&self) -> String {
+    pub async fn text(&self) -> String {
         let response = self.body.lock().unwrap().take().unwrap_or_else(|| {
             eprintln!("error: response body already consumed");
             std::process::exit(1)

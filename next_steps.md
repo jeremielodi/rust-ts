@@ -1,6 +1,6 @@
 # rust-ts — Next steps
 
-As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The last test run passed 694 Vitest tests across 35 files.
+As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The v0.5 database item is complete: `pg` pools, parameterized queries, transactions and typed rows compile to SQLx. Runtime helpers are emitted as separate modules in `rust_ts/`. The last test run passed 726 Vitest tests across 37 files.
 
 Local modules now support explicit TypeScript namespaces containing functions, including named exports and import aliases. Files without namespaces keep automatic module names. See [the mixed example](examples/modules/namespaces.ts).
 
@@ -15,7 +15,7 @@ Keep a feature here until both implementation and regression tests cover it.
 - [ ] Modules — default and wildcard imports, re-exports, aliases for imported types, nested and merged namespaces, cyclic initialization, module-level state, JavaScript packages and CommonJS.
 - [ ] CLI and paths — environment variables, full argv semantics, path variants and overloads, drive-relative Windows paths and an isolated CI run without Node installed.
 - [ ] Language — object spread, reference identity for object keys, broader type aliases and literal unions. Track unsupported syntax in `examples/comprehensive.ts`, starting with unary `void`. TypeScript validation alone does not imply native support.
-- [ ] Tooling — typed AST coverage for methods and built-ins, verification beyond synchronous single-file programs, and build caching for Cargo-backed binaries.
+- [ ] Tooling — typed AST coverage for methods and built-ins, verification beyond synchronous single-file programs, and build caching for Cargo-backed binaries (dependencies already share `~/.cache/rust-ts/cargo-v1/target`; the executables themselves are rebuilt).
 
 The [Node.js roadmap](#nodejs-compatibility-roadmap) tracks HTTP clients and servers, databases, WebSockets and migration tools. Step 14 remains deferred.
 
@@ -347,7 +347,8 @@ The goal is to compile supported Node.js applications into native executables th
 
 ### v0.5 — Databases and WebSockets
 
-- [ ] Evaluate SQLx for parameterized queries and transactions. Test a successful write and a rollback. Document supported database operations before considering ORM adapters.
+- [x] Compile the real `pg` package (`import pg from "pg"`) to SQLx PostgreSQL: lazy `new pg.Pool({ connectionString })`, `await pool.query(sql, [params])` (prepared, `$n` count checked; raw multi-statement SQL without parameters), `pool.connect()` / `client.query("BEGIN" | "COMMIT" | "ROLLBACK")` / `client.release()`, `pool.end()`, `result.rowCount` (refused where pg reports `null`) and `result.rows as T[]` decoded by column name (`sqlx::FromRow`, checked at run time). `tests/postgres.test.ts` runs [users.ts](examples/db/users.ts) (commit and rollback) and [books.ts](examples/db/books.ts) under Node.js and natively against PostgreSQL 16 in Docker, and checks a column type mismatch. Supported operations are documented in the README. Not yet: `try/catch` around queries, `query<T>()`, `pg.Client`, pool events, queries inside Express handlers (needs async handlers). ORM adapters wait for these.
+- [x] Runtime helpers live in separate modules (decided 2026-12-22): `rust_ts/collections.rs`, `fetch.rs`, `express.rs` and `postgres.rs` are written next to the generated program (`src/rust_ts/` in Cargo projects, digest-protected like `main.rs`), only for the features used. The program declares them inline (`mod rust_ts { pub mod express; }`, no `mod.rs`, so programs of one folder share `rust_ts/`) and imports the names it uses. `compile()` returns one file with the modules inline. Covered by `tests/runtimeModules.test.ts`.
 - [ ] Test WebSocket message exchange, disconnects and error handling against a Node.js fixture.
 
 ### v0.6 — Project migration

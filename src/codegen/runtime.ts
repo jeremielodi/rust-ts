@@ -5,32 +5,32 @@
 const HEADER = "// rust-ts runtime: Map and Set that iterate in insertion order, like JavaScript.";
 
 const ORDERED_MAP = `#[derive(Clone)]
-struct OrderedMap<K, V> {
+pub struct OrderedMap<K, V> {
     index: std::collections::HashMap<K, usize>,
     entries: Vec<Option<(K, V)>>,
 }
 
 #[allow(dead_code)]
 impl<K: std::hash::Hash + Eq + Clone, V> OrderedMap<K, V> {
-    fn new() -> Self {
+    pub fn new() -> Self {
         OrderedMap { index: std::collections::HashMap::new(), entries: Vec::new() }
     }
-    fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.index.len()
     }
-    fn get<Q: std::hash::Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&V> where K: std::borrow::Borrow<Q> {
+    pub fn get<Q: std::hash::Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&V> where K: std::borrow::Borrow<Q> {
         let i = *self.index.get(key)?;
         self.entries[i].as_ref().map(|e| &e.1)
     }
-    fn get_mut<Q: std::hash::Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V> where K: std::borrow::Borrow<Q> {
+    pub fn get_mut<Q: std::hash::Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V> where K: std::borrow::Borrow<Q> {
         let i = *self.index.get(key)?;
         self.entries[i].as_mut().map(|e| &mut e.1)
     }
-    fn contains_key<Q: std::hash::Hash + Eq + ?Sized>(&self, key: &Q) -> bool where K: std::borrow::Borrow<Q> {
+    pub fn contains_key<Q: std::hash::Hash + Eq + ?Sized>(&self, key: &Q) -> bool where K: std::borrow::Borrow<Q> {
         self.index.contains_key(key)
     }
     /** An existing key keeps its position, as in JavaScript. */
-    fn insert(&mut self, key: K, value: V) -> Option<V> {
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         if let Some(&i) = self.index.get(&key) {
             return self.entries[i].as_mut().map(|e| std::mem::replace(&mut e.1, value));
         }
@@ -38,10 +38,10 @@ impl<K: std::hash::Hash + Eq + Clone, V> OrderedMap<K, V> {
         self.entries.push(Some((key, value)));
         None
     }
-    fn entry(&mut self, key: K) -> OrderedEntry<'_, K, V> {
+    pub fn entry(&mut self, key: K) -> OrderedEntry<'_, K, V> {
         OrderedEntry { map: self, key }
     }
-    fn remove<Q: std::hash::Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<V> where K: std::borrow::Borrow<Q> {
+    pub fn remove<Q: std::hash::Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<V> where K: std::borrow::Borrow<Q> {
         let i = self.index.remove(key)?;
         let removed = self.entries[i].take().map(|e| e.1);
         // Drop the holes once they outnumber the entries.
@@ -55,36 +55,36 @@ impl<K: std::hash::Hash + Eq + Clone, V> OrderedMap<K, V> {
         }
         removed
     }
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.index.clear();
         self.entries.clear();
     }
-    fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.entries.iter().flatten().map(|e| (&e.0, &e.1))
     }
-    fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
         self.entries.iter_mut().flatten().map(|e| (&e.0, &mut e.1))
     }
-    fn keys(&self) -> impl Iterator<Item = &K> {
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.entries.iter().flatten().map(|e| &e.0)
     }
-    fn values(&self) -> impl Iterator<Item = &V> {
+    pub fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().flatten().map(|e| &e.1)
     }
-    fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
         self.entries.iter_mut().flatten().map(|e| &mut e.1)
     }
 }
 
 #[allow(dead_code)]
-struct OrderedEntry<'a, K, V> {
+pub struct OrderedEntry<'a, K, V> {
     map: &'a mut OrderedMap<K, V>,
     key: K,
 }
 
 #[allow(dead_code)]
 impl<'a, K: std::hash::Hash + Eq + Clone, V> OrderedEntry<'a, K, V> {
-    fn or_insert(self, default: V) -> &'a mut V {
+    pub fn or_insert(self, default: V) -> &'a mut V {
         let i = match self.map.index.get(&self.key) {
             Some(&i) => i,
             None => {
@@ -121,23 +121,23 @@ impl<K: std::hash::Hash + Eq + Clone, V> std::iter::FromIterator<(K, V)> for Ord
 }`;
 
 const ORDERED_SET = `#[derive(Clone)]
-struct OrderedSet<T> {
+pub struct OrderedSet<T> {
     index: std::collections::HashMap<T, usize>,
     entries: Vec<Option<T>>,
 }
 
 #[allow(dead_code)]
 impl<T: std::hash::Hash + Eq + Clone> OrderedSet<T> {
-    fn new() -> Self {
+    pub fn new() -> Self {
         OrderedSet { index: std::collections::HashMap::new(), entries: Vec::new() }
     }
-    fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.index.len()
     }
-    fn contains<Q: std::hash::Hash + Eq + ?Sized>(&self, value: &Q) -> bool where T: std::borrow::Borrow<Q> {
+    pub fn contains<Q: std::hash::Hash + Eq + ?Sized>(&self, value: &Q) -> bool where T: std::borrow::Borrow<Q> {
         self.index.contains_key(value)
     }
-    fn insert(&mut self, value: T) -> bool {
+    pub fn insert(&mut self, value: T) -> bool {
         if self.index.contains_key(&value) {
             return false;
         }
@@ -145,7 +145,7 @@ impl<T: std::hash::Hash + Eq + Clone> OrderedSet<T> {
         self.entries.push(Some(value));
         true
     }
-    fn remove<Q: std::hash::Hash + Eq + ?Sized>(&mut self, value: &Q) -> bool where T: std::borrow::Borrow<Q> {
+    pub fn remove<Q: std::hash::Hash + Eq + ?Sized>(&mut self, value: &Q) -> bool where T: std::borrow::Borrow<Q> {
         let Some(i) = self.index.remove(value) else { return false };
         self.entries[i] = None;
         // Drop the holes once they outnumber the elements.
@@ -159,11 +159,11 @@ impl<T: std::hash::Hash + Eq + Clone> OrderedSet<T> {
         }
         true
     }
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.index.clear();
         self.entries.clear();
     }
-    fn iter(&self) -> impl Iterator<Item = &T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.entries.iter().flatten()
     }
 }

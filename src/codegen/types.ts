@@ -22,6 +22,11 @@ export const BOOL = ty("bool");
 export const STRING = ty("String");
 export const BYTES = ty("Vec", ty("u8"));
 export const RESPONSE = ty("crate::RustTsFetchResponse");
+// node-postgres (see postgres.ts); "pg:Pool" names cannot be written in TypeScript.
+export const PG_POOL = ty("sqlx::PgPool");
+export const PG_CLIENT = ty("sqlx::pool::PoolConnection<sqlx::Postgres>");
+export const PG_RESULT = ty("crate::RustTsPgResult");
+const PG_TYPES: Record<string, Ty> = { "pg:Pool": PG_POOL, "pg:PoolClient": PG_CLIENT, "pg:QueryResult": PG_RESULT };
 export const isBytes = (t: Ty) => t.name === "Vec" && t.args[0]?.name === "u8";
 
 const INTS = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
@@ -78,6 +83,11 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "Response" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("Response takes no type arguments", pos);
     return RESPONSE;
+  }
+  const pg = PG_TYPES[name];
+  if (pg) {
+    if (args.length) throw new CompileError("pg types take no type arguments here", pos);
+    return pg;
   }
   // Response parameter of an Express route handler (see express.ts).
   if (name === "express.Response" && !userTypes.has(name)) return ty("crate::ExpressResponse");

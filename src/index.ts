@@ -2,15 +2,16 @@
 // rust-ts CLI. `rust-ts app.ts` writes app.rs next to the source file.
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { compileProject } from "./compiler.js";
 import { CompileError, formatError } from "./diagnostics.js";
 import { parse } from "./parser.js";
 import { runTests } from "./testRunner.js";
-import { buildCache } from "./buildCache.js";
+import { buildCache, withCargoTarget } from "./buildCache.js";
 import { writeCargoProject, type Features } from "./cargo.js";
+import type { RuntimeFile } from "./runtimeModules.js";
 
 const USAGE = `Usage: rust-ts <file.ts> [-o output.rs | --ast | --typed-ast]
         rust-ts build <file.ts> [-o executable] [--native] [--dev]
@@ -55,7 +56,16 @@ function sameFile(a: string, b: string): boolean {
   return x.dev === y.dev && x.ino === y.ino;
 }
 
-function build(rs: string, exe: string, rust: string, native: boolean, dev: boolean, features: Features): void {
+/** The runtime modules, in rust_ts/ next to the generated program. */
+function writeRuntime(rs: string, runtime: RuntimeFile[]): void {
+  for (const f of runtime) {
+    const path = join(dirname(rs), ...f.path.split("/"));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, f.code);
+  }
+}
+
+function build(rs: string, exe: string, rust: string, native: boolean, dev: boolean, features: Features, runtime: RuntimeFile[]): void {
   const flags = dev ? ["opt-level=0", "debug-assertions=yes", "overflow-checks=yes"]
     : ["opt-level=3", "codegen-units=1", "lto=fat", "panic=abort"];
   if (native) flags.push("target-cpu=native");
@@ -65,21 +75,27 @@ function build(rs: string, exe: string, rust: string, native: boolean, dev: bool
     const dir = mkdtempSync(join(tmpdir(), "rust-ts-async-"));
     let result;
     try {
-      writeCargoProject(dir, rust, features);
-      const target = join(dir, "target");
-      const command = ["rustc", "--quiet", "--target-dir", target];
-      if (!dev) command.push("--release");
-      if (native) command.push("--", "-C", "target-cpu=native");
-      result = spawnSync("cargo", command, { cwd: dir, stdio: "inherit" });
-      if (result.status === 0)
-        copyFileSync(join(target, dev ? "debug" : "release", "rust_ts_app" + (process.platform === "win32" ? ".exe" : "")), exe);
+      writeCargoProject(dir, rust, features, runtime);
+      result = withCargoTarget(target => {
+        // Every project is a workspace root holding src/main.rs: Cargo sees one package and
+        // compares times. A program written before the last build must still be compiled.
+        const now = new Date();
+        utimesSync(join(dir, "src", "main.rs"), now, now);
+        const command = ["rustc", "--quiet", "--target-dir", target];
+        if (!dev) command.push("--release");
+        if (native) command.push("--", "-C", "target-cpu=native");
+        const built = spawnSync("cargo", command, { cwd: dir, stdio: "inherit" });
+        if (built.status === 0)
+          copyFileSync(join(target, dev ? "debug" : "release", "rust_ts_app" + (process.platform === "win32" ? ".exe" : "")), exe);
+        return built;
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
     if (result.error || result.status !== 0) fail(result.error?.message ?? "Cargo build failed", "check Cargo and the Rust dependencies");
     return;
   }
-  const cache = buildCache(rust, exe, args, native);
+  const cache = buildCache([rust, ...runtime.map(f => f.path + "\n" + f.code)].join("\n"), exe, args, native);
   if (cache?.hit) return;
   const code = invoke("rustc", args, "install Rust and check that rustc is in the PATH");
   if (code !== 0) fail(`rustc failed on the generated file: ${rs}`);
@@ -144,7 +160,7 @@ export function main(argv: string[]): void {
       console.log(astToJson(parse(source, input)));
       return;
     }
-    const { rust, files, program, features } = compileProject(source, path);
+    const { rust, files, program, features, runtime } = compileProject(source, path);
     if (showAst === "--typed-ast") {
       console.log(astToJson(program));
       return;
@@ -152,7 +168,7 @@ export function main(argv: string[]): void {
     if (command === "cargo") {
       const dir = output ? resolve(output) : path.slice(0, -3) + "-cargo";
       try {
-        console.log(`rust-ts: ${input} → ${writeCargoProject(dir, rust, features)}`);
+        console.log(`rust-ts: ${input} → ${writeCargoProject(dir, rust, features, runtime)}`);
       } catch (error) {
         fail(error instanceof Error ? error.message : String(error));
       }
@@ -168,14 +184,17 @@ export function main(argv: string[]): void {
     if (files.some(file => sameFile(file, rs))) fail("the output would overwrite the source file");
     if (command === "emit") {
       writeFileSync(rs, rust);
-      console.log(`rust-ts: ${input} → ${output ?? input.replace(/\.ts$/, ".rs")}`);
+      writeRuntime(rs, runtime);
+      const support = runtime.length ? ` (with ${runtime.map(f => f.path).join(", ")})` : "";
+      console.log(`rust-ts: ${input} → ${output ?? input.replace(/\.ts$/, ".rs")}${support}`);
       return;
     }
     const target = output ? resolve(output) : path.slice(0, -3);
     const exe = process.platform === "win32" && !/\.exe$/i.test(target) ? target + ".exe" : target;
     if (files.some(file => sameFile(file, exe)) || sameFile(rs, exe)) fail("the executable would overwrite a source file");
     writeFileSync(rs, rust);
-    build(rs, exe, rust, native, dev, features);
+    writeRuntime(rs, runtime);
+    build(rs, exe, rust, native, dev, features, runtime);
     if (command === "run") process.exitCode = invoke(exe, programArgs);
     else console.log(`rust-ts: ${input} → ${exe}`);
   } catch (e) {

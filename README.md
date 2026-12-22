@@ -80,6 +80,28 @@ rust-ts test examples/modules/checks.ts -- addition
 
 `build` et `run` écrivent le Rust à côté du fichier source. L’option `-o` choisit alors le chemin de l’exécutable. Les fichiers de sortie existants sont remplacés. `--native` optimise pour le processeur local et peut limiter la portabilité. `run` transmet les arguments placés après `--`, les flux standard et le code de sortie du programme. Les erreurs de `rustc` renvoient au fichier `.rs` généré.
 
+### Code de support : le dossier `rust_ts/`
+
+Le fichier généré ne contient que la traduction de ton programme. Le code de support dont il a besoin est écrit à côté, un fichier par fonctionnalité, dans un dossier `rust_ts/` :
+
+| Fichier | Écrit quand le programme utilise |
+| --- | --- |
+| `rust_ts/collections.rs` | un `Map` ou un `Set` parcouru (ordre d'insertion de JavaScript) |
+| `rust_ts/fetch.rs` | `fetch` |
+| `rust_ts/express.rs` | Express, `express.json()`, `cors` et `morgan` |
+| `rust_ts/postgres.rs` | `pg` |
+
+Le programme déclare seulement les modules qu'il utilise, puis importe les noms dont il a besoin :
+
+```rust
+mod rust_ts {
+    pub mod express;
+}
+use rust_ts::express::{ExpressResponse, express_listen, express_not_found, express_route};
+```
+
+Il n'y a pas de `mod.rs`. Plusieurs programmes d'un même dossier (`server.rs` et `users.rs`, par exemple) partagent donc `rust_ts/`, même s'ils n'utilisent pas les mêmes modules. Ces fichiers sont régénérés à chaque compilation : ne les modifie pas. Dans un projet Cargo, ils sont dans `src/rust_ts/`. Comme `src/main.rs`, ils portent une empreinte, et le générateur refuse de remplacer un fichier modifié à la main.
+
 ### Générer un projet Cargo
 
 ```sh
@@ -129,6 +151,8 @@ Avec un `main` asynchrone, `run` et `build` utilisent un projet Cargo temporaire
 `--dev` désactive les optimisations et active les assertions de débogage, dont `ensures`, et les vérifications de dépassement entier. Sans cette option, `build` et `run` compilent en release avec les optimisations habituelles. Les deux profils acceptent `--native`.
 
 À chaque appel, le compilateur régénère le Rust et interroge la version de `rustc`. Il réutilise l’exécutable si son empreinte, le Rust généré (imports compris), les versions des compilateurs et les options correspondent. Les empreintes sont dans `~/.cache/rust-ts/build-v1`. Si ce dossier est inaccessible ou si le binaire a changé, la compilation reprend. Pour conserver les deux profils, donne-leur des chemins distincts avec `-o`.
+
+Les programmes qui passent par Cargo (async, fetch, Express, PostgreSQL) partagent le dossier `target` de `~/.cache/rust-ts/cargo-v1` : Tokio, Axum ou SQLx ne se compilent qu'une fois. Un verrou fait passer ces builds l'un après l'autre, y compris entre plusieurs processus.
 
 ## Tests intégrés
 
@@ -372,6 +396,45 @@ Le même fichier tourne sous Node.js avec le vrai Express (`node --import tsx ex
 `tests/express.test.ts` lance chaque exemple sous Node.js (avec `NODE_ENV=production`) et en natif, puis compare statuts, en-têtes et corps, ainsi que les lignes de morgan.
 
 Il reste quelques différences. Le routage d'Axum distingue la casse et la barre finale : `/HELLO` et `/hello/` renvoient 404, alors qu'Express les accepte par défaut. Un `req.body` qui ne correspond pas au type déclaré renvoie 400, alors que Node.js garde l'objet tel quel. Les pages d'erreur sont celles du mode production, sans pile d'appels. Une réponse 204 n'a pas d'en-tête `content-length`, `ETag` n'est pas calculé, et le serveur écoute en IPv4 (`0.0.0.0`). `next()`, les autres middleware, `req.query`, `req.headers`, les handlers `async` et les autres méthodes de `res` restent hors périmètre, avec un diagnostic à la compilation. Voir [server.ts](examples/http/server.ts) et [users.ts](examples/http/users.ts).
+
+### PostgreSQL avec pg
+
+```ts
+import pg from "pg";
+
+interface User {
+  id: int;
+  name: string;
+}
+
+export async function main(): Promise<void> {
+  const pool = new pg.Pool({ connectionString: process.argv[2] });
+  await pool.query("INSERT INTO users (name) VALUES ($1), ($2)", ["Ada", "Linus"]);
+
+  const client = await pool.connect();
+  await client.query("BEGIN");
+  await client.query("INSERT INTO users (name) VALUES ($1)", ["Grace"]);
+  await client.query("COMMIT");
+  client.release();
+
+  const result = await pool.query("SELECT id, name FROM users WHERE id > $1", [1]);
+  const users = result.rows as User[];
+  console.log("rows:", result.rowCount);
+  await pool.end();
+}
+```
+
+Le même fichier tourne sous Node.js avec le vrai paquet [pg](https://node-postgres.com) (`node --import tsx examples/db/run.mjs examples/db/users.ts <url>`). Il se compile aussi vers [SQLx](https://github.com/launchbadge/sqlx) : `rust-ts run examples/db/users.ts -- <url>`.
+
+- `new pg.Pool({ connectionString })` devient un `sqlx::PgPool` paresseux, qui se connecte à la première requête comme pg. `await pool.end()` ferme le pool.
+- `await pool.query(sql, [a, b])` envoie une requête préparée avec des paramètres `$1`, `$2`. Le texte SQL doit être un littéral, et les paramètres un tableau littéral de nombres, de chaînes, de booléens ou de leurs `Option` (`NULL` pour `None`). Le compilateur vérifie que le nombre de paramètres correspond. Sans paramètres, la requête passe par le protocole simple : plusieurs instructions séparées par `;` sont alors acceptées.
+- Transactions : `const client = await pool.connect()` réserve une connexion du pool. `client.query("BEGIN")`, `"COMMIT"` et `"ROLLBACK"` s'y exécutent, puis `client.release()` la rend au pool. Un pool (`pg.Pool`) ou un client (`pg.PoolClient`) peut être passé à une fonction.
+- `result.rows as User[]`, ou `const users: User[] = result.rows`, décode chaque ligne par nom de colonne dans une interface locale (`#[derive(sqlx::FromRow)]`). Les champs acceptés sont `int`, `long`, `double`, `boolean`, `string` et leurs tableaux. Un champ optionnel reçoit une colonne qui peut être `NULL`.
+- `result.rowCount` donne le nombre de lignes lues ou modifiées, et `result.rowCount ?? 0` est aussi accepté. Il est refusé après `CREATE`, `BEGIN` et les autres commandes pour lesquelles pg renvoie `null`.
+
+La correspondance entre colonnes et champs se vérifie à l'exécution. Une colonne absente ou d'un autre type arrête le programme avec un message clair, par exemple `error: error occurred while decoding column "id": mismatched types`, alors que Node.js garde la valeur telle quelle. Une erreur SQL arrête aussi le programme, comme un rejet non géré sous Node.js. pg renvoie les colonnes `BIGINT` et `NUMERIC` sous forme de chaînes. En natif, un champ `long` reçoit un nombre : préfère `int` (avec `count(*)::int`, par exemple) pour un comportement identique. `try/catch`, `new pg.Client`, `pool.on`, `result.fields`, `query<T>()` et les requêtes dans les handlers Express (qui ne sont pas encore `async`) restent hors périmètre, avec un diagnostic à la compilation.
+
+`tests/postgres.test.ts` démarre un PostgreSQL 16 dans Docker sur un port libre. Il exécute [users.ts](examples/db/users.ts) (écriture validée, puis `ROLLBACK`) et [books.ts](examples/db/books.ts) (`RETURNING`, `UPDATE`, colonne `NULL`) sous Node.js et en natif, puis compare les sorties. Sans Docker, ces tests sont ignorés.
 
 ## Analyse TypeScript avec Oxc
 

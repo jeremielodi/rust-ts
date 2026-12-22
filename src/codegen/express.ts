@@ -520,7 +520,7 @@ export function isResponse(t: Ty): boolean {
 // NODE_ENV=production), body-parser's JSON rules, cors() and morgan defaults.
 export const expressRuntime = `
 #[allow(dead_code)]
-struct ExpressResponse {
+pub struct ExpressResponse {
     status: i32,
     content_type: &'static str,
     body: Option<String>,
@@ -529,32 +529,32 @@ struct ExpressResponse {
 
 #[allow(dead_code)]
 impl ExpressResponse {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { status: 200, content_type: "", body: None, error: None }
     }
 
     /// The error page Express sends when a request cannot reach the handler.
-    fn error(status: u16) -> Self {
+    pub fn error(status: u16) -> Self {
         Self { error: axum::http::StatusCode::from_u16(status).ok(), ..Self::new() }
     }
 
-    fn status(&mut self, code: i32) -> &mut Self {
+    pub fn status(&mut self, code: i32) -> &mut Self {
         self.status = code;
         self
     }
 
-    fn send(&mut self, text: &str) {
+    pub fn send(&mut self, text: &str) {
         self.reply("text/html; charset=utf-8", text.to_owned());
     }
 
-    fn json<T: serde::Serialize + ?Sized>(&mut self, value: &T) {
+    pub fn json<T: serde::Serialize + ?Sized>(&mut self, value: &T) {
         let mut out = Vec::new();
         let mut serializer = serde_json::Serializer::with_formatter(&mut out, ExpressJsonFormatter);
         value.serialize(&mut serializer).expect("JSON value");
         self.reply("application/json; charset=utf-8", String::from_utf8(out).expect("UTF-8 JSON"));
     }
 
-    fn reply(&mut self, content_type: &'static str, body: String) {
+    pub fn reply(&mut self, content_type: &'static str, body: String) {
         if self.body.is_some() {
             eprintln!("Error [ERR_HTTP_HEADERS_SENT]: Cannot set headers after they are sent to the client");
             return;
@@ -587,7 +587,7 @@ impl axum::response::IntoResponse for ExpressResponse {
 }
 
 /// JSON.stringify number format: \`2\` rather than \`2.0\`, \`1e+21\` rather than \`1e21\`.
-struct ExpressJsonFormatter;
+pub struct ExpressJsonFormatter;
 
 impl serde_json::ser::Formatter for ExpressJsonFormatter {
     fn write_f64<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()> {
@@ -612,7 +612,7 @@ impl serde_json::ser::Formatter for ExpressJsonFormatter {
 }
 
 /// finalhandler's HTML page.
-fn express_error_page(status: axum::http::StatusCode, message: &str) -> axum::response::Response {
+pub fn express_error_page(status: axum::http::StatusCode, message: &str) -> axum::response::Response {
     use axum::response::IntoResponse;
     let message = message.replace('&', "&amp;").replace('\\'', "&#39;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
     let body = format!("<!DOCTYPE html>\\n<html lang=\\"en\\">\\n<head>\\n<meta charset=\\"utf-8\\">\\n<title>Error</title>\\n</head>\\n<body>\\n<pre>{message}</pre>\\n</body>\\n</html>\\n");
@@ -626,7 +626,7 @@ fn express_error_page(status: axum::http::StatusCode, message: &str) -> axum::re
 }
 
 /// "Cannot GET /path", with the path encoded like encodeurl.
-async fn express_not_found(method: axum::http::Method, uri: axum::http::Uri) -> axum::response::Response {
+pub async fn express_not_found(method: axum::http::Method, uri: axum::http::Uri) -> axum::response::Response {
     let mut path = String::new();
     let bytes = uri.path().as_bytes();
     for (i, &byte) in bytes.iter().enumerate() {
@@ -644,7 +644,7 @@ async fn express_not_found(method: axum::http::Method, uri: axum::http::Uri) -> 
 
 /// A path's methods, as listed in its Allow header. Each other method gets the 404
 /// page (listing them all keeps Axum from adding its own 405 Allow header).
-fn express_route(router: axum::routing::MethodRouter, allow: &'static str) -> axum::routing::MethodRouter {
+pub fn express_route(router: axum::routing::MethodRouter, allow: &'static str) -> axum::routing::MethodRouter {
     use axum::response::IntoResponse;
     use axum::routing::MethodFilter;
     let methods: Vec<&str> = allow.split(',').collect();
@@ -674,11 +674,11 @@ fn express_route(router: axum::routing::MethodRouter, allow: &'static str) -> ax
 /// req.body: the JSON value parsed by express_json, \`{}\` when there was none.
 #[derive(Clone)]
 #[allow(dead_code)]
-struct ExpressBody(serde_json::Value);
+pub struct ExpressBody(serde_json::Value);
 
 #[allow(dead_code)]
 impl ExpressBody {
-    fn decode<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         serde_json::from_value(self.0.clone()).ok()
     }
 }
@@ -693,7 +693,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ExpressBody {
 
 /// express.json(): body-parser's defaults (application/json, 100kb, strict).
 #[allow(dead_code)]
-async fn express_json(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+pub async fn express_json(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     use axum::http::{header, StatusCode};
     let (mut parts, body) = request.into_parts();
     let headers = &parts.headers;
@@ -737,7 +737,7 @@ async fn express_json(request: axum::extract::Request, next: axum::middleware::N
 
 /// cors(): any origin; preflight requests get 204 with the default methods.
 #[allow(dead_code)]
-async fn express_cors(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+pub async fn express_cors(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     use axum::http::{HeaderValue, Method, StatusCode};
     use axum::response::IntoResponse;
     if request.method() == Method::OPTIONS {
@@ -759,18 +759,18 @@ async fn express_cors(request: axum::extract::Request, next: axum::middleware::N
 }
 
 #[allow(dead_code)]
-async fn express_morgan_dev(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+pub async fn express_morgan_dev(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     express_morgan(request, next, true).await
 }
 
 #[allow(dead_code)]
-async fn express_morgan_tiny(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+pub async fn express_morgan_tiny(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     express_morgan(request, next, false).await
 }
 
 /// morgan("dev") and morgan("tiny"): one line on stdout per response.
 #[allow(dead_code)]
-async fn express_morgan(request: axum::extract::Request, next: axum::middleware::Next, dev: bool) -> axum::response::Response {
+pub async fn express_morgan(request: axum::extract::Request, next: axum::middleware::Next, dev: bool) -> axum::response::Response {
     let start = std::time::Instant::now();
     let method = request.method().clone();
     let preflight = method == axum::http::Method::OPTIONS;
@@ -804,12 +804,12 @@ async fn express_morgan(request: axum::extract::Request, next: axum::middleware:
 }
 
 #[allow(dead_code)]
-fn express_listen(app: axum::Router, port: i32, ready: impl FnOnce()) {
+pub fn express_listen(app: axum::Router, port: i32, ready: impl FnOnce()) {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("Tokio runtime");
     runtime.block_on(express_serve(app, port, ready));
 }
 
-async fn express_serve(app: axum::Router, port: i32, ready: impl FnOnce()) {
+pub async fn express_serve(app: axum::Router, port: i32, ready: impl FnOnce()) {
     let Ok(port) = u16::try_from(port) else {
         eprintln!("RangeError [ERR_SOCKET_BAD_PORT]: options.port should be >= 0 and < 65536. Received {port}.");
         std::process::exit(1);
