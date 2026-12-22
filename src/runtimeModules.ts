@@ -50,11 +50,11 @@ function exportedNames(code: string): string[] {
  * Declares the modules after the program's header and `use` lines, and imports
  * the names the program uses (also through `crate::Name` in nested modules).
  */
-export function linkRuntime(rust: string, files: RuntimeFile[]): string {
+export function linkRuntime(rust: string, files: RuntimeFile[], scanned = rust): string {
   if (!files.length) return rust;
   const lines = ["mod rust_ts {", ...files.map(f => `    pub mod ${f.name};`), "}"];
   for (const f of files) {
-    const used = exportedNames(f.code).filter(name => new RegExp(`\\b${name}\\b`).test(rust)).sort();
+    const used = exportedNames(f.code).filter(name => new RegExp(`\\b${name}\\b`).test(scanned)).sort();
     if (used.length) lines.push(`use rust_ts::${f.name}::${used.length === 1 ? used[0] : `{${used.join(", ")}}`};`);
   }
   const program = rust.split("\n");

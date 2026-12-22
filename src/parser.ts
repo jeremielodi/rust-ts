@@ -227,8 +227,9 @@ class Lowering {
         if (s.attributes?.length || (!s.specifiers.length && s.importKind === "type"))
           fail(s, "only named imports are supported", 'import { add } from "./math"');
         const bindings = s.specifiers.map(b => {
-          // import express from "express": the default export of a supported package.
-          if (b.type === "ImportDefaultSpecifier" && ["express", "cors", "morgan", "pg"].includes(s.source.value) && s.importKind !== "type")
+          // import express from "express", import routes from "./routes": a default export.
+          if (b.type === "ImportDefaultSpecifier" && s.importKind !== "type" &&
+              (["express", "cors", "morgan", "pg"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
@@ -319,10 +320,20 @@ class Lowering {
       case "ExportNamedDeclaration": {
         if (!s.declaration) return unsupported(s);
         const decl = this.lowerStatement(s.declaration);
-        if (decl.kind !== "FnDecl" && decl.kind !== "ClassDecl" && decl.kind !== "InterfaceDecl" && decl.kind !== "EnumDecl" && decl.kind !== "UnionDecl")
-          fail(s, "export can only precede function, interface, class, enum or type");
+        if (decl.kind !== "FnDecl" && decl.kind !== "ClassDecl" && decl.kind !== "InterfaceDecl" && decl.kind !== "EnumDecl" && decl.kind !== "UnionDecl" &&
+            decl.kind !== "LetDecl")
+          fail(s, "export can only precede function, interface, class, enum, type or const");
+        if (decl.kind === "LetDecl" && (decl.mutable || decl.pattern)) fail(s, "export a value with export const name = ...");
         decl.exported = true;
         return decl;
+      }
+      case "ExportDefaultDeclaration": {
+        // export default router; export default new UsersController();
+        const value = s.declaration;
+        if (value.type === "FunctionDeclaration" || value.type === "ClassDeclaration" || value.type === "TSInterfaceDeclaration" ||
+            value.type === "TSDeclareFunction")
+          fail(s, "export default is supported for values yet", "declare it, then export it by name: export class UsersController { ... }");
+        return { kind: "LetDecl", name: "default", type: undefined, init: this.expr(value as O.Expression), mutable: false, exported: true, pos };
       }
       case "FunctionDeclaration": {
         if (!s.id || !s.body || s.declare) return unsupported(s);

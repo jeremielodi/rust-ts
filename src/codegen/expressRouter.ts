@@ -6,6 +6,7 @@
 import type { ArrowExpr, Block, CallExpr, ClassDecl, Comment, Expr, FnDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, rustName } from "./context.js";
 import { ROUTE_METHODS, collectNames, parsePath, type AddRoute, type ExpressImports, type Method } from "./express.js";
+import type { ExpressScope } from "./expressModules.js";
 
 /** `const router = express.Router();`: its routes, added to the application where it is mounted. */
 export interface RouterDecl {
@@ -67,11 +68,13 @@ export function collectRouterRoutes(stmts: Stmt[], routers: Map<string, RouterDe
 }
 
 /** `app.use("/api", router)` or `app.use(router)`: adds the router's routes, in their order. False for another app.use. */
-export function mountRouter(call: CallExpr, s: Stmt, routers: Map<string, RouterDecl>, allowed: Set<Expr>, addRoute: AddRoute): boolean {
+export function mountRouter(call: CallExpr, s: Stmt, routerOf: (name: string) => { router: RouterDecl; scope: HandlerScope } | undefined,
+  allowed: Set<Expr>, addRoute: AddRoute): boolean {
   const mounted = call.args.at(-1);
-  const router = mounted?.kind === "Identifier" ? routers.get(mounted.name) : undefined;
-  if (!router) return false;
-  const name = router.decl.name;
+  const found = mounted?.kind === "Identifier" ? routerOf(mounted.name) : undefined;
+  if (!found) return false;
+  const { router, scope } = found;
+  const name = (mounted as { name: string }).name;
   const [prefix] = call.args;
   if (call.args.length > 2 || call.awaited || (call.args.length === 2 && (prefix?.kind !== "Literal" || typeof prefix.value !== "string")))
     fail(`expected app.use("/path", ${name})`, call.pos);
@@ -79,11 +82,14 @@ export function mountRouter(call: CallExpr, s: Stmt, routers: Map<string, Router
   if (parsePath(base, prefix!.pos).some(segment => segment.startsWith(":")))
     fail("parameters in a mount path are not supported yet", prefix!.pos, "declare the parameter in the routes of the router");
   if (router.mounted) fail(`\`${name}\` is already mounted`, call.pos, "mount each router once");
-  if (!router.routes.length) fail(`\`${name}\` has no routes`, router.decl.pos, `${name}.get("/", (req, res) => { ... });`);
+  const declared = router.decl.name;
+  if (!router.routes.length) (scope.at ?? (check => check()))(() =>
+    fail(`\`${declared}\` has no routes`, router.decl.pos, `${declared}.get("/", (req, res) => { ... });`));
   router.mounted = true;
   allowed.add(mounted!);
   router.routes.forEach((r, n) => {
-    const route = addRoute(r.method, joinPath(base, r.path, r.pathPos), r.pathPos, r.handler, r.stmt, name);
+    const path = (scope.at ?? (check => check()))(() => joinPath(base, r.path, r.pathPos));
+    const route = addRoute(r.method, path, r.pathPos, r.handler, r.stmt, name, scope as ExpressScope);
     if (n === 0) {
       const comments = [...router.decl.comments ?? [], ...router.decl.after ?? [], ...s.comments ?? []];
       if (comments.length) route.mountComments = comments;
@@ -102,6 +108,21 @@ function joinPath(base: string, path: string, pos: number): string {
 
 const HANDLER_SHAPES = "(req, res) => { ... }, a function of this file (listUsers) or a controller method (users.list)";
 
+/** Where handlers are looked up and created: the entry file, or an imported module (expressModules.ts). */
+export interface HandlerScope {
+  program: Program;
+  /** Top-level statements: main's body in the entry file, the module's body otherwise. */
+  stmts: Stmt[];
+  refs: Map<object, HandlerRef & { pristine: Block }>;
+  reserved: Set<string>;
+  /** An imported module: its handlers are named after their function or method. */
+  module?: boolean;
+  /** `import users from "./users"`: the module of an imported name, and the name it exports. */
+  imported?(local: string): { scope: HandlerScope; name: string } | undefined;
+  /** Runs a check whose errors point into this file. */
+  at?<T>(check: () => T): T;
+}
+
 interface HandlerTarget {
   arrow: ArrowExpr;
   /** Source name of the handler: `listUsers`, `usersList`. */
@@ -109,71 +130,103 @@ interface HandlerTarget {
   comments?: Comment[];
   after?: Comment[];
   ref?: HandlerRef;
+  /** The file that declares the handler: its route handler goes there. */
+  scope: HandlerScope;
 }
+
+const within = <T>(scope: HandlerScope, check: () => T): T => scope.at ? scope.at(check) : check();
 
 /**
  * The handler of a route: an arrow written in place, a function declared in the file,
  * or a method of a controller (`users.list` with `const users = new UsersController()`,
- * or a static method). Each route gets its own copy of a function given to several routes.
+ * or a static method). They can also come from an imported module: `import { listUsers }`,
+ * `import users from "./users"` with `export default new UsersController()`.
+ * Each route gets its own copy of a function given to several routes.
  */
-export function handlerOf(e: Expr, program: Program, stmts: Stmt[], refs: Map<object, HandlerRef & { pristine: Block }>,
-  reserved: Set<string>): HandlerTarget {
-  if (e.kind === "ArrowExpr") return { arrow: e };
+export function handlerOf(e: Expr, scope: HandlerScope): HandlerTarget {
+  if (e.kind === "ArrowExpr") return { arrow: e, scope };
   let source: { params: FnDecl["params"]; returnType?: TypeNode; body?: Block; async?: boolean; pos: number; comments?: Comment[]; after?: Comment[] };
   let key: object;
   let name: string;
   let make: () => HandlerRef;
+  let where = scope;
+  const classOf = (n: string, exported: boolean) => where.program.body.find((s): s is ClassDecl =>
+    s.kind === "ClassDecl" && s.name === n && (!exported || s.exported));
   if (e.kind === "Identifier") {
-    const fn = program.body.find((s): s is FnDecl => s.kind === "FnDecl" && s.name === e.name && s.name !== "main");
-    if (!fn) fail(`\`${e.name}\` is not a function declared in this file`, e.pos, "a route handler is " + HANDLER_SHAPES);
-    if (fn.typeParams) fail("a route handler is not generic", fn.pos);
-    source = fn;
-    key = fn;
-    name = fn.name;
-    make = () => ({ fn, handlers: [] });
-    if (!refs.has(fn)) { reserved.delete(fn.name); reserved.delete(rustName(fn.name)); }
-  } else if (e.kind === "MemberExpr" && e.object.kind === "Identifier") {
-    const object = e.object.name;
-    const classOf = (n: string) => program.body.find((s): s is ClassDecl => s.kind === "ClassDecl" && s.name === n);
-    let decl = classOf(object);
-    let instance: LetDecl | undefined;
-    if (!decl) {
-      instance = stmts.find((s): s is LetDecl => s.kind === "LetDecl" && !s.pattern && s.name === object);
-      const create = instance?.init?.kind === "NewExpr" ? instance.init : undefined;
-      decl = create && classOf(create.className);
-      if (!instance || !create || !decl)
-        fail(`\`${object}.${e.property}\` is not a method of a class declared in this file`, e.pos, "a route handler is " + HANDLER_SHAPES);
-      if (instance.mutable || instance.type || create.args.length || create.typeArgs)
-        fail(`create the controller with const ${object} = new ${decl.name}();`, instance.pos);
-      if (decl.fields.length || decl.ctor || decl.typeParams)
-        fail("a controller given to the routes has only methods", decl.pos, "declare its state at the top level of the file");
+    const local = (n: string) => where.program.body.find((s): s is FnDecl => s.kind === "FnDecl" && s.name === n && s.name !== "main");
+    let fn = local(e.name);
+    const imported = fn ? undefined : scope.imported?.(e.name);
+    if (imported) {
+      where = imported.scope;
+      fn = within(where, () => {
+        const found = local(imported.name);
+        if (!found?.exported) fail(`${imported.name} is not an exported function of this module`, found?.pos ?? 0, "export function " + imported.name + "(req: Request, res: Response) { ... }");
+        return found;
+      });
     }
-    const isStatic = !instance;
+    if (!fn) fail(`\`${e.name}\` is not a function declared in this file`, e.pos, "a route handler is " + HANDLER_SHAPES);
+    const found = fn;
+    within(where, () => { if (found.typeParams) fail("a route handler is not generic", found.pos); });
+    source = found;
+    key = found;
+    name = found.name;
+    make = () => ({ fn: found, handlers: [] });
+    if (!where.refs.has(found)) { where.reserved.delete(found.name); where.reserved.delete(rustName(found.name)); }
+  } else if (e.kind === "MemberExpr" && e.object.kind === "Identifier") {
+    let object = e.object.name;
+    let decl = classOf(object, false);
+    let instance: LetDecl | undefined = decl ? undefined : where.stmts.find((s): s is LetDecl => s.kind === "LetDecl" && !s.pattern && s.name === object);
+    const imported = decl || instance ? undefined : scope.imported?.(object);
+    if (imported) {
+      // export default new UsersController(); export const users = new UsersController(); export class UsersController
+      where = imported.scope;
+      object = imported.name;
+      decl = imported.name === "default" ? undefined : classOf(object, true);
+      instance = decl ? undefined : where.stmts.find((s): s is LetDecl => s.kind === "LetDecl" && !!s.exported && s.name === object);
+    }
+    const at = imported ? instance?.pos ?? e.pos : e.pos;
+    const create = instance?.init?.kind === "NewExpr" ? instance.init : undefined;
+    if (!decl) decl = create && within(where, () => classOf(create.className, false));
+    if (!decl || (instance && !create)) {
+      const what = imported ? (imported.name === "default" ? "the default export" : `\`${imported.name}\``) : `\`${object}.${e.property}\``;
+      fail(imported ? `${what} of the module is not a controller` : `${what} is not a method of a class declared in this file`,
+        e.pos, imported ? "export default new UsersController(); or export const users = new UsersController();" : "a route handler is " + HANDLER_SHAPES);
+    }
     const cls = decl;
+    within(where, () => {
+      if (instance && create && (instance.mutable || instance.type || create.args.length || create.typeArgs))
+        fail(`create the controller with const ${object === "default" ? "controller" : object} = new ${cls.name}();`, at);
+      if (instance && (cls.fields.length || cls.ctor || cls.typeParams))
+        fail("a controller given to the routes has only methods", cls.pos, "declare its state at the top level of the file");
+    });
+    const isStatic = !instance;
     const method = cls.methods.find(m => m.name === e.property && m.isStatic === isStatic);
     if (!method?.body) fail(`${cls.name} has no ${isStatic ? "static " : ""}method ${e.property}`, e.pos);
-    forEachExpr(method.body, x => {
+    within(where, () => forEachExpr(method.body!, x => {
       if (x.kind === "ThisExpr")
         fail("Express calls a route handler without its object: `this` is undefined there", x.pos, "use top-level variables and functions instead");
-    });
+    }));
     source = method;
     key = method;
-    name = object + e.property[0]!.toUpperCase() + e.property.slice(1);
-    make = () => ({ method: { decl: cls, name: method.name, isStatic }, instance, handlers: [] });
+    name = where.module ? method.name : object + e.property[0]!.toUpperCase() + e.property.slice(1);
+    const owner = instance;
+    make = () => ({ method: { decl: cls, name: method.name, isStatic }, instance: owner, handlers: [] });
   } else {
     return fail("a route handler is " + HANDLER_SHAPES, e.pos);
   }
-  if (source.returnType) fail("a route handler returns no value", source.returnType.pos, source.async ? ": Promise<void>" : ": void");
+  within(where, () => {
+    if (source.returnType) fail("a route handler returns no value", source.returnType.pos, source.async ? ": Promise<void>" : ": void");
+  });
   // The first route takes the declaration; the others take copies made before any change.
-  let ref = refs.get(key);
+  let ref = where.refs.get(key);
   const first = !ref;
   if (!ref) {
     ref = { ...make(), pristine: structuredClone(source.body!) };
-    refs.set(key, ref);
+    where.refs.set(key, ref);
   }
   const body = first ? source.body! : structuredClone(ref.pristine);
   const arrow: ArrowExpr = { kind: "ArrowExpr", params: source.params, body, pos: source.pos, ...(source.async && { async: true }) };
-  return { arrow, name, ref, ...(first && { comments: source.comments, after: source.after }) };
+  return { arrow, name, ref, scope: where, ...(first && { comments: source.comments, after: source.after }) };
 }
 
 /**
@@ -221,9 +274,10 @@ export function removeHandlerSources(program: Program, stmts: Stmt[], removed: S
   }
   for (const [decl, first] of classes) {
     if (decl.methods.length || decl.fields.length || decl.ctor) continue;
-    // main is seen through stmts, whose removed statements still name the handlers.
-    const others = [...program.body.filter(s => s !== decl && !(s.kind === "FnDecl" && s.name === "main")),
-      ...stmts.filter(s => !removed.has(s)), ...handlers];
+    // main is seen through stmts, whose removed statements still name the handlers (in a module,
+    // stmts is the module body itself).
+    const others = [...program.body.filter(s => s !== decl && !removed.has(s) && !(s.kind === "FnDecl" && s.name === "main")),
+      ...stmts.filter(s => s !== decl && !removed.has(s)), ...handlers];
     if (collectNames(others).has(decl.name)) continue;
     program.body.splice(program.body.indexOf(decl), 1);
     prepend(first, [decl.comments, decl.endComments, decl.after]);

@@ -18,7 +18,10 @@ export function compileProject(source: string, file?: string, options: { entryTe
   if (program.imports?.length || program.namespaces?.length) {
     const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly);
     const runtime = runtimeFiles(project.features, project.ordered, project.rust);
-    return { ...project, rust: linkRuntime(project.rust, runtime), runtime };
+    // The entry imports the runtime names it uses, and those the modules reach through it
+    // (`crate::rust_ts_json_parse`); the modules import the others themselves.
+    const reached = [...project.rust.matchAll(/crate::(\w+)/g)].map(m => m[1]).join(" ");
+    return { ...project, rust: linkRuntime(project.rust, runtime, project.root + "\n" + reached), runtime };
   }
   const testCount = program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
   const ctx = prepare(program);

@@ -205,7 +205,8 @@ native("shares ordered collection types across modules", () => {
 it.each([
   ['import {x} from "./missing";', "", /cannot find module/],
   ['import {x} from "node:fs";', "", /built-ins/],
-  ['import x from "./lib";', "", /named imports/],
+  ['import x from "./lib";', "", /has no default export/],
+  ['import * as x from "./lib";', "", /named imports/],
   ['import {x} from "./lib";', "function x():int{return 1;}", /does not export/],
   ['import {x} from "./lib";', 'import {y} from "./main";', /cyclic/],
   ['import {x} from "./lib";', 'const state = 1;', /only contain declarations/],

@@ -8,7 +8,8 @@ import type { ArrowExpr, Block, CallExpr, Comment, Expr, FnDecl, LetDecl, Progra
 import { fail, forEachExpr, rustName, type Ctx } from "./context.js";
 import { ty, type Ty } from "./types.js";
 import { WS_CLIENTS_FN, WS_EVENTS, WS_SIZE_FN, declareWsFunctions, type WsEventKind } from "./ws.js";
-import { collectRouterRoutes, findRouters, handlerOf, mountRouter, removeHandlerSources, renameExpressTypes, type HandlerRef } from "./expressRouter.js";
+import { collectRouterRoutes, findRouters, handlerOf, mountRouter, removeHandlerSources, renameExpressTypes } from "./expressRouter.js";
+import { ExpressModules, at, declarationBodies, type ExpressScope, type ModuleReader } from "./expressModules.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
@@ -74,10 +75,15 @@ export interface Route {
   group?: string;
   /** Comments of the router and of its `app.use`, before its first route. */
   mountComments?: Comment[];
+  /** The imported module whose Rust module holds the handler (see expressModules.ts). */
+  module?: string;
 }
 
-/** Lowers a route of the application, its handler given in place or by reference. */
-export type AddRoute = (method: Method, path: string, pathPos: number, handler: Expr, s: Stmt, group?: string) => Route;
+/**
+ * Lowers a route of the application, its handler given in place or by reference.
+ * `owner` is the file that declares the route: the entry file by default.
+ */
+export type AddRoute = (method: Method, path: string, pathPos: number, handler: Expr, s: Stmt, group?: string, owner?: ExpressScope) => Route;
 
 export interface ExpressApp {
   app: string;
@@ -94,6 +100,14 @@ export interface ExpressApp {
   bodyVar?: string;
   /** `new WebSocketServer({ server })` after `const server = app.listen(...)`. */
   ws?: WsServer;
+  /** The handlers of an imported module: the path of that module. */
+  module?: string;
+  /** In the entry file: the applications of the modules that hold handlers, by path. */
+  modules?: Map<string, ExpressApp>;
+  /** In the entry file: the Rust module of each file, set by modules.ts. */
+  moduleNames?: Map<string, string>;
+  /** In the entry file: the imported modules that the application reads (routers, controllers). */
+  files?: Set<string>;
 }
 
 /** A WebSocketServer attached to the Express server, and its connection handler. */
@@ -120,8 +134,11 @@ export interface WsServer {
 const SUPPORTED = "supported: app.use(middleware), app.get/post/put/patch/delete(path, handler), app.use(\"/api\", router) and a final app.listen(port)";
 const DECLARATIONS = new Set(["FnDecl", "InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl"]);
 
-/** Validates the Express calls and moves each route handler into a function. */
-export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx): void {
+/**
+ * Validates the Express calls and moves each route handler into a function. With a
+ * reader, routers and controllers can come from imported modules (expressModules.ts).
+ */
+export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx, reader?: ModuleReader, path = ""): void {
   const express = imports.express;
   let main = program.body.find((s): s is FnDecl => s.kind === "FnDecl" && s.name === "main");
   if (!main) {
@@ -155,23 +172,28 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   for (const s of stmts) if (s.kind === "LetDecl" && !s.pattern && s !== decl && !routers.has(s.name)) top.set(s.name, s);
   const nested = declaredNames(stmts);
   for (const name of top.keys()) nested.delete(name);
-  const used = new Map<string, Route[]>();
   const handlers: FnDecl[] = [];
-  const refs = new Map<object, HandlerRef & { pristine: Block }>();
   const removed = new Set<Stmt>();
+  const entry: ExpressScope = { path, entry: true, program, stmts, imports, app, routers, top, nested, removed, used: new Map(),
+    handlers: [], allowed, consumed: new Set(), refs: new Map(), reserved, imported: local => modules.imported(entry, local) };
+  const used = entry.used;
+  const modules = new ExpressModules(reader, app);
+  modules.scopes.set(path, entry);
 
   collectRouterRoutes(stmts, routers, allowed, removed);
 
-  const addRoute: AddRoute = (method, path, pathPos, handler, s, group) => {
-    const target = handlerOf(handler, program, stmts, refs, reserved);
-    const route = lowerRoute(method, path, pathPos, target.arrow, app, reserved, top, nested, target.name, group);
-    for (const name of route.shared) used.set(name, [...(used.get(name) ?? []), route]);
+  const addRoute: AddRoute = (method, path, pathPos, handler, s, group, owner = entry) => {
+    const target = at(owner, () => handlerOf(handler, owner));
+    const holder = target.scope as ExpressScope;
+    const route = at(holder, () => lowerRoute(method, path, pathPos, target.arrow, app, holder, target.name, group, check => at(owner, check)));
+    for (const name of route.shared) holder.used.set(name, [...(holder.used.get(name) ?? []), route]);
     route.fn.comments = [...target.comments ?? [], ...s.comments ?? []];
     if (!route.fn.comments.length) route.fn.comments = undefined;
     route.fn.after = target.after;
     target.ref?.handlers.push(route.fn);
     s.comments = undefined;
-    handlers.push(route.fn);
+    if (holder.entry) handlers.push(route.fn);
+    else holder.handlers.push({ fn: route.fn, before: target.ref?.fn ?? target.ref?.method?.decl ?? s });
     return route;
   };
 
@@ -185,7 +207,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     if (i < index) fail(`\`${app.app}\` is used before its declaration`, member.pos);
     if (app.listen) fail("app.listen must be the last statement", app.listen.pos);
     // app.use("/api", router), app.use(router): the router's routes, in their order.
-    if (member.property === "use" && mountRouter(call, s, routers, allowed, addRoute)) {
+    if (member.property === "use" && mountRouter(call, s, name => modules.router(entry, name), allowed, addRoute)) {
       removed.add(s);
       return;
     }
@@ -220,8 +242,9 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     if (!router.mounted) fail(`mount \`${router.decl.name}\` on the application`, router.decl.pos, `app.use("/api", ${router.decl.name});`);
     removed.add(router.decl);
   }
-  checkOverlaps(app);
-  removeHandlerSources(program, stmts, removed, refs, handlers);
+  checkOverlaps(app, (route, check) => at(modules.scopes.get(route.module ?? path) ?? entry, check));
+  removeHandlerSources(program, stmts, removed, entry.refs, handlers);
+  modules.finish();
   for (let i = stmts.length - 1; i >= 0; i--) if (removed.has(stmts[i]!)) stmts.splice(i, 1);
   if (sockets) {
     const ws = lowerConnection(sockets, reserved, top, nested);
@@ -269,7 +292,12 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
         fail("the Express application is declared at the top level or in main", e.pos);
     });
   }
+  // Imports resolved by the application lose their bindings: their modules stay imported.
+  modules.dropConsumed(entry, declarationBodies(program.body));
+  for (const scope of modules.scopes.values()) if (!scope.entry) modules.dropConsumed(scope, declarationBodies(scope.program.body));
   program.body.splice(program.body.indexOf(main), 0, ...handlers);
+  app.modules = modules.apps();
+  app.files = new Set([...modules.scopes.keys()].filter(p => p !== path));
   ctx.express = app;
 }
 
@@ -298,12 +326,19 @@ function middleware(arg: Expr, imports: ExpressImports, allowed: Set<Expr>): Mid
     'supported: app.use(express.json()), app.use(cors()) and app.use(morgan("dev"))');
 }
 
-function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr, app: ExpressApp,
-  reserved: Set<string>, top: Map<string, LetDecl>, nested: Set<string>, named?: string, group?: string): Route {
-  const segments = parsePath(path, pos);
+/**
+ * `holder` is the file whose module gets the handler; `atPath` runs the checks of the
+ * path in the file that declares the route.
+ */
+function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr, app: ExpressApp, holder: ExpressScope,
+  named?: string, group?: string, atPath: <T>(check: () => T) => T = check => check()): Route {
+  const { reserved, top, nested } = holder;
+  const segments = atPath(() => parsePath(path, pos));
   const names = segments.filter(isParam).map(s => s.slice(1));
-  if (new Set(names).size !== names.length) fail("a route parameter appears twice", pos);
-  checkRoute(method, segments, path, pos, app);
+  atPath(() => {
+    if (new Set(names).size !== names.length) fail("a route parameter appears twice", pos);
+    checkRoute(method, segments, path, pos, app);
+  });
   if (arrow.params.length > 2)
     fail("next() is not supported yet: a route handler takes (req, res)", arrow.params[2]!.pos);
   arrow.params.forEach((p, i) => {
@@ -390,9 +425,10 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
   const fn: FnDecl = { kind: "FnDecl", name: fnName, async: !!(arrow as { async?: boolean }).async, params,
     returnType: undefined, body, exported: false, pos: arrow.pos };
   const route: Route = { method, path, axumPath: axumPath(segments, app), params: names.map(n => identifiers.get(n)!),
-    shared: [...shared], res, body: readsBody, fn, ...(group && { group }) };
+    shared: [...shared], res, body: readsBody, fn, ...(group && { group }), ...(holder.app.module && { module: holder.app.module }) };
   app.routes.push(route);
-  app.handlers.set(fn, route);
+  holder.app.handlers.set(fn, route);
+  if (holder.app !== app) holder.app.routes.push(route);
   return route;
 }
 
@@ -401,7 +437,7 @@ function typeRef(name: string, pos: number): TypeNode {
 }
 
 /** `let count = 0;` → int: the type of a shared variable initialized by a literal or a pg pool. */
-function literalType(e: Expr): TypeNode | undefined {
+export function literalType(e: Expr): TypeNode | undefined {
   if (e.kind === "NewExpr" && e.className === "pg:Pool") return typeRef("pg:Pool", e.pos);
   const value = e.kind === "UnaryExpr" && e.op === "-" ? e.operand : e;
   if (value.kind !== "Literal") return;
@@ -491,14 +527,14 @@ function checkRoute(method: Method, segments: string[], path: string, pos: numbe
  * Axum picks the most specific path, then its method; Express picks the first route
  * matching both. They agree when the specific path handles every method of the general one.
  */
-function checkOverlaps(app: ExpressApp): void {
+function checkOverlaps(app: ExpressApp, at: (route: Route, check: () => void) => void): void {
   const shapes = new Map<string, { segments: string[]; methods: Set<Method>; route: Route }>();
   for (const route of app.routes) {
     const shape = shapes.get(route.axumPath);
     // A mounted router answers OPTIONS with its own methods only.
     if (shape && shape.route.group !== route.group) {
       const where = (r: Route) => r.group ? "in " + r.group : "on the application";
-      fail(`${route.path} is declared ${where(shape.route)} and ${where(route)}`, route.fn.pos, "declare the routes of a path in the same router");
+      at(route, () => fail(`${route.path} is declared ${where(shape.route)} and ${where(route)}`, route.fn.pos, "declare the routes of a path in the same router"));
     }
     if (shape) shape.methods.add(route.method);
     else shapes.set(route.axumPath, { segments: parsePath(route.path, 0), methods: new Set([route.method]), route });
@@ -511,12 +547,12 @@ function checkOverlaps(app: ExpressApp): void {
     const aSpecific = pairs.every(([x, y]) => !isParam(x) || isParam(y));
     const bSpecific = pairs.every(([x, y]) => !isParam(y) || isParam(x));
     if (!aSpecific && !bSpecific)
-      fail(`routes ${a.route.path} and ${b.route.path} match the same paths in different ways`, a.route.fn.pos, "make one of them more specific");
+      at(a.route, () => fail(`routes ${a.route.path} and ${b.route.path} match the same paths in different ways`, a.route.fn.pos, "make one of them more specific"));
     if (!aSpecific) continue;
     for (const m of b.methods) {
-      if (!a.methods.has(m))
+      if (!a.methods.has(m)) at(a.route, () =>
         fail(`${m.toUpperCase()} ${a.route.path} would run the ${b.route.path} handler in Express, but not in Axum`, a.route.fn.pos,
-          `declare app.${m}("${a.route.path}", ...) too, or rename one of the paths`);
+          `declare app.${m}("${a.route.path}", ...) too, or rename one of the paths`));
     }
   }
 }
@@ -555,7 +591,7 @@ export function allowList(routes: Route[]): string {
 
 // ---------- names ----------
 
-function topLevelNames(program: Program): Set<string> {
+export function topLevelNames(program: Program): Set<string> {
   const names = new Set<string>(["main"]);
   for (const s of program.body) {
     if ("name" in s && typeof s.name === "string") { names.add(s.name); names.add(rustName(s.name)); }

@@ -228,7 +228,7 @@ L’exemple [modules/main.ts](examples/modules/main.ts) importe une fonction sou
 - Les chemins commencent par `./` ou `../`. Un chemin sans extension cherche d’abord `nom.ts`, puis `nom/index.ts`. Un chemin en `.js` correspond au source `.ts`.
 - Les imports nommés couvrent les fonctions, namespaces, classes, interfaces, enums et unions exportées. Les alias sont disponibles pour les fonctions et les namespaces. Les types conservent leur nom d’origine.
 - Réserve `main` au fichier d’entrée. Les dépendances peuvent déclarer des fonctions et des types privés et exécuter des expressions au chargement. Place les variables et les structures de contrôle dans des fonctions.
-- Le compilateur signale les cycles, les symboles non exportés et les fichiers manquants. Les imports par défaut, `import * as` et les réexportations restent hors périmètre.
+- Le compilateur signale les cycles, les symboles non exportés et les fichiers manquants. `import * as` et les réexportations restent hors périmètre. Les imports par défaut et `export const` ne servent qu'aux routers et contrôleurs Express (voir [Express en plusieurs fichiers](#express-en-plusieurs-fichiers)).
 - `--ast` affiche les imports du fichier demandé. La vérification formelle avec `verify` reste limitée aux programmes autonomes dans un seul fichier.
 
 ### Packages TypeScript et initialisation
@@ -424,7 +424,54 @@ app.listen(3000);
 - Un handler peut être une flèche écrite sur place, une fonction du fichier (`router.get("/", health)`) ou une méthode de contrôleur : une méthode d'instance (`productsController.list`, avec `const productsController = new ProductsController();`) ou une méthode statique (`ProductsController.count`). Les méthodes peuvent être `async`. Express appelle la méthode sans son objet, donc `this` y est refusé, et un contrôleur ne contient que des méthodes. Chaque handler devient une `async fn` nommée d'après la fonction (`health`, `products_controller_list`). Une fonction donnée à deux routes est copiée pour chacune. La fonction, la méthode, l'instance et la classe disparaissent du code Rust quand plus rien ne les utilise, et leurs commentaires passent sur le handler.
 - Les paramètres peuvent être typés avec `Request` et `Response` importés d'express (ou `express.Request`). Ces types ne servent qu'aux paramètres des handlers.
 
-Voir [router.ts](examples/http/router.ts), comparé à Node.js par `tests/router.test.ts`. Les middleware de router (`router.use`), `next()`, les paramètres dans le chemin de montage et les routers déclarés dans un autre fichier ne sont pas encore pris en charge.
+Voir [router.ts](examples/http/router.ts), comparé à Node.js par `tests/router.test.ts`. Les middleware de router (`router.use`), `next()` et les paramètres dans le chemin de montage ne sont pas encore pris en charge.
+
+### Express en plusieurs fichiers
+
+Les routers et les contrôleurs peuvent être dans d'autres fichiers, comme dans un backend Node.js :
+
+**routes.ts**
+
+```ts
+import express from "express";
+import products, { ProductsController } from "./controllers/products";
+
+const router = express.Router();
+router.get("/products", products.list);
+router.get("/products/count", ProductsController.count);
+
+export default router;
+```
+
+**controllers/products.ts**
+
+```ts
+import type { Request, Response } from "express";
+
+const products: Product[] = [];
+
+export class ProductsController {
+  async list(req: Request, res: Response): Promise<void> {
+    res.json(products);
+  }
+
+  static count(req: Request, res: Response): void {
+    res.json({ count: products.length });
+  }
+}
+
+export default new ProductsController();
+```
+
+Le fichier d'entrée écrit `import routes from "./routes";` puis `app.use("/api", routes);`.
+
+- Un module exporte un router (`export default router;` ou `export const router = express.Router();`), un contrôleur (`export default new ProductsController();` ou `export const products = new ProductsController();`), une classe pour ses méthodes statiques, ou des fonctions handlers (`export function health(req, res) { ... }`). Le fichier qui les utilise les importe par défaut ou par leur nom.
+- Chaque handler reste dans le module Rust de son fichier : `mod products { pub(crate) async fn list() ... }`, appelé par le routeur de `main` sous la forme `products::list`. Les commentaires restent avec lui.
+- Une variable de niveau supérieur d'un module, utilisée par ses handlers, devient un `static` de ce module, avec les mêmes règles que dans le fichier d'entrée (verrou seulement si un handler la modifie). Seuls ses handlers peuvent l'utiliser.
+- Un router, un contrôleur ou un handler importé ne sert qu'à l'application. Les erreurs pointent dans le fichier qui les contient.
+- Une interface sérialisée par `res.json` ou décodée depuis `req.body` doit être déclarée dans le module du handler, comme pour `JSON.parse`.
+
+Voir [shop/server.ts](examples/http/shop/server.ts), comparé à Node.js par `tests/expressModules.test.ts`.
 
 ### WebSockets avec ws
 

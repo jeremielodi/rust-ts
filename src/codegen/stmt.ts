@@ -455,7 +455,12 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
     app.bodyVar = ctx.freshName("body", [...route.shared.map(rustName), ...(route.res ? [rustName(route.res)] : [])]);
     args.push(`${app.bodyVar}: ExpressBody`);
   }
-  out.line(`async fn ${rustName(fn.name)}(${args.join(", ")}) -> ExpressResponse {`);
+  // In an imported module, the router of the entry file calls it: products::list.
+  if (app.module) {
+    ctx.uses.add("use crate::rust_ts::express::ExpressResponse;");
+    if (route.body) ctx.uses.add("use crate::rust_ts::express::ExpressBody;");
+  }
+  out.line(`${app.module ? "pub(crate) " : ""}async fn ${rustName(fn.name)}(${args.join(", ")}) -> ExpressResponse {`);
   // A handler without await runs whole, as in Node: its shared variables stay locked.
   // With awaits, lockShared locks them between two awaits.
   const waits = hasAwait(fn.body.body);
@@ -794,8 +799,10 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
   for (const r of app.routes) paths.set(r.axumPath, [...(paths.get(r.axumPath) ?? []), r]);
   for (const [path, routes] of paths) {
     const [first, ...others] = routes;
-    const chain = `${imported(first!.method, "axum::routing::" + first!.method, ctx)}(${rustName(first!.fn.name)})` +
-      others.map(r => `.${r.method}(${rustName(r.fn.name)})`).join("");
+    // A handler of an imported module: products::list.
+    const handler = (r: Route) => (r.module ? app.moduleNames!.get(r.module) + "::" : "") + rustName(r.fn.name);
+    const chain = `${imported(first!.method, "axum::routing::" + first!.method, ctx)}(${handler(first!)})` +
+      others.map(r => `.${r.method}(${handler(r)})`).join("");
     // The comments of a router and of its app.use, before its first route.
     out.indent();
     for (const r of routes) out.comments(r.mountComments);

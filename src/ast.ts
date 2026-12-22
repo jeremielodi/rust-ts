@@ -342,6 +342,11 @@ export interface LetDecl extends Commented {
   init: Expr | undefined;
   /** `let` → true (mutable); `const` → false. */
   mutable: boolean;
+  /**
+   * `export const router = ...`; `export default value;` is an exported LetDecl named
+   * `default`. Only Express routers and controllers can be exported values yet.
+   */
+  exported?: boolean;
   pos: number;
 }
 

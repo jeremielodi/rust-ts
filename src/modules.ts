@@ -2,7 +2,8 @@
 import { isBuiltin } from "node:module";
 import { ResolverFactory } from "oxc-resolver";
 import { bindPath } from "./codegen/nodePath.js";
-import { EXPRESS_APP, lowerExpress, type ExpressImports } from "./codegen/express.js";
+import { EXPRESS_APP, lowerExpress, type ExpressApp, type ExpressImports } from "./codegen/express.js";
+import type { ModuleReader } from "./codegen/expressModules.js";
 import { lowerPg } from "./codegen/postgres.js";
 import { STRING } from "./codegen/types.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -70,7 +71,12 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
       continue;
     }
     const decl = dep.program.body.find(s => "exported" in s && s.exported && s.name === b.name);
+    if (!decl && b.name === "default") fail(`${imp.source} has no default export`, b.pos, "export default router; or export default new UsersController();");
     if (!decl) fail(`${imp.source} does not export ${b.name}`, b.pos, "add export to its declaration");
+    // Routers and controllers given to the application are resolved by express.ts.
+    if (decl.kind === "LetDecl")
+      fail(`\`${b.local}\` is an exported value: only Express routers and controllers can be imported yet`, b.pos,
+        `app.use("/api", ${b.local}) or router.get("/", ${b.local}.list)`);
     let name = b.name;
     let local = b.local;
     if (decl.kind === "FnDecl") {
@@ -103,6 +109,28 @@ export function compileModules(source: string, file: string, program: Program, e
   const active = new Set<string>();
   const names = new Set<string>();
   const ordered = new Set<string>();
+  // Modules parsed once: the Express lowering reads the routers and controllers of the
+  // imported modules before they are visited.
+  const parsed = new Map<string, { program: Program; source: string }>();
+  const reader: ModuleReader = {
+    resolve: (from, imp) => resolveImport(from, imp, resolver),
+    read(path) {
+      let known = parsed.get(path);
+      if (!known) {
+        const text = readFileSync(path, "utf8");
+        try {
+          known = { program: parse(text, path), source: text };
+        } catch (error) {
+          if (error instanceof CompileError) error.location ??= { file: path, source: text };
+          throw error;
+        }
+        parsed.set(path, known);
+      }
+      return known;
+    },
+  };
+  /** The Express application of the entry file. */
+  let application: ExpressApp | undefined;
 
   function moduleName(path: string): string {
     const stem = basename(path, ".ts").replace(/[^A-Za-z0-9_]/g, "_");
@@ -119,11 +147,19 @@ export function compileModules(source: string, file: string, program: Program, e
     active.add(path);
     atSource(unit, () => {
       if (!entry) {
-        unit.program = parse(text, path);
+        unit.program = parsed.get(path)?.program ?? parse(text, path);
         // Directory discovery runs each source as an entry point exactly once.
         if (entryTestsOnly) unit.program.body = unit.program.body.filter(s => s.kind !== "FnDecl" || !s.testName);
+        const routes = unit.program.imports?.find(i => i.source === "express" && i.bindings.some(b => !b.typeOnly));
+        if (routes && !application?.files?.has(path))
+          fail("this module declares Express routes, but the application does not use them", routes.pos,
+            'export default router; then app.use("/api", routes) in the entry file');
         for (const stmt of unit.program.body) {
-          if (!("exported" in stmt) && stmt.kind !== "ExprStmt")
+          if (stmt.kind === "LetDecl" && stmt.exported)
+            fail(stmt.name === "default" ? "export default can only hold an Express router or controller yet"
+              : "exported variables can only hold Express routers and controllers yet", stmt.pos,
+              "export default router; export default new UsersController(); then use it in the application");
+          if ((!("exported" in stmt) || stmt.kind === "LetDecl") && stmt.kind !== "ExprStmt")
             fail("an imported module can only contain declarations and expression statements", stmt.pos,
               "move local variables and control flow into a function");
           if (stmt.kind === "FnDecl" && stmt.name === "main")
@@ -133,7 +169,25 @@ export function compileModules(source: string, file: string, program: Program, e
       const reserved = new Set(unit.program.body.flatMap(s => s.kind === "FnDecl" ? [rustName(s.name)] : []));
       reserved.add("main");
       let express: ExpressImports | undefined;
-      for (const imp of unit.program.imports ?? []) {
+      // The packages that the compiler maps first (they initialize nothing), then the
+      // Express application, then the other imports in their order: the application can
+      // take routers and handlers from the local modules before they are visited.
+      const builtin = new Set(["node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "ws", "node:path", "path"]);
+      const isLocal = (imp: ImportDecl) => !builtin.has(imp.source);
+      const imports = unit.program.imports ?? [];
+      let lowered = false;
+      const lowerApplication = () => {
+        lowered = true;
+        if (!express) return;
+        if (!express.express) fail(express.ws ? 'a WebSocketServer is attached to an Express server: import express from "express";'
+          : 'cors and morgan need an Express application: import express from "express";', express.pos);
+        lowerExpress(unit.program, express, unit.ctx, reader, path);
+        application = unit.ctx.express;
+        unit.ctx.features.add("http");
+        if (unit.ctx.express?.ws) unit.ctx.features.add("ws");
+      };
+      for (const imp of [...imports.filter(i => !isLocal(i)), ...imports.filter(isLocal)]) {
+        if (!lowered && isLocal(imp)) lowerApplication();
         if (imp.source === "node:buffer" || imp.source === "buffer") {
           for (const b of imp.bindings) {
             if (b.name !== "Buffer" || b.local !== "Buffer")
@@ -161,7 +215,10 @@ export function compileModules(source: string, file: string, program: Program, e
           continue;
         }
         if (imp.source === "express" || imp.source === "cors" || imp.source === "morgan") {
-          if (!entry) fail("an Express application is declared in the entry file", imp.pos);
+          // A module of routers or controllers, read by the application of the entry file.
+          if (!entry && imp.source === "express" && application?.files?.has(path)) continue;
+          if (!entry) fail("an Express application is declared in the entry file", imp.pos,
+            "a module can export routers and controllers: export default router;");
           const taken = (local: string) => !unit.ctx.unbound(local) || (!!express &&
             [express.express, express.cors, express.morgan, express.router, ...Object.values(express.types ?? {})].includes(local));
           // import express, { Router, type Request, type Response } from "express";
@@ -219,12 +276,12 @@ export function compileModules(source: string, file: string, program: Program, e
         if (!imp.bindings.length || imp.bindings.some(b => !b.typeOnly))
           (unit.runtimeDeps ??= []).push(dep);
       }
-      if (express) {
-        if (!express.express) fail(express.ws ? 'a WebSocketServer is attached to an Express server: import express from "express";'
-          : 'cors and morgan need an Express application: import express from "express";', express.pos);
-        lowerExpress(unit.program, express, unit.ctx);
+      if (!lowered) lowerApplication();
+      // The handlers of a module of the application, in its own Rust module.
+      const handlers = application?.modules?.get(path);
+      if (!entry && handlers) {
+        unit.ctx.express = handlers;
         unit.ctx.features.add("http");
-        if (unit.ctx.express?.ws) unit.ctx.features.add("ws");
       }
       for (const ns of unit.program.namespaces ?? []) {
         if (unit.ctx.namespaces.has(ns.name) || unit.ctx.fns.has(ns.name) || unit.ctx.types.has(ns.name) ||
@@ -253,6 +310,7 @@ export function compileModules(source: string, file: string, program: Program, e
   }
 
   const root = visit(existsSync(file) ? realpathSync(file) : resolve(file), source, program);
+  if (application) application.moduleNames = new Map([...units].map(([path, unit]) => [path, unit.name]));
   // Traverse value imports independently: a type-only edge must neither run a
   // module nor move it ahead of its first value import.
   const seen = new Set<Unit>();
@@ -296,5 +354,5 @@ export function compileModules(source: string, file: string, program: Program, e
     });
 }`);
   for (const unit of emission) for (const feature of unit.ctx.features) root.ctx.features.add(feature);
-  return { rust: rust + "\n" + modules.join("\n\n") + "\n", files: [...units.keys()], testCount, program, features: root.ctx.features, ordered };
+  return { rust: rust + "\n" + modules.join("\n\n") + "\n", root: rust, files: [...units.keys()], testCount, program, features: root.ctx.features, ordered };
 }
