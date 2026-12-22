@@ -13,10 +13,15 @@ import { ExpressModules, at, declarationBodies, type ExpressScope, type ModuleRe
 import { dropMiddlewareImports, type RequestSource } from "./expressImports.js";
 import { dropUnused, dropUnusedRequest, finishLayers, lowerChain, lowerUse, requestInterface, requestReads, type Layer } from "./expressMiddleware.js";
 import { incomingParam, lowerRequestReads } from "./expressRequest.js";
+import { lowerSendFile, staticUse, type StaticFiles } from "./expressStatic.js";
+import { CATCH_ALL, checkCatchAll, isCatchAll } from "./expressCatchAll.js";
+import { urlencodedUse } from "./expressForm.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
-export const RESPONSE_METHODS = new Set(["status", "json", "send"]);
+export const RESPONSE_METHODS = new Set(["status", "json", "send", "set", "setHeader", "header", "end", "sendFile"]);
+/** Methods that set a header (res.set, res.setHeader): the reply still has to be sent. */
+const HEADERS_ONLY = new Set(["set", "setHeader", "header"]);
 const METHODS = ["get", "post", "put", "patch", "delete"] as const;
 export type Method = typeof METHODS[number];
 
@@ -34,10 +39,13 @@ export interface ExpressImports {
 }
 
 export interface Middleware {
-  kind: "json" | "cors" | "morgan" | "layer";
-  format?: "dev" | "tiny";
+  kind: "json" | "cors" | "morgan" | "layer" | "static" | "urlencoded";
+  /** morgan("dev"), express.urlencoded({ extended: true }). */
+  format?: "dev" | "tiny" | "extended" | "simple";
   /** `app.use(authenticate)`: the layer function (expressMiddleware.ts). */
   layer?: string;
+  /** `app.use(express.static(root))` (expressStatic.ts). */
+  files?: StaticFiles;
   comments?: import("../ast.js").Comment[];
 }
 
@@ -238,6 +246,14 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
       app.middleware.push({ kind: "layer", layer: fns.at(-1)!.name, ...(s.comments && { comments: s.comments }) });
       s.comments = undefined;
     };
+    // app.use(express.static("public")): a layer in its place among the middleware.
+    const files = member.property === "use" ? staticUse(call, imports.express, allowed, app.routes, parsePath) : undefined;
+    if (files) {
+      files.comments = s.comments;
+      s.comments = undefined;
+      app.middleware.push(files);
+      return;
+    }
     // app.use(base, router): the mount path is a string literal.
     const [first] = call.args;
     const last = call.args.at(-1);
@@ -362,6 +378,8 @@ function isLayer(call: CallExpr, imports: ExpressImports): boolean {
 }
 
 function middleware(arg: Expr, imports: ExpressImports, allowed: Set<Expr>): Middleware {
+  const form = urlencodedUse(arg, imports, allowed);
+  if (form) return form;
   if (arg.kind === "CallExpr" && !arg.awaited && !arg.typeArgs) {
     const c = arg.callee;
     if (c.kind === "MemberExpr" && c.property === "json" && c.object.kind === "Identifier" && c.object.name === imports.express) {
@@ -442,12 +460,13 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
       readsBody = true;
     }
   });
-  if (readsBody && !app.middleware.some(m => m.kind === "json"))
+  if (readsBody && !app.middleware.some(m => m.kind === "json" || m.kind === "urlencoded"))
     fail("req.body needs app.use(express.json()) before the routes", pos);
 
   // req.query.search, req.get("X-Id"), req.path: reads of the incoming request.
   let incoming: string | undefined;
   lowerRequestReads(body, req, () => incoming ??= fresh("incoming"));
+  lowerSendFile(body, res, () => incoming ??= fresh("incoming"));
 
   // req.user: a field of the Express augmentation, set by middleware.
   const fields = requestReads(body, req, app.request);
@@ -471,7 +490,7 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
       fail("read req.body in a declaration with its type", e.pos, "const user: User = req.body;");
     if (res && e.kind === "MemberExpr" && e.object.kind === "Identifier" && e.object.name === res) {
       if (!RESPONSE_METHODS.has(e.property))
-        fail(`res.${e.property} is not supported yet`, e.pos, "supported: res.status(code), res.json(value) and res.send(text)");
+        fail(`res.${e.property} is not supported yet`, e.pos, "supported: res.status(code), res.json(value), res.send(text), res.set(name, value), res.setHeader(name, value) and res.end(body)");
       if (!callees.has(e)) fail(`call res.${e.property}(...)`, e.pos);
       return;
     }
@@ -555,9 +574,15 @@ function splitReturns(s: Stmt, res: string | undefined): Stmt[] {
 }
 
 export function sendsReply(e: Expr, res: string): boolean {
+  if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || HEADERS_ONLY.has(e.callee.property)) return false;
+  return onResponse(e, res);
+}
+
+/** `res.status(404).set(...).send(...)`: a chain of response calls on `res`. */
+function onResponse(e: Expr, res: string): boolean {
   if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || !RESPONSE_METHODS.has(e.callee.property)) return false;
   const object = e.callee.object;
-  return (object.kind === "Identifier" && object.name === res) || sendsReply(object, res);
+  return (object.kind === "Identifier" && object.name === res) || onResponse(object, res);
 }
 
 // ---------- paths ----------
@@ -566,6 +591,7 @@ const isParam = (segment: string) => segment.startsWith(":");
 const sameSegment = (a: string, b: string) => isParam(a) === isParam(b) && (isParam(a) || a.toLowerCase() === b.toLowerCase());
 
 export function parsePath(path: string, pos: number): string[] {
+  if (isCatchAll(path)) return ["*"];
   if (!path.startsWith("/")) fail("a route path starts with /", pos);
   if (path === "/") return [];
   if (path.endsWith("/")) fail("remove the trailing / of the route path", pos);
@@ -584,6 +610,7 @@ export function parsePath(path: string, pos: number): string[] {
 
 /** Express tries routes in order: a route matched by an earlier one never runs. */
 function checkRoute(method: Method, segments: string[], path: string, pos: number, app: ExpressApp): void {
+  checkCatchAll(method, path, pos, app.routes);
   for (const earlier of app.routes) {
     const before = parsePath(earlier.path, 0);
     if (before.length !== segments.length) continue;
@@ -615,7 +642,7 @@ function checkOverlaps(app: ExpressApp, at: (route: Route, check: () => void) =>
   }
   const list = [...shapes.values()];
   for (const a of list) for (const b of list) {
-    if (a === b || a.segments.length !== b.segments.length) continue;
+    if (a === b || a.segments.length !== b.segments.length || isCatchAll(a.route.path) || isCatchAll(b.route.path)) continue;
     const pairs = a.segments.map((s, i) => [s, b.segments[i]!] as const);
     if (!pairs.every(([x, y]) => isParam(x) || isParam(y) || x.toLowerCase() === y.toLowerCase())) continue;
     const aSpecific = pairs.every(([x, y]) => !isParam(x) || isParam(y));
@@ -634,6 +661,7 @@ function checkOverlaps(app: ExpressApp, at: (route: Route, check: () => void) =>
 /** Parameters at the same position share one Axum name: handlers extract them by position. */
 function axumPath(segments: string[], app: ExpressApp): string {
   if (!segments.length) return "/";
+  if (segments[0] === "*") return CATCH_ALL;
   const key = (s: string[], i: number) => s.slice(0, i).map(p => isParam(p) ? ":" : p.toLowerCase()).join("/");
   const known = new Map<string, string>();
   for (const route of app.routes) {
@@ -645,7 +673,7 @@ function axumPath(segments: string[], app: ExpressApp): string {
 }
 
 function handlerName(method: Method, segments: string[], reserved: Set<string>): string {
-  const words = segments.map(s => rustName(s.replace(/^:/, "")).replace(/^r#/, "").replace(/[^A-Za-z0-9_]/g, "_"));
+  const words = segments.map(s => s === "*" ? "all" : rustName(s.replace(/^:/, "")).replace(/^r#/, "").replace(/[^A-Za-z0-9_]/g, "_"));
   return uniqueName((method + "_" + (words.join("_") || "root")).replace(/_+/g, "_").replace(/_$/, ""), reserved);
 }
 
@@ -930,15 +958,16 @@ export const expressRuntime = `
 #[allow(dead_code)]
 pub struct ExpressResponse {
     status: i32,
-    content_type: &'static str,
-    body: Option<String>,
+    /// The headers set by the handler, lowercase, in the order they were first set.
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
     error: Option<axum::http::StatusCode>,
 }
 
 #[allow(dead_code)]
 impl ExpressResponse {
     pub fn new() -> Self {
-        Self { status: 200, content_type: "", body: None, error: None }
+        Self { status: 200, headers: Vec::new(), body: None, error: None }
     }
 
     /// The error page Express sends when a request cannot reach the handler.
@@ -951,30 +980,100 @@ impl ExpressResponse {
         self
     }
 
+    /// res.setHeader(name, value): the value as given.
+    pub fn set_header(&mut self, name: &str, value: &str) -> &mut Self {
+        if self.body.is_some() {
+            eprintln!("Error [ERR_HTTP_HEADERS_SENT]: Cannot set headers after they are sent to the client");
+            return self;
+        }
+        // Node.js sends header text as Latin-1 and refuses control characters.
+        if value.chars().any(|c| (c < ' ' && c != '\\t') || c == '\\x7f' || c > '\\u{ff}') {
+            eprintln!("TypeError [ERR_INVALID_CHAR]: Invalid character in header content [\\"{name}\\"]");
+            self.error = Some(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            return self;
+        }
+        let name = name.to_ascii_lowercase();
+        match self.headers.iter_mut().find(|(n, _)| *n == name) {
+            Some(header) => header.1 = value.to_owned(),
+            None => self.headers.push((name, value.to_owned())),
+        }
+        self
+    }
+
+    /// res.set(name, value): a text Content-Type gets \`; charset=utf-8\`, as with Express.
+    pub fn set(&mut self, name: &str, value: &str) -> &mut Self {
+        let has_charset = value.split(';').skip(1).any(|param| param.split('=').next().is_some_and(|key| key.trim().eq_ignore_ascii_case("charset")));
+        let media = value.split(';').next().unwrap_or("");
+        if name.eq_ignore_ascii_case("content-type") && !has_charset
+            && (media.starts_with("text/") || media.starts_with("application/javascript") || media.starts_with("application/json")) {
+            return self.set_header(name, &format!("{value}; charset=utf-8"));
+        }
+        self.set_header(name, value)
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
+    }
+
     pub fn send(&mut self, text: &str) {
-        self.reply("text/html; charset=utf-8", text.to_owned());
+        let content_type = express_charset(self.header("content-type").unwrap_or("text/html"));
+        self.reply(&content_type, text.as_bytes().to_vec());
+    }
+
+    /// res.send(buffer): application/octet-stream unless the type was set.
+    pub fn send_bytes(&mut self, bytes: &[u8]) {
+        let content_type = self.header("content-type").unwrap_or("application/octet-stream").to_owned();
+        self.reply(&content_type, bytes.to_vec());
     }
 
     pub fn json<T: serde::Serialize + ?Sized>(&mut self, value: &T) {
         let mut out = Vec::new();
         let mut serializer = serde_json::Serializer::with_formatter(&mut out, ExpressJsonFormatter);
         value.serialize(&mut serializer).expect("JSON value");
-        self.reply("application/json; charset=utf-8", String::from_utf8(out).expect("UTF-8 JSON"));
+        let content_type = express_charset(self.header("content-type").unwrap_or("application/json"));
+        self.reply(&content_type, out);
     }
 
-    pub fn reply(&mut self, content_type: &'static str, body: String) {
+    /// res.end(): the body as is, with the headers set before.
+    pub fn end(&mut self, bytes: &[u8]) {
+        if self.body.is_some() {
+            eprintln!("Error [ERR_STREAM_WRITE_AFTER_END]: write after end");
+            return;
+        }
+        self.body = Some(bytes.to_vec());
+    }
+
+    pub fn reply(&mut self, content_type: &str, body: Vec<u8>) {
         if self.body.is_some() {
             eprintln!("Error [ERR_HTTP_HEADERS_SENT]: Cannot set headers after they are sent to the client");
             return;
         }
-        self.content_type = content_type;
+        self.set_header("content-type", content_type);
         self.body = Some(body);
     }
 }
 
+/// The Content-Type of res.send: its charset parameter becomes utf-8, the parameters
+/// sorted by name as the content-type package formats them.
+fn express_charset(content_type: &str) -> String {
+    let mut parts = content_type.split(';');
+    let media = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let mut params: Vec<(String, String)> = parts
+        .filter_map(|param| param.split_once('='))
+        .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.trim().trim_matches('"').to_owned()))
+        .filter(|(key, _)| key != "charset")
+        .collect();
+    params.push(("charset".to_owned(), "utf-8".to_owned()));
+    params.sort_by(|a, b| a.0.cmp(&b.0));
+    let token = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+.^_\`|~-".contains(&b));
+    params.iter().fold(media, |out, (key, value)| {
+        if token(value) { format!("{out}; {key}={value}") } else { format!("{out}; {key}=\\"{}\\"", value.replace('\\\\', "\\\\\\\\").replace('"', "\\\\\\"")) }
+    })
+}
+
 impl axum::response::IntoResponse for ExpressResponse {
     fn into_response(self) -> axum::response::Response {
-        use axum::http::StatusCode;
+        use axum::http::{HeaderName, HeaderValue, StatusCode};
         if let Some(status) = self.error {
             return express_error_page(status, status.canonical_reason().unwrap_or(""));
         }
@@ -987,10 +1086,21 @@ impl axum::response::IntoResponse for ExpressResponse {
             return express_error_page(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
         };
         // Express strips the body and its type from 204 and 304 replies.
-        if status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED {
-            return (status, [("x-powered-by", "Express")]).into_response();
+        let empty = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
+        let mut response = axum::response::Response::new(axum::body::Body::from(if empty { Vec::new() } else { body }));
+        *response.status_mut() = status;
+        let headers = response.headers_mut();
+        headers.insert("x-powered-by", HeaderValue::from_static("Express"));
+        for (name, value) in self.headers {
+            if empty && matches!(name.as_str(), "content-type" | "content-length" | "transfer-encoding") {
+                continue;
+            }
+            let bytes: Vec<u8> = value.chars().map(|c| c as u8).collect();
+            if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_bytes(&bytes)) {
+                headers.insert(name, value);
+            }
         }
-        (status, [("x-powered-by", "Express"), ("content-type", self.content_type)], body).into_response()
+        response
     }
 }
 
@@ -1140,7 +1250,10 @@ pub async fn express_json(request: axum::extract::Request, next: axum::middlewar
         parts.extensions.insert(ExpressBody(value));
         return next.run(axum::extract::Request::from_parts(parts, axum::body::Body::empty())).await;
     }
-    parts.extensions.insert(ExpressBody(value));
+    // express.urlencoded() may have parsed the body before.
+    if parts.extensions.get::<ExpressBody>().is_none() {
+        parts.extensions.insert(ExpressBody(value));
+    }
     next.run(axum::extract::Request::from_parts(parts, body)).await
 }
 

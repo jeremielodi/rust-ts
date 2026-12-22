@@ -685,6 +685,124 @@ async fn get_api_products(ExpressLocals(req): ExpressLocals<ExpressRequest>, inc
 
 Voir [request.ts](examples/http/request.ts), comparé à Node.js par `tests/request.test.ts`.
 
+#### En-têtes et corps bruts
+
+```ts
+app.get("/report.csv", (req, res) => {
+  const name = "report 2026.csv";
+  res.set("Content-Type", "text/csv");
+  res.set("Content-Disposition", `attachment; filename="${encodeURIComponent(name)}"`);
+  res.send("id,total\n1,42\n");
+});
+
+app.get("/document.pdf", (req, res) => {
+  const pdf = Buffer.from("%PDF-1.4 fake");
+  res.set({ "Content-Type": "application/pdf", "Content-Disposition": 'inline; filename="document.pdf"' });
+  res.end(pdf);
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+async fn get_report_csv() -> ExpressResponse {
+    let mut res = ExpressResponse::new();
+    let name = String::from("report 2026.csv");
+    res.set("Content-Type", "text/csv");
+    res.set("Content-Disposition", &format!("attachment; filename=\"{}\"", crate::rust_ts_encode_uri_component(name.as_str())));
+    res.send("id,total\n1,42\n");
+    res
+}
+
+async fn get_document_pdf() -> ExpressResponse {
+    let mut res = ExpressResponse::new();
+    let pdf = String::from("%PDF-1.4 fake").as_bytes().to_vec();
+    res.set("Content-Type", "application/pdf").set("Content-Disposition", "inline; filename=\"document.pdf\"");
+    res.end(&pdf);
+    res
+}
+```
+
+- `res.set(nom, valeur)` et `res.header(...)` suivent Express : un type `text/*`, `application/javascript` ou `application/json` sans charset reçoit `; charset=utf-8`. `res.set({ ... })` pose plusieurs en-têtes. `res.setHeader(nom, valeur)` garde la valeur telle quelle. Les appels se chaînent (`res.set(...).status(503).json(...)`).
+- `res.send(texte)` et `res.json(valeur)` gardent le type déjà posé et y mettent `charset=utf-8`, comme Express (`application/vnd.api+json; charset=utf-8`). `res.send(buffer)` envoie des octets, en `application/octet-stream` par défaut.
+- `res.end()`, `res.end(buffer)` et `res.end(texte)` envoient le corps sans toucher aux en-têtes. Une réponse 204 ou 304 n’a pas de corps.
+- Une valeur d’en-tête qui contient un caractère hors Latin-1 ou de contrôle donne une erreur 500, comme Node.js (`ERR_INVALID_CHAR`). Un en-tête posé après le corps est ignoré et signalé sur la sortie d’erreur (`ERR_HTTP_HEADERS_SENT`), et la première réponse part.
+- `encodeURIComponent(texte)` encode comme JavaScript.
+- Différences connues : à une requête `HEAD` sur une route qui répond par `res.end(...)`, ou qui reçoit un 304, Node.js n’envoie pas de `Content-Length`, le serveur natif l’envoie. Express ajoute aux réponses de `res.json` et `res.send` un `ETag` calculé sur le corps (et répond 304 quand il n’a pas changé) : le serveur natif ne le fait pas encore.
+- `res.redirect`, `res.cookie`, `res.type`, `res.sendStatus` et `res.download` ne sont pas encore pris en charge.
+
+Voir [headers.ts](examples/http/headers.ts), comparé à Node.js par `tests/headers.test.ts`.
+
+#### Fichiers statiques et route attrape-tout
+
+```ts
+import { resolve } from "node:path";
+
+app.use("/api", api);
+app.use(express.static("client/dist"));
+
+app.get("/download", (req, res) => {
+  res.set("Content-Disposition", 'attachment; filename="letters.txt"');
+  res.sendFile("letters.txt", { root: "exports" });
+});
+
+// Application monopage : toute autre requête GET reçoit index.html.
+app.get("*", (req, res) => {
+  res.sendFile(resolve("client/dist/index.html"));
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+async fn get_all(incoming: ExpressIncoming) -> ExpressResponse {
+    let mut res = ExpressResponse::new();
+    res.send_file(&incoming, resolve(&["client/dist/index.html"]).as_str(), None).await;
+    res
+}
+
+fn main() {
+    let app = Router::new()
+        .route("/api/products", express_route(get(get_api_products), "GET,HEAD"))
+        .route("/download", express_route(get(get_download), "GET,HEAD"))
+        .route("/{*path}", express_route(get(get_all), "GET,HEAD").layer(from_fn(express_decode_path)))
+        .route("/", express_route(get(get_all), "GET,HEAD"))
+        .fallback(express_not_found)
+        .layer(from_fn_with_state(ExpressStatic::new("client/dist", "/", &["/api/products"]), express_static));
+```
+
+- `express.static(dossier)` et `app.use("/assets", express.static(dossier))` servent les fichiers comme `serve-static` et `send` : `Content-Type` selon l’extension (la table de mime 1.6, avec `charset=UTF-8` pour le texte), `Accept-Ranges`, `Cache-Control: public, max-age=0`, `Last-Modified` et un `ETag` faible (taille et date de modification). Les requêtes conditionnelles répondent 304 ou 412, une plage d’octets unique 206 et une plage impossible 416 ; plusieurs plages donnent le fichier entier. Un chemin qui finit par `/` sert son `index.html`, un dossier sans `/` redirige (301) vers la même URL avec `/`.
+- Les chemins restent sous le dossier (`..` donne 403), un nom qui commence par un point en fin de chemin n’est pas servi (`.env`), et une requête que les fichiers ne servent pas continue vers les middleware et les routes déclarés après. Comme dans Express, les routes GET déclarées avant `express.static` passent en premier. Le dossier est relatif au répertoire courant, ou absolu (`resolve(...)`).
+- `res.sendFile(chemin)` prend un chemin absolu, ou un nom et `{ root: dossier }`. Un fichier absent donne la page 404 d’Express et l’erreur sur la sortie d’erreur, comme Node.js.
+- `app.get("*", handler)` (ou `"/*"`) répond aux requêtes GET qu’aucune route déclarée avant ne prend, y compris celles d’un chemin qui n’a que d’autres méthodes (`app.post("/orders")`). Une route GET déclarée après est refusée, puisqu’Express ne l’atteindrait jamais. Un chemin mal encodé (`/%zz`) donne 400, comme Express.
+- Les fichiers sont lus entiers en mémoire, sur un thread bloquant de Tokio. Les options de `express.static` et de `res.sendFile` (sauf `root`) et son callback ne sont pas encore prises en charge. Différences connues : `/data.json/` (barre finale) et `/DATA.JSON` atteignent la route `/data.json` dans Express, mais la route attrape-tout dans le serveur natif.
+
+Voir [files.ts](examples/http/files.ts) et son dossier [public](examples/http/public), comparés à Node.js par `tests/files.test.ts`.
+
+#### Formulaires
+
+```ts
+interface Contact {
+  name: string;
+  email: string;
+  newsletter?: string;
+}
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+app.post("/contact", (req, res) => {
+  const contact: Contact = req.body;
+  res.status(201).json({ name: contact.name, newsletter: contact.newsletter === "on" });
+});
+```
+
+- `express.urlencoded()` lit les corps `application/x-www-form-urlencoded` comme body-parser : UTF-8, 100 ko au plus (413 au-delà), 1000 paramètres au plus (413), un autre charset donne 415. `+` devient une espace, et les échappements `%XX` sont décodés comme qs (`extended: true`, le défaut) ou querystring (`extended: false`).
+- Le corps remplit le même `req.body` que `express.json()` : une même route accepte le formulaire et sa version JSON. Les valeurs d’un formulaire sont des chaînes, donc l’interface n’a que des champs `string` ou `string` facultatifs. Une clé répétée (`tag=a&tag=b`) donne un tableau et une clé à crochets (`name[first]=a`) un objet : un champ `string` les refuse, comme un champ obligatoire absent, avec la page 400 d’Express (Node.js passe ces valeurs au handler malgré le type).
+- La seule option prise en charge est `extended`.
+
+Voir [forms.ts](examples/http/forms.ts), comparé à Node.js par `tests/forms.test.ts`.
+
 ### WebSockets avec ws
 
 ```ts

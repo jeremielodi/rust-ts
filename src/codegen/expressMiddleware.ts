@@ -374,7 +374,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
   let usesRes = false;
   forEachExpr(body, e => {
     if (res && e.kind === "MemberExpr" && e.object.kind === "Identifier" && e.object.name === res && !RESPONSE_METHODS.has(e.property))
-      fail(`res.${e.property} is not supported yet`, e.pos, "supported: res.status(code), res.json(value) and res.send(text)");
+      fail(`res.${e.property} is not supported yet`, e.pos, "supported: res.status(code), res.json(value), res.send(text), res.set(name, value), res.setHeader(name, value) and res.end(body)");
     if (e.kind !== "Identifier") return;
     if (e.name === req) {
       if (!reads.has(e)) fail(app.request ? "a middleware only reads and sets the fields of the Request augmentation yet"

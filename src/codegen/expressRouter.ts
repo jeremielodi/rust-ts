@@ -6,6 +6,7 @@
 import type { ArrowExpr, Block, CallExpr, ClassDecl, Comment, Expr, FnDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, rustName } from "./context.js";
 import { ROUTE_METHODS, collectNames, parsePath, type AddRoute, type ExpressImports, type Method } from "./express.js";
+import { isCatchAll } from "./expressCatchAll.js";
 import type { ExpressScope } from "./expressModules.js";
 
 /** `const router = express.Router();`: its routes, added to the application where it is mounted. */
@@ -121,6 +122,7 @@ export function mountRouter(call: CallExpr, s: Stmt, routerOf: (name: string) =>
 /** `/api` + `/users` → `/api/users`; `/api` + `/` → `/api`, as Express matches them. */
 function joinPath(base: string, path: string, pos: number): string {
   parsePath(path, pos);
+  if (isCatchAll(path) && base !== "/") fail(`a catch-all route in a router mounted on ${base} is not supported yet`, pos, 'declare it on the application: app.get("*", handler)');
   if (base === "/") return path;
   return path === "/" ? base : base + path;
 }

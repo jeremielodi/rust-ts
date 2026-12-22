@@ -22,6 +22,8 @@ import { emitLayer } from "./expressLayers.js";
 import { recordResult } from "./postgres.js";
 import { absentGuard, noneTest, presentBranch } from "./optional.js";
 import { INCOMING } from "./expressRequest.js";
+import { emitStaticLayer } from "./expressStatic.js";
+import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
@@ -827,6 +829,7 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
   out.line(`let ${name} = ${router}::new()`);
   const paths = new Map<string, Route[]>();
   for (const r of app.routes) paths.set(r.axumPath, [...(paths.get(r.axumPath) ?? []), r]);
+  withCatchAll(paths, app.routes);
   for (const [path, routes] of paths) {
     const [first, ...others] = routes;
     // A handler of an imported module: products::list.
@@ -837,19 +840,19 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
     out.indent();
     for (const r of routes) out.comments(r.mountComments);
     out.dedent();
-    out.line(`    .route(${rustStringLiteral(path)}, express_route(${chain}, "${allowList(routes)}"))`);
+    out.line(`    .route(${rustStringLiteral(path)}, express_route(${chain}, "${allowList(routes)}")${catchAllLayer(path, ctx)})`);
   }
   out.line("    .fallback(express_not_found)" + (app.middleware.length ? "" : ";"));
   // The last layer runs first: Express runs middleware in declaration order.
   const layers = [...app.middleware].reverse();
   if (layers.length) {
-    const fromFn = imported("from_fn", "axum::middleware::from_fn", ctx);
     layers.forEach((m, i) => {
-      const handler = m.layer ? rustName(m.layer) : m.kind === "morgan" ? "express_morgan_" + m.format : "express_" + m.kind;
+      const handler = m.layer ? rustName(m.layer) : m.format ? `express_${m.kind}_${m.format}` : "express_" + m.kind;
+      const layer = m.files ? emitStaticLayer(m.files, ctx) : `${imported("from_fn", "axum::middleware::from_fn", ctx)}(${handler})`;
       out.indent();
       out.comments(m.comments);
       out.dedent();
-      out.line(`    .layer(${fromFn}(${handler}))${i === layers.length - 1 ? ";" : ""}`);
+      out.line(`    .layer(${layer})${i === layers.length - 1 ? ";" : ""}`);
     });
   }
   out.comments(app.decl.after);

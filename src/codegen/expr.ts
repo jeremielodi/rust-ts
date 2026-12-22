@@ -20,6 +20,8 @@ import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, uni
 import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
 import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optional.js";
 import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest.js";
+import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
+import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -906,7 +908,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (!ctx.unbound(c.name)) return;
     if (c.name === "fetch") return { async: true, params: [{name: "url", ty: STRING, mode: "ref"}], ret: RESPONSE };
     if (c.name === "assert") return { params: [], ret: UNIT };
-    if (c.name === "String") return { params: [], ret: STRING };
+    if (c.name === "String" || URI_FUNCTIONS.has(c.name)) return { params: [], ret: STRING };
     if (isSpawn(e, ctx)) return spawnSig(e, ctx);
     if (c.name === "parseInt" || c.name === "tryInto")
       return { params: [], ret: ty("Result", integerTarget(e, c.name, ctx), STRING) };
@@ -926,7 +928,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   // The type of response.json() comes from the declaration that receives it.
   if (recvTy.name === RESPONSE.name && c.property === "json") return { async: true, params: [], ret: UNKNOWN };
   // Express: res.status(code) returns the response for chaining.
-  if (isResponse(recvTy)) return { params: [], ret: c.property === "status" ? EXPRESS_RES : UNIT };
+  if (isResponse(recvTy)) return { params: [], ret: c.property === "status" || HEADER_METHODS.has(c.property) ? EXPRESS_RES : UNIT };
   if (isPg(recvTy)) return pgCallSig(recvTy, c.property, c.pos);
   if (isWs(recvTy)) return wsCallSig(c.property, c.pos);
   if (recvTy.name === EXPRESS_APP.name) return { params: [], ret: UNIT };
@@ -1065,6 +1067,9 @@ function emitRows(e: MemberExpr, target: Ty | undefined, ctx: Ctx): string {
 
 /** res.status(code), res.send(text), res.json(value) on the ExpressResponse of a route handler. */
 function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
+  // res.set(...), res.setHeader(...), res.end(...), res.send(buffer): expressReply.ts.
+  const reply = emitReplyCall(e, c, ctx);
+  if (reply) return reply;
   const arg = e.args[0];
   if (!arg || e.args.length !== 1 || e.typeArgs || e.awaited) fail(`res.${c.property} expects one argument`, e.pos);
   const recv = emitExpr(c.object, ctx);
@@ -1252,6 +1257,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     }
     if (c.name === "parseInt" || c.name === "tryInto")
       return emitIntegerConversion(e, c.name, ctx);
+    if (URI_FUNCTIONS.has(c.name)) return emitUriCall(e, ctx);
     if (c.name === "String") {
       const [value] = e.args;
       if (!value || e.args.length !== 1 || inferType(value, ctx).name !== ERROR.name)
