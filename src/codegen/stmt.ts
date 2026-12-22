@@ -15,7 +15,8 @@ import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatc
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, ty, type Ty } from "./types.js";
 import { isThreadType } from "./threads.js";
 import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
-import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route, type Shared } from "./express.js";
+import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route, type Shared, type WsServer } from "./express.js";
+import { WS_CLIENT, WS_EVENTS } from "./ws.js";
 import { emitClosure } from "./expr.js";
 import { recordResult } from "./postgres.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
@@ -212,6 +213,8 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       // Route handlers own their path parameters and modify their response.
       const route = ctx.express?.handlers.get(s);
       if (route) ctx.fns.get(s.name)!.params.forEach((p, i) => { p.mode = i < route.params.length ? "owned" : "mut"; });
+      // The connection handler owns its connection.
+      if (ctx.express?.ws?.fn === s) ctx.fns.get(s.name)!.params.forEach((p, i) => { p.mode = i === 0 ? "owned" : "mut"; });
     } else if (s.kind === "InterfaceDecl" || s.kind === "ClassDecl") {
       const info = ctx.types.get(s.name);
       if (!info) continue;
@@ -305,6 +308,7 @@ function literalType(e: Expr): Ty {
 function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   const route = ctx.express?.handlers.get(fn);
   if (route) return emitRouteHandler(fn, route, ctx, comments);
+  if (ctx.express?.ws?.fn === fn) return emitWsConnection(fn, ctx.express.ws, ctx, comments);
   const out = new Out();
   out.comments(comments, { doc: true });
   if (fn.testName) out.line("#[test]");
@@ -504,14 +508,137 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
   return out.lines;
 }
 
+/**
+ * `wss.on("connection", (ws) => { ... })` → `async fn ws_connection(ws: WsClient, mut events: WsEvents)`:
+ * the handler's statements, then one match arm per listener in a loop over the events.
+ * As in Node, each listener runs whole: it locks the shared variables it uses until it ends.
+ */
+function emitWsConnection(fn: FnDecl, server: WsServer, ctx: Ctx, comments?: Comment[]): string[] {
+  const out = new Out();
+  const app = ctx.express!;
+  if (!app.staticsEmitted) {
+    app.staticsEmitted = true;
+    emitSharedStatics(app, out, ctx);
+  }
+  out.comments(comments, { doc: true });
+  ctx.currentRet = UNIT;
+  ctx.currentFn = fn.name;
+  ctx.inAsync = true;
+  ctx.pushScope();
+  // Names of the source, so that the loop's own variables do not hide them.
+  const written = new Set<string>();
+  const collect = (node: unknown): void => {
+    if (Array.isArray(node)) node.forEach(collect);
+    else if (node && typeof node === "object") for (const [key, value] of Object.entries(node)) {
+      if (key === "name" && typeof value === "string") written.add(rustName(value));
+      else if (key !== "comments" && key !== "after" && key !== "endComments") collect(value);
+    }
+  };
+  collect(fn.body);
+  const events = ctx.freshName("events", written);
+  const event = ctx.freshName("event", [...written, events]);
+  const used = new Set<string>();
+  forEachExpr(fn.body, e => { if (e.kind === "Identifier") used.add(e.name); });
+  const socket = rustName(server.socket);
+  ctx.declare(server.socket, { rustName: socket, ty: WS_CLIENT, mutable: false });
+  out.line(`async fn ${rustName(fn.name)}(${used.has(server.socket) ? socket : "_"}: WsClient, mut ${events}: WsEvents) {`);
+  out.indent();
+  for (const name of server.shared) {
+    const param = wsSharedParam(server, name, ctx);
+    const shared = app.shared.get(name)!;
+    const rn = rustName(name);
+    if (shared.readOnly) {
+      out.line(isCopy(param.ty) ? `let ${rn} = *${shared.staticName};` : `let ${rn} = &*${shared.staticName};`);
+      ctx.declare(name, { rustName: rn, ty: param.ty, mutable: false, ...(!isCopy(param.ty) && { mode: "ref" as const }) });
+      continue;
+    }
+    // Locked by lockShared before its first use.
+    ctx.handlerGuards ??= new Map();
+    ctx.handlerGuards.set(name, { lock: lockCall(shared), guard: ctx.freshName(rn + "_guard", written), alias: rn,
+      mutated: ctx.mutated.has(param), copy: isCopy(param.ty), ty: param.ty });
+    ctx.declare(name, { rustName: rn, ty: param.ty, mutable: true });
+  }
+  const guards = ctx.handlerGuards;
+  const listeners = new Set(server.events.map(e => e.stmt));
+  const prologue = fn.body.body.filter(s => !listeners.has(s));
+  try {
+    if (guards) ctx.guardSegments = guardSegments(prologue, guards, ctx);
+    for (const s of prologue) emitStmt(s, UNIT, out, ctx);
+    // The handler has run: the listeners lock the shared variables again.
+    if (guards) for (const [name, g] of guards) {
+      if (ctx.lookup("#guard " + name)?.mutable !== true) continue;
+      out.line(`drop(${g.guard});`);
+      ctx.declare("#guard " + name, { rustName: g.guard, ty: UNIT, mutable: false });
+    }
+    const header = out.lines.length;
+    out.line(`while let Some(${event}) = ${events}.next().await {`);
+    out.indent();
+    out.line(`match ${event} {`);
+    out.indent();
+    const loop = { loops: ctx.loops.length, armDepth: ctx.armDepth, tries: ctx.tryLabels.length, labeled: false };
+    ctx.eventLoop = loop;
+    for (const { kind, arrow, stmt } of server.events) {
+      const spec = WS_EVENTS[kind];
+      ctx.pushScope();
+      const fields = spec.params.map((p, i) => {
+        const param = arrow.params[i];
+        if (!param) return "_";
+        const rn = rustName(param.name);
+        ctx.declare(param.name, { rustName: rn, ty: p.ty, mutable: true });
+        let usedHere = false;
+        const body = arrow.body.kind === "Block" ? arrow.body.body : [{ kind: "ExprStmt" as const, expr: arrow.body, pos: arrow.pos }];
+        forEachExpr(body, e => { if (e.kind === "Identifier" && e.name === param.name) usedHere = true; });
+        return usedHere ? (ctx.mutated.has(param) ? "mut " : "") + rn : "_";
+      });
+      out.comments(stmt.comments);
+      out.comments(arrow.comments);
+      out.line(`WsEvent::${spec.variant}(${fields.join(", ")}) => {`);
+      out.indent();
+      const body = arrow.body.kind === "Block" ? arrow.body.body : [{ kind: "ExprStmt" as const, expr: arrow.body, pos: arrow.pos }];
+      if (guards) ctx.guardSegments = guardSegments(body, guards, ctx);
+      for (const s of body) emitStmt(s, UNIT, out, ctx);
+      if (arrow.body.kind === "Block") out.comments(arrow.body.endComments, { blankLines: false });
+      out.dedent();
+      out.line("}");
+      out.comments(arrow.after);
+      out.comments(stmt.after);
+      ctx.popScope();
+    }
+    const kinds = new Set(server.events.map(e => e.kind));
+    // Without an error listener, Node.js ends the process on an error event.
+    if (!kinds.has("error")) out.line("WsEvent::Error(error) => ws_unhandled_error(error),");
+    if (!kinds.has("message") || !kinds.has("close")) out.line("_ => {}");
+    out.dedent();
+    out.line("}");
+    out.dedent();
+    out.line("}");
+    if (loop.labeled) out.lines[header] = out.lines[header]!.replace("while let", "'events: while let");
+    out.comments(fn.body.endComments, { blankLines: false });
+  } finally {
+    ctx.eventLoop = undefined;
+    ctx.handlerGuards = undefined;
+    ctx.guardSegments = undefined;
+    ctx.inAsync = false;
+    ctx.popScope();
+  }
+  out.dedent();
+  out.line("}");
+  out.comments(fn.after);
+  return out.lines;
+}
+
 /** `const users: User[] = [];` used by handlers → `static USERS: LazyLock<Mutex<Vec<User>>>`. */
 function emitSharedStatics(app: ExpressApp, out: Out, ctx: Ctx): void {
   if (!app.shared.size) return;
   // Without a Mutex when no handler modifies it (a pg pool, settings...).
+  const ws = app.ws;
   for (const shared of app.shared.values()) {
+    const name = shared.name;
     shared.readOnly = !(shared.kept && ctx.mutated.has(shared.decl)) &&
-      app.routes.every(r => !r.shared.includes(shared.name) || !ctx.mutated.has(sharedParam(r, shared.name, ctx)));
-    shared.asyncLock = !shared.readOnly && app.routes.some(r => r.shared.includes(shared.name) && hasAwait(r.fn.body.body));
+      app.routes.every(r => !r.shared.includes(name) || !ctx.mutated.has(sharedParam(r, name, ctx))) &&
+      (!ws?.shared.includes(name) || !ctx.mutated.has(wsSharedParam(ws, name, ctx)));
+    // The connection handler locks between its events, across the await of the next one.
+    shared.asyncLock = !shared.readOnly && (app.routes.some(r => r.shared.includes(name) && hasAwait(r.fn.body.body)) || !!ws?.shared.includes(name));
   }
   const lazy = imported("LazyLock", "std::sync::LazyLock", ctx);
   const mutex = [...app.shared.values()].some(s => !s.readOnly && !s.asyncLock) ? imported("Mutex", "std::sync::Mutex", ctx) : "";
@@ -535,6 +662,10 @@ const lockCall = (shared: Shared) => `${shared.staticName}.lock()${shared.asyncL
 /** The parameter of a handler for a shared variable (after the path parameters, in order of use). */
 function sharedParam(route: Route, name: string, ctx: Ctx): ParamInfo {
   return ctx.fns.get(route.fn.name)!.params.slice(route.params.length).find(p => p.name === name)!;
+}
+
+function wsSharedParam(ws: WsServer, name: string, ctx: Ctx): ParamInfo {
+  return ctx.fns.get(ws.fn.name)!.params.slice(1).find(p => p.name === name)!;
 }
 
 /** `const pool = new pg.Pool(...)` also used in main: a reference to its static. */
@@ -689,6 +820,13 @@ function emitListen(call: CallExpr, out: Out, ctx: Ctx): void {
   const code = emitExpr(port!, ctx, I32);
   const callback = ready ? emitClosure(ready as ArrowExpr, ctx, ty("Fn", UNIT)) : "|| {}";
   const app = rustName(ctx.express!.app);
+  const ws = ctx.express!.ws;
+  if (ws) {
+    // new WebSocketServer({ server }): the upgrades reach the connection handler before Express.
+    out.comments(ws.comments);
+    out.line(`let ${app} = ws_server(${app}, ${ws.path ? `Some(${rustStringLiteral(ws.path)})` : "None"}, ${rustName(ws.fn.name)});`);
+    out.comments(ws.after);
+  }
   out.line(ctx.inAsync ? `express_serve(${app}, ${code}, ${callback}).await;` : `express_listen(${app}, ${code}, ${callback});`);
 }
 
@@ -839,6 +977,16 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
     case "TryStmt":
       return emitTry(s, ret, out, ctx);
     case "ReturnStmt":
+      if (ctx.eventLoop && ctx.armDepth === ctx.eventLoop.armDepth) {
+        // A listener ends: the connection waits for its next event.
+        const loop = ctx.eventLoop;
+        if (ctx.tryLabels.slice(loop.tries).some(t => t.node.finalizer))
+          fail("`return` in a try/finally of a WebSocket listener is not supported yet", s.pos, "use if/else");
+        const labeled = ctx.loops.length > loop.loops || ctx.tryLabels.length > loop.tries;
+        if (labeled) loop.labeled = true;
+        out.line(labeled ? "continue 'events;" : "continue;");
+        return;
+      }
       if (ctx.armDepth > 0) {
         fail("`return` in the middle of a match arm", s.pos, "in an arm, only a `return` on the last line is allowed: it gives the arm's value");
       }

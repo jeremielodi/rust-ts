@@ -9,6 +9,7 @@ import { tagAccess, tagTest, typeNarrowing, variantOf, withNarrowing } from "./u
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { isSpawn } from "./threads.js";
+import { isWs } from "./ws.js";
 import { arrayFrom } from "./expr.js";
 
 
@@ -239,7 +240,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             spawnStack.push({ depth: spawnDepth, crossing: spawn.crossing });
           }
           e.args.forEach((a, i) => {
-            if (a.kind === "ArrowExpr" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
+            // ws.on(event, listener): the listener's parameters have their declared types (see ws.ts).
+            if (a.kind === "ArrowExpr" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && !isWs(inferType(e.callee.object, ctx))) {
               const item = inferType(e.callee.object, ctx).args[0] ?? UNKNOWN;
               ctx.pushScope();
               depth++;

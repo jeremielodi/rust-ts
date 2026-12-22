@@ -174,6 +174,23 @@ export function compileModules(source: string, file: string, program: Program, e
           express = { ...express, pos: express?.pos ?? imp.pos, [imp.source]: b!.local } as ExpressImports;
           continue;
         }
+        if (imp.source === "ws") {
+          // import { WebSocketServer, WebSocket } from "ws": a server attached to the Express server.
+          if (!entry) fail("a WebSocket server is declared in the entry file", imp.pos);
+          if (express?.ws) fail("duplicate import of ws", imp.pos);
+          const ws: NonNullable<ExpressImports["ws"]> = { pos: imp.pos };
+          for (const b of imp.bindings) {
+            if (b.name !== "WebSocketServer" && b.name !== "WebSocket")
+              fail(`${b.name} is not supported yet`, b.pos, 'supported: import { WebSocketServer, WebSocket } from "ws"');
+            if (!unit.ctx.unbound(b.local)) fail("duplicate import " + b.local, b.pos);
+            if (b.name === "WebSocketServer") {
+              if (b.typeOnly) fail("import WebSocketServer as a value: new WebSocketServer({ server })", b.pos);
+              ws.server = b.local;
+            } else ws.socket = b.local;
+          }
+          express = { ...express, pos: express?.pos ?? imp.pos, ws } as ExpressImports;
+          continue;
+        }
         if (imp.source === "node:path" || imp.source === "path") {
           bindPath(imp, unit.ctx, reserved);
           continue;
@@ -187,9 +204,11 @@ export function compileModules(source: string, file: string, program: Program, e
           (unit.runtimeDeps ??= []).push(dep);
       }
       if (express) {
-        if (!express.express) fail('cors and morgan need an Express application: import express from "express";', express.pos);
+        if (!express.express) fail(express.ws ? 'a WebSocketServer is attached to an Express server: import express from "express";'
+          : 'cors and morgan need an Express application: import express from "express";', express.pos);
         lowerExpress(unit.program, express, unit.ctx);
         unit.ctx.features.add("http");
+        if (unit.ctx.express?.ws) unit.ctx.features.add("ws");
       }
       for (const ns of unit.program.namespaces ?? []) {
         if (unit.ctx.namespaces.has(ns.name) || unit.ctx.fns.has(ns.name) || unit.ctx.types.has(ns.name) ||

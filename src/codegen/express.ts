@@ -4,9 +4,10 @@
 // ExpressResponse, which the runtime below turns into the same status, headers and
 // body as Express. Top-level variables used by handlers become shared statics.
 
-import type { ArrowExpr, Block, CallExpr, Expr, FnDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
+import type { ArrowExpr, Block, CallExpr, Comment, Expr, FnDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx } from "./context.js";
 import { ty, type Ty } from "./types.js";
+import { WS_CLIENTS_FN, WS_EVENTS, WS_SIZE_FN, declareWsFunctions, type WsEventKind } from "./ws.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
@@ -18,6 +19,8 @@ export interface ExpressImports {
   express: string;
   cors?: string;
   morgan?: string;
+  /** `import { WebSocketServer, WebSocket } from "ws"`: their local names. */
+  ws?: { server?: string; socket?: string; pos: number };
   pos: number;
 }
 
@@ -77,6 +80,29 @@ export interface ExpressApp {
   staticsEmitted?: boolean;
   /** Rust name of the parsed body in the handler being emitted. */
   bodyVar?: string;
+  /** `new WebSocketServer({ server })` after `const server = app.listen(...)`. */
+  ws?: WsServer;
+}
+
+/** A WebSocketServer attached to the Express server, and its connection handler. */
+export interface WsServer {
+  /** `wss` */
+  name: string;
+  /** `new WebSocketServer({ server, path: "/chat" })`: other upgrade paths are refused. */
+  path?: string;
+  /** The connection handler, moved into an async function of (ws, shared variables...). */
+  fn: FnDecl;
+  /** The connection parameter: `ws` in `(ws) => { ... }`. */
+  socket: string;
+  /** Local name of the WebSocket class, for `WebSocket.OPEN`. */
+  socketClass?: string;
+  /** The listeners, at the end of the handler's body, in the order of their registration. */
+  events: { kind: WsEventKind; arrow: ArrowExpr; stmt: Stmt }[];
+  /** Shared variables used by the handler, in declaration order. */
+  shared: string[];
+  /** Comments of `const wss = new WebSocketServer(...)`. */
+  comments?: Comment[];
+  after?: Comment[];
 }
 
 const SUPPORTED = "supported: app.use(middleware), app.get/post/put/patch/delete(path, (req, res) => { ... }) and a final app.listen(port)";
@@ -109,6 +135,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
 
   const allowed = new Set<Expr>([init.callee]);
   const reserved = topLevelNames(program);
+  // const server = app.listen(...); const wss = new WebSocketServer({ server }); wss.on("connection", ...)
+  const sockets = imports.ws ? attachWebSockets(program, main, stmts, app, imports.ws, ctx) : undefined;
   const top = new Map<string, LetDecl>();
   for (const s of stmts) if (s.kind === "LetDecl" && !s.pattern && s !== decl) top.set(s.name, s);
   const nested = declaredNames(stmts);
@@ -157,6 +185,12 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   });
   if (!app.listen) fail("start the server at the end: app.listen(port);", decl.pos);
   checkOverlaps(app);
+  if (sockets) {
+    const ws = lowerConnection(sockets, reserved, top, nested);
+    for (const name of ws.shared) used.set(name, used.get(name) ?? []);
+    handlers.push(ws.fn);
+    app.ws = ws;
+  }
 
   // Variables of handlers become statics, in declaration order.
   const outside = new Set<string>();
@@ -173,7 +207,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     const staticName = rustName(name).replace(/^r#/, "").toUpperCase();
     app.shared.set(name, { name, staticName, decl: shared, type, kept });
   }
-  for (const route of app.routes) {
+  for (const route of [...app.routes, ...(app.ws ? [app.ws] : [])]) {
     route.shared.sort((a, b) => top.get(a)!.pos - top.get(b)!.pos);
     for (const p of route.fn.params) if (p.type?.kind === "TypeRef" && p.type.name === "_shared") p.type = app.shared.get(p.name)!.type;
   }
@@ -521,6 +555,197 @@ function declaredNames(stmts: Stmt[]): Set<string> {
   return out;
 }
 
+// ---------- WebSockets ----------
+
+interface Sockets {
+  name: string;
+  path?: string;
+  handler: ArrowExpr;
+  socketClass?: string;
+  /** The `wss.on("connection", ...)` statement. */
+  stmt: Stmt;
+  comments?: Comment[];
+  after?: Comment[];
+}
+
+const WS_SHAPE = "const server = app.listen(port); const wss = new WebSocketServer({ server }); wss.on(\"connection\", (ws) => { ... });";
+
+/**
+ * `const server = app.listen(...)`, then `new WebSocketServer({ server })` and its
+ * connection handler: the last statements of the application. `wss.clients` becomes
+ * a call of the runtime, in every function of the file.
+ */
+function attachWebSockets(program: Program, main: FnDecl, stmts: Stmt[], app: ExpressApp,
+  ws: NonNullable<ExpressImports["ws"]>, ctx: Ctx): Sockets | undefined {
+  renameWsTypes(program, ws);
+  if (!ws.server) {
+    forEachExpr(main.body, e => {
+      if (e.kind === "NewExpr" && e.className === "WebSocket") fail("WebSocket clients are not supported yet", e.pos);
+    });
+    return undefined;
+  }
+  const at = stmts.findIndex(s => s.kind === "LetDecl" && !!s.init && isListenCall(s.init, app.app));
+  const listen = stmts[at] as LetDecl | undefined;
+  if (!listen) fail("attach the WebSocketServer to the server that app.listen returns", ws.pos, WS_SHAPE);
+  if (listen.mutable || listen.pattern || listen.type) fail("declare the server with const server = app.listen(...)", listen.pos);
+  const server = listen.name;
+  stmts[at] = { kind: "ExprStmt", expr: listen.init!, pos: listen.pos, comments: listen.comments, after: listen.after };
+  const [decl, on, extra] = stmts.splice(at + 1);
+  const create = decl?.kind === "LetDecl" && decl.init?.kind === "NewExpr" && decl.init.className === ws.server ? decl.init : undefined;
+  if (!create) fail(`after app.listen, create the WebSocket server: const wss = new ${ws.server}({ ${server} });`, decl?.pos ?? listen.pos, "the server runs until the process stops");
+  const wssDecl = decl as LetDecl;
+  if (wssDecl.mutable || wssDecl.pattern || wssDecl.type || create.typeArgs) fail(`declare it with const wss = new ${ws.server}({ ${server} });`, wssDecl.pos);
+  const [options] = create.args;
+  if (create.args.length !== 1 || options?.kind !== "ObjectExpr") fail(`expected new ${ws.server}({ ${server} })`, create.pos);
+  let attached = false;
+  let path: string | undefined;
+  for (const f of options.fields) {
+    if (f.name === "server" && f.value.kind === "Identifier" && f.value.name === server) attached = true;
+    else if (f.name === "path" && f.value.kind === "Literal" && typeof f.value.value === "string") {
+      path = f.value.value;
+      if (!path.startsWith("/")) fail("a WebSocket path starts with /", f.value.pos);
+    } else fail(`WebSocketServer option \`${f.name}\` is not supported yet`, f.pos, "supported: { server, path: \"/path\" }");
+  }
+  if (!attached) fail(`attach it to the Express server: new ${ws.server}({ server: ${server} })`, options.pos);
+  const name = wssDecl.name;
+  const call = on?.kind === "ExprStmt" && on.expr.kind === "CallExpr" ? on.expr : undefined;
+  const callee = call?.callee;
+  const [event, handler] = call?.args ?? [];
+  if (!call || callee?.kind !== "MemberExpr" || callee.object.kind !== "Identifier" || callee.object.name !== name ||
+      callee.property !== "on" || call.args.length !== 2 || event?.kind !== "Literal" || event.value !== "connection" || call.awaited)
+    fail(`handle the connections: ${name}.on("connection", (ws) => { ... });`, on?.pos ?? wssDecl.pos);
+  if (handler?.kind !== "ArrowExpr")
+    fail("a connection handler is an arrow function written in place", handler?.pos ?? call.pos, `${name}.on("connection", (ws) => { ... })`);
+  if (extra) fail(`${name}.on("connection", ...) must be the last statement`, extra.pos, "the server runs until the process stops");
+
+  // wss.clients.size, wss.clients.forEach(...), for (const client of wss.clients): runtime calls.
+  declareWsFunctions(ctx);
+  const rewrite = (e: Expr) => {
+    if (e.kind === "MemberExpr" && e.object.kind === "MemberExpr" && e.object.property === "clients" &&
+        e.object.object.kind === "Identifier" && e.object.object.name === name && e.property === "size") {
+      Object.assign(e, { kind: "CallExpr", callee: { kind: "Identifier", name: WS_SIZE_FN, pos: e.pos }, args: [], object: undefined, property: undefined });
+    } else if (e.kind === "MemberExpr" && e.object.kind === "Identifier" && e.object.name === name) {
+      if (e.property !== "clients") fail(`${name}.${e.property} is not supported yet`, e.pos, `supported: ${name}.clients, ${name}.clients.size`);
+      Object.assign(e, { kind: "CallExpr", callee: { kind: "Identifier", name: WS_CLIENTS_FN, pos: e.pos }, args: [], object: undefined, property: undefined });
+    } else if (e.kind === "Identifier" && (e.name === name || e.name === server)) {
+      fail(e.name === server ? `\`${server}\` can only create the WebSocket server` : `${name} can only list its clients: ${name}.clients`, e.pos);
+    } else if (e.kind === "Identifier" && e.name === ws.server) {
+      fail(`use ${ws.server} only in new ${ws.server}({ ${server} })`, e.pos);
+    }
+  };
+  const bodies: Stmt[][] = [stmts, [handler.body.kind === "Block" ? handler.body : { kind: "ExprStmt", expr: handler.body, pos: handler.pos }]];
+  for (const s of program.body) if (s.kind === "FnDecl" && s !== main) bodies.push(s.body.body);
+  for (const body of bodies) forEachExpr(body, rewrite);
+  return { name, path, handler, socketClass: ws.socket, stmt: on!, comments: wssDecl.comments, after: wssDecl.after };
+}
+
+function isListenCall(e: Expr, app: string): boolean {
+  return e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && e.callee.property === "listen" &&
+    e.callee.object.kind === "Identifier" && e.callee.object.name === app;
+}
+
+/** `WebSocket` in types → the connection type; `WebSocket.RawData` → Buffer (ws gives a Buffer by default). */
+function renameWsTypes(program: Program, ws: NonNullable<ExpressImports["ws"]>): void {
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) { node.forEach(visit); return; }
+    if (!node || typeof node !== "object") return;
+    const n = node as { kind?: string; name?: string; pos?: number; args?: unknown[] };
+    if (n.kind === "TypeRef" && ws.socket && n.name === ws.socket) n.name = "ws:WebSocket";
+    else if (n.kind === "TypeRef" && ws.socket && n.name === ws.socket + ".RawData") n.name = "Buffer";
+    else if (n.kind === "TypeRef" && ws.server && n.name === ws.server) fail(`${ws.server} values are not supported: use the server declared in main`, n.pos ?? ws.pos);
+    for (const [key, value] of Object.entries(node)) if (key !== "comments" && key !== "after") visit(value);
+  };
+  visit(program.body);
+}
+
+const LISTENER_METHODS = new Set(["on", "once", "off", "addListener", "removeListener", "addEventListener", "removeEventListener", "removeAllListeners"]);
+
+/** `wss.on("connection", (ws) => { ... })` → `async fn ws_connection(ws: WsClient, events: WsEvents)`. */
+function lowerConnection(sockets: Sockets, reserved: Set<string>, top: Map<string, LetDecl>, nested: Set<string>): WsServer {
+  const arrow = sockets.handler;
+  const [param] = arrow.params;
+  if (!param) fail("the connection handler takes the connection: (ws) => { ... }", arrow.pos);
+  if (arrow.params.length > 1) fail("the upgrade request of a connection is not supported yet: the handler takes (ws)", arrow.params[1]!.pos);
+  if (param.optional || param.defaultValue) fail("the connection parameter has no default value", param.pos);
+  if (param.type && (param.type.kind !== "TypeRef" || param.type.name !== "ws:WebSocket")) fail("the connection is a WebSocket", param.type.pos);
+  const socket = param.name;
+  const body: Block = arrow.body.kind === "Block" ? arrow.body
+    : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
+
+  // ws.on(event, listener) at the top of the handler: Node runs the handler whole, then the events.
+  const events: WsServer["events"] = [];
+  const prologue: Stmt[] = [];
+  const registered = new Set<Expr>();
+  for (const s of body.body) {
+    const call = s.kind === "ExprStmt" && s.expr.kind === "CallExpr" ? s.expr : undefined;
+    const callee = call?.callee.kind === "MemberExpr" && call.callee.object.kind === "Identifier" && call.callee.object.name === socket ? call.callee : undefined;
+    if (!call || !callee || callee.property !== "on") { prologue.push(s); continue; }
+    const [event, listener] = call.args;
+    if (call.args.length !== 2 || event?.kind !== "Literal" || typeof event.value !== "string")
+      fail(`expected ${socket}.on("message", (data, isBinary) => { ... })`, call.pos);
+    const kind = event.value as WsEventKind;
+    const spec = Object.hasOwn(WS_EVENTS, kind) ? WS_EVENTS[kind] : undefined;
+    if (!spec) fail(`the ${event.value} event is not supported yet`, event.pos, "supported events: message, close and error");
+    if (events.some(other => other.kind === kind)) fail(`a ${kind} listener is already registered`, call.pos, "handle the event in one listener");
+    if (listener?.kind !== "ArrowExpr") fail("a listener is an arrow function written in place", listener?.pos ?? call.pos);
+    if (listener.params.length > spec.params.length)
+      fail(`a ${kind} listener takes (${spec.params.map(p => p.name).join(", ")})`, listener.params[spec.params.length]!.pos);
+    listener.params.forEach((p, i) => {
+      const expected = spec.params[i]!;
+      if (p.optional || p.defaultValue) fail("listener parameters have no default value", p.pos);
+      if (p.type && (p.type.kind !== "TypeRef" || !expected.types.includes(p.type.name)))
+        fail(`expected ${p.name}: ${expected.name}`, p.type.pos);
+      p.type = typeRef(expected.types[0]!, p.pos);
+    });
+    if (listener.body.kind === "Block") forEachStmt(listener.body.body, st => {
+      if (st.kind === "ReturnStmt" && st.value) fail("a WebSocket listener returns no value", st.value.pos);
+    });
+    registered.add(callee);
+    events.push({ kind, arrow: listener, stmt: s });
+  }
+  forEachStmt(prologue, st => {
+    if (st.kind === "ReturnStmt") fail("`return` in a connection handler is not supported yet", st.pos, "use if/else, and register the listeners at the top level of the handler");
+  });
+  forEachExpr(body, e => {
+    if (e.kind === "MemberExpr" && LISTENER_METHODS.has(e.property) && !registered.has(e) &&
+        e.object.kind === "Identifier" && e.object.name === socket)
+      fail(e.property === "on" ? "register the listeners at the top level of the connection handler" : `${socket}.${e.property} is not supported yet`,
+        e.pos, `${socket}.on("message", (data) => { ... })`);
+  });
+
+  // Variables of the handler and of its listeners; the other top-level ones are shared.
+  const local = declaredNames(body.body);
+  local.add(socket);
+  forEachExpr(body, e => {
+    if (e.kind === "ArrowExpr") {
+      for (const p of e.params) local.add(p.name);
+      if (e.body.kind === "Block") for (const n of declaredNames(e.body.body)) local.add(n);
+    }
+  });
+  const shared = new Set<string>();
+  forEachExpr(body, e => {
+    if (e.kind === "AssignExpr" && e.op === "=" && e.target.kind === "Identifier" && top.has(e.target.name) && !local.has(e.target.name) &&
+        top.get(e.target.name)!.init?.kind === "ArrayExpr")
+      fail(`\`${e.target.name}\` is shared by the handlers: modify it in place`, e.pos, `${e.target.name}.push(...), ${e.target.name}.splice(...)`);
+    if (e.kind !== "Identifier" || local.has(e.name)) return;
+    if (top.has(e.name)) shared.add(e.name);
+    else if (nested.has(e.name))
+      fail(`a connection handler cannot use \`${e.name}\`, declared in a nested block`, e.pos, "declare it at the top level, or inside the handler");
+  });
+  body.body = [...prologue, ...events.map(e => e.stmt)];
+
+  let fnName = "ws_connection";
+  for (let n = 2; reserved.has(fnName); n++) fnName = `ws_connection_${n}`;
+  reserved.add(fnName);
+  const params = [{ name: socket, type: typeRef("ws:WebSocket", param.pos), pos: param.pos }];
+  for (const name of shared) params.push({ name, type: typeRef("_shared", arrow.pos), pos: arrow.pos });
+  const fn: FnDecl = { kind: "FnDecl", name: fnName, async: true, params, returnType: undefined, body, exported: false,
+    pos: arrow.pos, comments: sockets.stmt.comments };
+  sockets.stmt.comments = undefined;
+  return { name: sockets.name, path: sockets.path, fn, socket, socketClass: sockets.socketClass, events,
+    shared: [...shared], comments: sockets.comments, after: sockets.after };
+}
+
 export function isExpressCall(e: Expr, ctx: Ctx, ...properties: string[]): e is CallExpr {
   return e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && properties.includes(e.callee.property) &&
     e.callee.object.kind === "Identifier" && e.callee.object.name === ctx.express?.app;
@@ -663,6 +888,7 @@ pub async fn express_not_found(method: axum::http::Method, uri: axum::http::Uri)
 
 /// A path's methods, as listed in its Allow header. Each other method gets the 404
 /// page (listing them all keeps Axum from adding its own 405 Allow header).
+#[allow(dead_code)]
 pub fn express_route(router: axum::routing::MethodRouter, allow: &'static str) -> axum::routing::MethodRouter {
     use axum::response::IntoResponse;
     use axum::routing::MethodFilter;

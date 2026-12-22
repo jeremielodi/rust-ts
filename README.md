@@ -90,6 +90,7 @@ Le fichier généré ne contient que la traduction de ton programme. Le code de 
 | `rust_ts/fetch.rs` | `fetch` |
 | `rust_ts/express.rs` | Express, `express.json()`, `cors` et `morgan` |
 | `rust_ts/postgres.rs` | `pg` |
+| `rust_ts/ws.rs` | `ws` (`WebSocketServer` attaché au serveur Express) |
 
 Le programme déclare seulement les modules qu'il utilise, puis importe les noms dont il a besoin :
 
@@ -397,6 +398,52 @@ Le même fichier tourne sous Node.js avec le vrai Express (`node --import tsx ex
 `tests/express.test.ts` lance chaque exemple sous Node.js (avec `NODE_ENV=production`) et en natif, puis compare statuts, en-têtes et corps, ainsi que les lignes de morgan.
 
 Il reste quelques différences. Le routage d'Axum distingue la casse et la barre finale : `/HELLO` et `/hello/` renvoient 404, alors qu'Express les accepte par défaut. Un `req.body` qui ne correspond pas au type déclaré renvoie 400, alors que Node.js garde l'objet tel quel. Les pages d'erreur sont celles du mode production, sans pile d'appels. Une réponse 204 n'a pas d'en-tête `content-length`, `ETag` n'est pas calculé, et le serveur écoute en IPv4 (`0.0.0.0`). `next()`, les autres middleware, `req.query`, `req.headers` et les autres méthodes de `res` restent hors périmètre, avec un diagnostic à la compilation. Voir [server.ts](examples/http/server.ts), [users.ts](examples/http/users.ts) et [api.ts](examples/db/api.ts) (API JSON sur PostgreSQL).
+
+### WebSockets avec ws
+
+```ts
+import express from "express";
+import { WebSocketServer, WebSocket } from "ws";
+
+const app = express();
+const server = app.listen(3000, () => {
+  console.log("listening on port 3000");
+});
+const wss = new WebSocketServer({ server, path: "/chat" });
+
+wss.on("connection", (ws) => {
+  ws.send(`welcome, ${wss.clients.size} online`);
+  ws.on("message", (data, isBinary) => {
+    if (isBinary) {
+      ws.send(data, { binary: true });
+      return;
+    }
+    wss.clients.forEach((client) => {
+      if (client !== ws && client.readyState === WebSocket.OPEN) {
+        client.send(data.toString());
+      }
+    });
+  });
+  ws.on("close", (code, reason) => {
+    console.log(`close ${code} ${reason.toString()}`);
+  });
+  ws.on("error", (err) => {
+    console.log(err.message);
+  });
+});
+```
+
+Le vrai package [ws](https://github.com/websockets/ws), attaché au serveur Express, devient les WebSockets d'Axum sur le même port. La forme attendue : `const server = app.listen(...)`, puis `new WebSocketServer({ server })` (ou `{ server, path: "/chat" }`), puis `wss.on("connection", (ws) => { ... })` en dernière instruction.
+
+- Chaque connexion exécute une fonction `async fn ws_connection(ws: WsClient, mut events: WsEvents)`. D'abord les instructions du handler de connexion, puis une boucle sur les événements de la connexion. Chaque listener `ws.on("message" | "close" | "error", ...)` devient un bras de `match`. Les listeners s'enregistrent au premier niveau du handler, une seule fois par événement. Dans un listener, `return;` passe à l'événement suivant (`continue`).
+- Paramètres des listeners : `message` reçoit `(data: Buffer, isBinary: boolean)`, `close` reçoit `(code: number, reason: Buffer)` et `error` reçoit `(err: Error)`. `WebSocket.RawData` s'écrit aussi `Buffer`.
+- Envoi : `ws.send(texte)` envoie une trame texte, `ws.send(buffer)` une trame binaire, et `ws.send(data, { binary })` choisit. Après la fermeture, l'envoi est ignoré, comme avec ws. Un `send` ne bloque jamais : une tâche écrit les trames dans l'ordre.
+- Fermeture : `ws.close()` envoie une trame sans code (l'autre côté voit 1005), et `ws.close(code, raison)` un code valide avec au plus 123 octets de raison. `ws.readyState` se compare à `WebSocket.CONNECTING`, `OPEN`, `CLOSING` et `CLOSED`.
+- `wss.clients` liste les connexions ouvertes dans l'ordre d'arrivée. On s'en sert avec `forEach`, `for...of` ou `.size`, y compris dans une route ou une fonction du fichier. `client !== ws` compare les connexions. Une connexion peut aussi être rangée dans un tableau partagé (`const sockets: WebSocket[] = []`) ou passée à une fonction typée `WebSocket`.
+- Les variables partagées suivent les règles d'Express. Le handler de connexion et chaque listener s'exécutent d'un bloc, comme avec le fil unique de Node.js : ils verrouillent les variables qu'ils utilisent jusqu'à leur fin (`tokio::sync::Mutex`), et les relâchent entre deux événements.
+- Le comportement est celui de ws 8. La mise à niveau contourne Express, donc ni morgan ni cors ne la voient. La poignée de main est vérifiée comme ws la vérifie : 405 pour une autre méthode que GET, 400 pour une clé, une version ou un `Upgrade` invalides, ou pour un autre chemin que `path`. Le premier sous-protocole demandé est accepté. Une trame refusée par ws envoie le même code de fermeture (1007 pour de l'UTF-8 invalide, 1002 pour une trame non masquée), puis déclenche `error` avec le même message (`Invalid WebSocket frame: invalid UTF-8 sequence`), puis `close` avec 1006. Sans listener `error`, le processus s'arrête avec le code 1, comme Node.js.
+
+`tests/ws.test.ts` lance [chat.ts](examples/http/chat.ts) et deux autres serveurs sous Node.js et en natif, puis compare les messages reçus, les codes de fermeture, les erreurs, les réponses de poignée de main et la sortie du serveur. Restent hors périmètre, avec un diagnostic : les listeners `async`, `ws.once`, `ping` et `pong`, la requête de mise à niveau (`(ws, req)`), les clients WebSocket, les autres options de `WebSocketServer` et `noServer`. Les messages fragmentés et la compression `permessage-deflate` (désactivée par défaut côté serveur dans ws) ne sont pas testés.
 
 ### PostgreSQL avec pg
 

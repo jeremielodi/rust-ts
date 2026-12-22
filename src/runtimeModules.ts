@@ -8,6 +8,7 @@ import { runtimeCode } from "./codegen/runtime.js";
 import { fetchRuntime } from "./codegen/fetch.js";
 import { expressRuntime } from "./codegen/express.js";
 import { pgRuntime } from "./codegen/postgres.js";
+import { wsRuntime } from "./codegen/ws.js";
 import { errorRuntime, usesErrors } from "./codegen/errors.js";
 
 export interface RuntimeFile {
@@ -20,12 +21,13 @@ export interface RuntimeFile {
 
 const MODULES: { name: string; about: string; code: (features: Features, ordered: ReadonlySet<string>, rust: string) => string | undefined }[] = [
   { name: "collections", about: "Map and Set that iterate in insertion order, like JavaScript", code: (_, ordered) => runtimeCode(ordered) },
-  // fetch and pg have Result forms for try blocks.
-  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || features.has("fetch") || features.has("postgres")
+  // fetch and pg have Result forms for try blocks; ws reports its errors with them.
+  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || features.has("fetch") || features.has("postgres") || features.has("ws")
     ? errorRuntime(features.has("json"), features.has("fs")) : undefined },
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: features => features.has("http") ? expressRuntime : undefined },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: features => features.has("postgres") ? pgRuntime : undefined },
+  { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
 ];
 
 /** The runtime modules a program needs, in a stable order. */

@@ -7,6 +7,7 @@ import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
 import { BYTES, ERROR, isBytes, RESPONSE } from "./types.js";
 import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
+import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
 import { PG_CLIENT, PG_RESULT, emitPgCall, emitPgNew, emitRowCount, isPg, isPgNew, isRowsAccess, pgCallSig, pgResultMember, requireRowType, type PgEmitters } from "./postgres.js";
 import { fieldType, instantiate, linkBounds, methodSig, requireBound, turbofish } from "./generics.js";
 import {
@@ -198,6 +199,7 @@ function processArgv(e: MemberExpr, ctx: Ctx): boolean {
 
 function memberType(e: MemberExpr, ctx: Ctx): Ty {
   if (processArgv(e, ctx)) return ty("Vec", STRING);
+  if (wsState(e, ctx)) return I32;
   const member = enumMember(e, ctx);
   if (member) return member.info.members.has(member.member) ? enumTy(member.owner) : UNKNOWN;
   const narrowed = narrowedFieldInfo(e, ctx);
@@ -205,6 +207,7 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   const objTy = inferType(e.object, ctx);
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
   if (objTy.name === ERROR.name) return errorMemberType(e.property, e.pos);
+  if (isWs(objTy)) return wsMemberType(e.property, e.pos);
   if (objTy.name === RESPONSE.name) {
     if (e.property === "status") return I32;
     if (e.property === "ok") return BOOL;
@@ -692,6 +695,11 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   const p = PREC[e.op] ?? ATOM;
   const lt = inferType(e.left, ctx);
   const rt = inferType(e.right, ctx);
+  // `client !== ws`: the same connection (ws compares references).
+  if (isWs(lt) || isWs(rt)) {
+    if (!isWs(lt) || !isWs(rt) || !["==", "!="].includes(op)) fail(`operator ${e.op} compares two WebSocket connections here`, e.pos);
+    return `${wrap(e.left, ctx, ATOM)}.id() ${op} ${wrap(e.right, ctx, ATOM)}.id()`;
+  }
 
   if (["+", "-", "*", "/", "%"].includes(op)) {
     for (const t of [lt, rt]) {
@@ -767,6 +775,8 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     fail(`the tag \`${e.property}\` of \`${access.name}\` can only be compared or switched on`, e.pos,
       `switch (${subject}.${e.property}) { case ${JSON.stringify([...access.union.variants.keys()][0])}: ... } or if (${subject}.${e.property} === ...)`);
   }
+  const state = wsState(e, ctx);
+  if (state) return state;
   const member = enumMember(e, ctx);
   if (member) {
     const code = enumVariant(e, member.owner, member.info);
@@ -781,6 +791,10 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   if (objTy.name === RESPONSE.name || objTy.name === ERROR.name) {
     memberType(e, ctx);
     return obj + "." + e.property;
+  }
+  if (isWs(objTy)) {
+    wsMemberType(e.property, e.pos);
+    return obj + ".ready_state()";
   }
   if (objTy.name === PG_RESULT.name) {
     if (e.property === "rows") fail("decode the rows into their type", e.pos, "const users = result.rows as User[];");
@@ -883,6 +897,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   // Express: res.status(code) returns the response for chaining.
   if (isResponse(recvTy)) return { params: [], ret: c.property === "status" ? EXPRESS_RES : UNIT };
   if (isPg(recvTy)) return pgCallSig(recvTy, c.property, c.pos);
+  if (isWs(recvTy)) return wsCallSig(c.property, c.pos);
   if (recvTy.name === EXPRESS_APP.name) return { params: [], ret: UNIT };
   if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
@@ -1121,6 +1136,16 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
       },
     };
     return emitPgCall(e, c, inferType(c.object, ctx), ctx, emitters);
+  }
+  if (!target && c.kind === "MemberExpr" && isWs(inferType(c.object, ctx))) {
+    wsCallSig(c.property, c.pos);
+    return emitWsCall(e, c, {
+      emitExpr: (x, expected) => emitExpr(x, ctx, expected),
+      inferType: x => inferType(x, ctx),
+      receiver: x => wrap(x, ctx, ATOM),
+      text: x => x.kind === "Literal" && x.litKind === "string" ? rustStringLiteral(String(x.value)) : "&" + wrap(x, ctx, UNARY),
+      unary: x => wrap(x, ctx, UNARY),
+    });
   }
   if (e.awaited && !target?.sig?.async) fail("await requires an async function call", e.pos);
   if (target?.sig?.async && !e.awaited) fail("async calls must be awaited", e.pos);

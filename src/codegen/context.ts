@@ -221,6 +221,11 @@ export class Ctx {
   handlerGuards?: Map<string, HandlerGuard>;
   /** For each statement: the shared variables used until the next await of its block. */
   guardSegments?: WeakMap<Stmt, string[]>;
+  /**
+   * Inside a listener of a WebSocket connection (an arm of its event loop): `return;` goes
+   * to the next event. Loops, match arms and try blocks open when the arm started.
+   */
+  eventLoop?: { loops: number; armDepth: number; tries: number; labeled: boolean };
   initializer?: string;
   startup?: string;
   readonly derives = new Map<string, Set<string>>();
