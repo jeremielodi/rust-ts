@@ -4,7 +4,8 @@ import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, 
 import { applyComments } from "./comments.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
-import { BYTES, isBytes, RESPONSE } from "./types.js";
+import { BYTES, ERROR, isBytes, RESPONSE } from "./types.js";
+import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { PG_CLIENT, PG_RESULT, emitPgCall, emitPgNew, emitRowCount, isPg, isPgNew, isRowsAccess, pgCallSig, pgResultMember, requireRowType, type PgEmitters } from "./postgres.js";
 import { fieldType, instantiate, linkBounds, methodSig, requireBound, turbofish } from "./generics.js";
@@ -25,13 +26,16 @@ const PREC: Record<string, number> = {
   "+": 11, "-": 11,
   "==": 6, "!=": 6, "===": 6, "!==": 6, "<": 6, ">": 6, "<=": 6, ">=": 6,
   "&&": 5, "||": 4,
+  // `e.name == "TypeError"`
+  instanceof: 6,
 };
 const COMPARISON = new Set(["==", "!=", "===", "!==", "<", ">", "<=", ">="]);
 export const ATOM = 100;
 export const UNARY = 14;
 
 function precOf(e: Expr, ctx: Ctx): number {
-  if (e.kind === "CastExpr") return 0;
+  // (e as Error) is the caught error itself.
+  if (e.kind === "CastExpr") return resolveType(e.target, ctx.types).name === ERROR.name ? ATOM : 0;
   if (e.kind === "ConditionalExpr") return 0;
   if (e.kind === "BinaryExpr" && e.op === "??") return cheapDefault(e.right) ? ATOM : 0;
   if (e.kind === "BinaryExpr") return isStringConcat(e, ctx) ? ATOM : PREC[e.op] ?? ATOM;
@@ -134,7 +138,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return fullyKnown(a) || !isKnown(b) ? a : b;
     }
     case "BinaryExpr": {
-      if (COMPARISON.has(e.op) || e.op === "&&" || e.op === "||") return BOOL;
+      if (COMPARISON.has(e.op) || e.op === "&&" || e.op === "||" || e.op === "instanceof") return BOOL;
       if (isStringConcat(e, ctx)) return STRING;
       const l = inferType(e.left, ctx);
       const r = inferType(e.right, ctx);
@@ -200,6 +204,7 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   if (narrowed) return narrowed.ty;
   const objTy = inferType(e.object, ctx);
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
+  if (objTy.name === ERROR.name) return errorMemberType(e.property, e.pos);
   if (objTy.name === RESPONSE.name) {
     if (e.property === "status") return I32;
     if (e.property === "ok") return BOOL;
@@ -450,6 +455,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (v) return v.rustName;
       if (ctx.fns.get(e.name)?.async) fail("async functions must be called directly with await", e.pos);
       if (ctx.importedFns.get(e.name)?.source === "node:path") fail("call node:path functions directly", e.pos);
+      if (ctx.errors.results.has(ctx.fns.get(e.name)!))
+        fail(`the errors of \`${e.name}\` reach a try/catch: it cannot be used as a value`, e.pos, `call it directly: ${e.name}(...)`);
       if (ctx.fns.has(e.name)) return ctx.functionPath(e.name);
       if (e.name === "None") return "None";
       if (e.name === "Some" || e.name === "Ok" || e.name === "Err") fail(`\`${e.name}\` must be called with a value`, e.pos, `${e.name}(value)`);
@@ -478,6 +485,11 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (isRowsAccess(e.value, x => inferType(x, ctx))) return emitRows(e.value, resolveType(e.target, ctx.types), ctx);
       const from = inferType(e.value, ctx);
       const to = resolveType(e.target, ctx.types);
+      // (e as Error).message: a caught error already is one.
+      if (to.name === ERROR.name) {
+        if (from.name !== ERROR.name) fail("only a caught error can be seen as an Error", e.pos);
+        return emitExpr(e.value, ctx, expected);
+      }
       if (!isNumeric(from) || !isNumeric(to)) fail("as requires two numeric types", e.pos);
       return wrap(e.value, ctx, UNARY) + " as " + renderType(to);
     }
@@ -669,6 +681,7 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   if (e.op === "??") return emitCoalesce(e.left, e.right, ctx);
+  if (e.op === "instanceof") return emitInstanceof(e, ctx);
   // `s.kind === "circle"` → `matches!(s, Shape::Circle { .. })`
   const test = tagTest(e, ctx);
   if (test) return `${test.negated ? "!" : ""}matches!(${emitExpr(test.access.object, ctx)}, ${plainPattern(test.access.name, test.variant)})`;
@@ -765,7 +778,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   }
   const objTy = inferType(e.object, ctx);
   const obj = wrap(e.object, ctx, ATOM);
-  if (objTy.name === RESPONSE.name) {
+  if (objTy.name === RESPONSE.name || objTy.name === ERROR.name) {
     memberType(e, ctx);
     return obj + "." + e.property;
   }
@@ -848,6 +861,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (!ctx.unbound(c.name)) return;
     if (c.name === "fetch") return { async: true, params: [{name: "url", ty: STRING, mode: "ref"}], ret: RESPONSE };
     if (c.name === "assert") return { params: [], ret: UNIT };
+    if (c.name === "String") return { params: [], ret: STRING };
     if (isSpawn(e, ctx)) return spawnSig(e, ctx);
     if (c.name === "parseInt" || c.name === "tryInto")
       return { params: [], ret: ty("Result", integerTarget(e, c.name, ctx), STRING) };
@@ -1073,6 +1087,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     if (!url || e.args.length !== 1 || e.typeArgs) fail("fetch expects a single URL string", e.pos);
     checkFieldValue(url, STRING, "fetch URL", ctx);
     ctx.features.add("fetch");
+    if (catches(e, ctx)) return propagate(`crate::RustTsFetchResponse::try_get(&${wrap(url, ctx, UNARY)}).await`, e, ctx);
     return `crate::RustTsFetchResponse::get(&${wrap(url, ctx, UNARY)}).await`;
   }
   if (!target && c.kind === "MemberExpr" && c.property === "text" && inferType(c.object, ctx).name === RESPONSE.name) {
@@ -1086,6 +1101,8 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
       fail("response.json() needs an explicit result type", e.pos, "const data: Document = await response.json();");
     requireJsonType(expected, ctx, e.pos, "response.json()");
     ctx.features.add("json");
+    if (catches(e, ctx))
+      return propagate(`crate::rust_ts_json_parse::<${renderType(expected, ctx.uses)}>(&${wrap(c.object, ctx, ATOM)}.text().await)`, e, ctx);
     return `serde_json::from_str::<${renderType(expected, ctx.uses)}>(&${wrap(c.object, ctx, ATOM)}.text().await).unwrap_or_else(|_| {
     eprintln!("error: invalid JSON");
     std::process::exit(1)
@@ -1116,6 +1133,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     checkFieldValue(text, STRING, "JSON.parse", ctx);
     requireJsonType(expected, ctx, e.pos);
     ctx.features.add("json");
+    if (catches(e, ctx)) return propagate(`crate::rust_ts_json_parse::<${renderType(expected, ctx.uses)}>(&${wrap(text, ctx, UNARY)})`, e, ctx);
     return `serde_json::from_str::<${renderType(expected, ctx.uses)}>(&${wrap(text, ctx, UNARY)}).unwrap_or_else(|_| {
     eprintln!("error: invalid JSON");
     std::process::exit(1)
@@ -1136,6 +1154,10 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
       checkFieldValue(path, STRING, "readFile path", ctx);
       ctx.features.add("fs");
       const input = emitArgs([path], { ...target.sig, params: target.sig.params.slice(0, 1) }, label, e.pos, ctx);
+      if (catches(e, ctx)) {
+        const text = encoding ? ".map(|bytes| String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))" : "";
+        return propagate(`crate::rust_ts_read_file(${input}).await${text}`, e, ctx);
+      }
       return `match ::tokio::fs::read(${input}).await {
     Ok(bytes) => ${encoding ? "String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())" : "bytes"},
     Err(_) => { eprintln!("error: cannot read file"); std::process::exit(1) }
@@ -1148,8 +1170,9 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
       const args = emitArgs(e.args, instance.sig, label, e.pos, ctx);
       return target.path + "(" + (variadicPath(name) ? "&[" + args + "]" : args) + ")";
     }
-    return `${target.path}${turbofish(instance.args, ctx)}(${emitArgs(e.args, instance.sig, label, e.pos, ctx)})` +
+    const call = `${target.path}${turbofish(instance.args, ctx)}(${emitArgs(e.args, instance.sig, label, e.pos, ctx)})` +
       (e.awaited ? ".await" : "");
+    return target.symbol.kind === "function" ? callResult(call, e, target.sig, ctx) : call;
   }
 
   if (c.kind === "Identifier") {
@@ -1169,6 +1192,12 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     }
     if (c.name === "parseInt" || c.name === "tryInto")
       return emitIntegerConversion(e, c.name, ctx);
+    if (c.name === "String") {
+      const [value] = e.args;
+      if (!value || e.args.length !== 1 || inferType(value, ctx).name !== ERROR.name)
+        fail("String(x) converts a caught error", e.pos, "for other values, use a template: `${x}`");
+      return `${wrap(value, ctx, ATOM)}.to_string()`;
+    }
     if (e.typeArgs) fail("function " + c.name + " is not generic", c.pos);
     if (c.name === "Some" || c.name === "Ok" || c.name === "Err") return emitConstructor(c.name, e, ctx, expected);
     if (c.name === "None") fail("`None` is not called", c.pos, "just write `None`");
@@ -1182,6 +1211,8 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     const mac = CONSOLE[c.property];
     if (!mac) fail(`\`console.${c.property}\` is not supported`, c.pos, "use console.log or console.error");
     if (e.args.length === 0) return `${mac}()`;
+    for (const a of e.args) if (inferType(a, ctx).name === ERROR.name)
+      fail("Node.js prints a caught error with its stack trace", a.pos, "print its text: console.error(String(e)) or (e as Error).message");
     const parts: Part[] = [];
     e.args.forEach((a, i) => {
       if (i > 0) parts.push({ text: " " });

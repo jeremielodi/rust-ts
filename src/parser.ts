@@ -47,6 +47,8 @@ export function hasTests(source: string, file: string): boolean {
 type FunctionLike = O.Function | O.TSMethodSignature | O.ArrowFunctionExpression;
 const binary = new Set(["+", "-", "*", "/", "%", "==", "!=", "===", "!==", "<", ">", "<=", ">=", "&&", "||", "??"]);
 const assignments = new Set(["=", "+=", "-=", "*=", "/=", "%="]);
+/** Error classes a program can throw and test with instanceof. */
+export const ERROR_CLASSES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"]);
 
 function fail(node: O.Span, message: string, hint?: string): never {
   throw new CompileError(message, node.start, hint);
@@ -340,11 +342,13 @@ class Lowering {
       case "ReturnStatement": return { kind: "ReturnStmt", value: s.argument ? this.expr(s.argument) : undefined, pos };
       case "ThrowStatement": {
         const error = s.argument;
-        if (error.type !== "NewExpression" || error.callee.type !== "Identifier" || error.callee.name !== "Error" ||
+        // throw e: the error of a catch, given to the next try.
+        if (error.type === "Identifier") return { kind: "ThrowStmt", pos, name: "", rethrow: true, message: this.expr(error) };
+        if (error.type !== "NewExpression" || error.callee.type !== "Identifier" || !ERROR_CLASSES.has(error.callee.name) ||
             error.typeArguments || error.arguments.length > 1) return fail(s, "use throw new Error(message)");
         const arg = error.arguments[0];
         if (arg?.type === "SpreadElement") return unsupported(arg);
-        return { kind: "ThrowStmt", pos, message: arg ? this.expr(arg) :
+        return { kind: "ThrowStmt", pos, name: error.callee.name, message: arg ? this.expr(arg) :
           { kind: "Literal", litKind: "string", value: "", raw: '""', pos } };
       }
       case "ExpressionStatement": return { kind: "ExprStmt", expr: this.expr(s.expression), pos };
@@ -368,7 +372,24 @@ class Lowering {
       case "TSEnumDeclaration": return this.enumeration(s);
       case "TSTypeAliasDeclaration": return this.union(s);
       case "SwitchStatement": return this.switchStatement(s);
-      case "TryStatement": return fail(s, "try/catch is not supported", "return a Result<T, E>");
+      case "TryStatement": {
+        const block = this.block(s.block);
+        const catcher = s.handler;
+        let param: string | undefined;
+        if (catcher?.param) {
+          const p = catcher.param;
+          if (p.type !== "Identifier") return fail(p, "destructuring a caught error is not supported", "catch (e) { const message = (e as Error).message; }");
+          const t = p.typeAnnotation?.typeAnnotation.type;
+          if (t && t !== "TSUnknownKeyword" && t !== "TSAnyKeyword") return fail(p, "a caught error has type unknown", "catch (e) or catch (e: unknown)");
+          param = p.name;
+        }
+        const handler = catcher ? this.block(catcher.body) : undefined;
+        const finalizer = s.finalizer ? this.block(s.finalizer) : undefined;
+        if (!handler || !finalizer) return { kind: "TryStmt", block, ...(param && { param }), handler, finalizer, pos };
+        // try/catch/finally → try { try/catch } finally: the catch block's errors also go through finally.
+        const inner: Stmt = { kind: "TryStmt", block, ...(param && { param }), handler, pos };
+        return { kind: "TryStmt", block: { kind: "Block", body: [inner], pos }, finalizer, pos };
+      }
       default: return unsupported(s);
     }
   }
@@ -707,6 +728,11 @@ class Lowering {
       case "ConditionalExpression":
         return { kind: "ConditionalExpr", test: this.expr(n.test), then: this.expr(n.consequent), else: this.expr(n.alternate), pos };
       case "LogicalExpression": case "BinaryExpression":
+        if (n.operator === "instanceof") {
+          if (n.right.type !== "Identifier" || !ERROR_CLASSES.has(n.right.name))
+            return fail(n, "instanceof tests only a caught error", "e instanceof Error");
+          return { kind: "BinaryExpr", op: "instanceof", left: this.expr(n.left), right: { kind: "Identifier", name: n.right.name, pos: n.right.start }, pos };
+        }
         if (!binary.has(n.operator) || n.left.type === "PrivateIdentifier") return unsupported(n);
         return { kind: "BinaryExpr", op: n.operator, left: this.expr(n.left), right: this.expr(n.right), pos };
       case "UnaryExpression":

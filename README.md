@@ -298,7 +298,7 @@ async function main(): Promise<void> {
 
 - `readFile` prend un chemin de type `string` et l’encodage littéral `"utf8"` ou `"utf-8"`. Les chemins relatifs partent du répertoire courant. Les octets UTF-8 invalides deviennent `�`. Les imports nommés depuis `node:fs/promises` et `fs/promises` acceptent les alias.
 - `JSON.parse` attend une chaîne et un type de résultat explicite. Serde accepte les nombres, booléens, chaînes, tableaux et interfaces de données locales, y compris les champs imbriqués et facultatifs. Les clés conservent leur orthographe TypeScript. Les champs supplémentaires sont ignorés. Le binaire vérifie la structure à l’exécution, contrairement aux annotations TypeScript seules.
-- Une erreur de lecture affiche `error: cannot read file` sur stderr. Un JSON mal formé ou incompatible avec le type attendu affiche `error: invalid JSON`. Le binaire termine avec le code 1. Le [lanceur Node](examples/cli/words.mjs) appelle `main` et adapte les erreurs de lecture et de syntaxe au même format. La capture générale d’exceptions JavaScript reste hors périmètre.
+- Une erreur de lecture affiche `error: cannot read file` sur stderr. Un JSON mal formé ou incompatible avec le type attendu affiche `error: invalid JSON`. Le binaire termine avec le code 1. Le [lanceur Node](examples/cli/words.mjs) appelle `main` et adapte les erreurs de lecture et de syntaxe au même format. Dans un bloc `try`, ces erreurs arrivent au `catch` avec le nom et le message de Node.js : voir [try/catch](#erreurs-et-trycatch).
 - La compilation utilise Cargo. Pour conserver les artefacts, lance `rust-ts cargo examples/cli/words.ts`. Un manifeste personnalisé doit activer `rt` et `fs` pour Tokio, `derive` pour Serde et inclure `serde_json`.
 
 ### Lire des fichiers binaires avec Buffer
@@ -344,7 +344,7 @@ export async function main(): Promise<void> {
 
 `await fetch(url)` fait une requête GET avec un seul argument, une URL de type `string`. Le binaire utilise `reqwest` et Tokio, et la compilation passe par Cargo. La réponse expose `status`, `ok` et `url`. `await response.text()` lit le corps en UTF-8 (avec remplacement des octets invalides), et `await response.json()` le décode avec Serde dans le type déclaré, avec les mêmes règles que `JSON.parse`. Le corps ne se lit qu'une fois.
 
-Comme en JavaScript, une réponse HTTP d'erreur (404, 500...) n'est pas une erreur : teste `response.ok` ou `response.status`. Une connexion impossible affiche `error: fetch failed`, et un corps JSON mal formé ou d'un autre type affiche `error: invalid JSON`. Dans les deux cas, le binaire termine avec le code 1, alors que Node.js lève une exception. Les options (`method`, en-têtes, corps de requête), `headers` et les flux restent hors périmètre. Voir [fetch.ts](examples/cli/fetch.ts) et [release.ts](examples/cli/release.ts).
+Comme en JavaScript, une réponse HTTP d'erreur (404, 500...) n'est pas une erreur : teste `response.ok` ou `response.status`. Une connexion impossible affiche `error: fetch failed`, et un corps JSON mal formé ou d'un autre type affiche `error: invalid JSON`. Dans les deux cas, le binaire termine avec le code 1, alors que Node.js lève une exception. Dans un bloc `try`, ces exceptions sont attrapées comme sous Node.js (`TypeError: fetch failed`, `SyntaxError` du JSON). Les options (`method`, en-têtes, corps de requête), `headers` et les flux restent hors périmètre. Voir [fetch.ts](examples/cli/fetch.ts) et [release.ts](examples/cli/release.ts).
 
 ### Serveur HTTP avec Express
 
@@ -433,9 +433,9 @@ Le même fichier tourne sous Node.js avec le vrai paquet [pg](https://node-postg
 - `result.rows as User[]`, ou `const users: User[] = result.rows`, décode chaque ligne par nom de colonne dans une interface locale (`#[derive(sqlx::FromRow)]`). Les champs acceptés sont `int`, `long`, `double`, `boolean`, `string` et leurs tableaux. Un champ optionnel reçoit une colonne qui peut être `NULL`.
 - `result.rowCount` donne le nombre de lignes lues ou modifiées, et `result.rowCount ?? 0` est aussi accepté. Il est refusé après `CREATE`, `BEGIN` et les autres commandes pour lesquelles pg renvoie `null`.
 
-La correspondance entre colonnes et champs se vérifie à l'exécution. Une colonne absente ou d'un autre type arrête le programme avec un message clair, par exemple `error: error occurred while decoding column "id": mismatched types`, alors que Node.js garde la valeur telle quelle. Une erreur SQL arrête aussi le programme, comme un rejet non géré sous Node.js. pg renvoie les colonnes `BIGINT` et `NUMERIC` sous forme de chaînes. En natif, un champ `long` reçoit un nombre : préfère `int` (avec `count(*)::int`, par exemple) pour un comportement identique. `try/catch`, `new pg.Client`, `pool.on`, `result.fields` et `query<T>()` restent hors périmètre, avec un diagnostic à la compilation. Les handlers Express `async` peuvent utiliser un pool partagé : voir [api.ts](examples/db/api.ts).
+La correspondance entre colonnes et champs se vérifie à l'exécution. Une colonne absente ou d'un autre type arrête le programme avec un message clair, par exemple `error: error occurred while decoding column "id": mismatched types`, alors que Node.js garde la valeur telle quelle. Hors d'un bloc `try`, une erreur SQL arrête aussi le programme, comme un rejet non géré sous Node.js. Dans un `try`, elle arrive au `catch` avec le message de PostgreSQL, comme une `DatabaseError` de pg (`e.name` vaut `"error"`). pg renvoie les colonnes `BIGINT` et `NUMERIC` sous forme de chaînes. En natif, un champ `long` reçoit un nombre : préfère `int` (avec `count(*)::int`, par exemple) pour un comportement identique. `new pg.Client`, `pool.on`, `result.fields` et `query<T>()` restent hors périmètre, avec un diagnostic à la compilation. Les handlers Express `async` peuvent utiliser un pool partagé : voir [api.ts](examples/db/api.ts).
 
-`tests/postgres.test.ts` démarre un PostgreSQL 16 dans Docker sur un port libre. Il lance aussi [api.ts](examples/db/api.ts) sous Node.js et en natif, compare les réponses (y compris 20 requêtes concurrentes), puis vérifie que `/broken` arrête les deux serveurs. Il exécute [users.ts](examples/db/users.ts) (écriture validée, puis `ROLLBACK`) et [books.ts](examples/db/books.ts) (`RETURNING`, `UPDATE`, colonne `NULL`) sous Node.js et en natif, puis compare les sorties. Sans Docker, ces tests sont ignorés.
+`tests/postgres.test.ts` démarre un PostgreSQL 16 dans Docker sur un port libre. Il lance aussi [api.ts](examples/db/api.ts) sous Node.js et en natif, compare les réponses (y compris 20 requêtes concurrentes), vérifie que `/safe` attrape l'erreur SQL de la même façon, puis que `/broken` arrête les deux serveurs. Il exécute [users.ts](examples/db/users.ts) (écriture validée, puis `ROLLBACK`) et [books.ts](examples/db/books.ts) (`RETURNING`, `UPDATE`, colonne `NULL`) sous Node.js et en natif, puis compare les sorties. Sans Docker, ces tests sont ignorés.
 
 ## Analyse TypeScript avec Oxc
 
@@ -453,7 +453,7 @@ Une construction reconnue par Oxc doit encore avoir une traduction Rust pour êt
 
 - Types précis via [prelude/rust-ts.d.ts](prelude/rust-ts.d.ts) : `int` (= `number`, i32), `long`, `double`, `float`, `i64`, `u8`...
 - `let` = modifiable, `const` = immuable ; `export` = public ; `function main(): int` = code de sortie.
-- Le compilateur refuse `null`, `any`, l’héritage de classes et `try/catch`. Il accepte `undefined` uniquement pour sauter un argument facultatif ou doté d’une valeur par défaut.
+- Le compilateur refuse `null`, `any` et l’héritage de classes. Il accepte `undefined` uniquement pour sauter un argument facultatif ou doté d’une valeur par défaut.
 - `Option` / `Result` (`Some`, `None`, `Ok`, `Err`), `match(valeur, { Ok: (v) => ..., Err: (e) => ... })`, propagation `f().try()` (→ `?`).
 - Les commentaires du `.ts` sont conservés dans le `.rs` (`/** */` reste un commentaire de doc sur les fonctions, structs, champs et méthodes).
 - Une interface de champs produit une structure. Une interface de méthodes produit un trait que les classes déclarent avec `implements`. Le compilateur vérifie les signatures et les accès aux membres privés.
@@ -480,7 +480,42 @@ console.log(price(12, undefined, 15)); // 0
 
 Les fonctions, méthodes et constructeurs acceptent des paramètres facultatifs et des valeurs par défaut. Un paramètre comme `discount?: int` devient un `Option<i32>`. Pour `count = 1`, la fonction calcule le défaut seulement si l’argument manque. Les défauts peuvent utiliser les paramètres précédents et sont évalués avant les contrats. Une valeur fournie comme `0` ou `false` reste inchangée.
 
-Le ternaire exige un booléen et évalue uniquement la branche choisie. `throw new Error(message)` produit un `panic!` Rust et arrête le programme. Pour une erreur que l’appelant peut traiter, utilise `Result<T, E>`. Voir [defaults.ts](examples/defaults.ts).
+Le ternaire exige un booléen et évalue uniquement la branche choisie. Hors d'un bloc `try`, `throw new Error(message)` produit un `panic!` Rust et arrête le programme. Pour une erreur que l’appelant doit traiter, utilise `Result<T, E>` ou `try/catch`. Voir [defaults.ts](examples/defaults.ts).
+
+### Erreurs et try/catch
+
+```ts
+function parseConfig(text: string): Config {
+  const config: Config = JSON.parse(text);
+  if (config.retries < 0) {
+    throw new RangeError("retries must not be negative");
+  }
+  return config;
+}
+
+try {
+  const config = parseConfig(text);
+  console.log("ok:", config.name);
+} catch (e) {
+  if (e instanceof SyntaxError) console.log("invalid JSON:", (e as Error).message);
+  else console.log("rejected:", String(e));
+} finally {
+  console.log("checked");
+}
+```
+
+`try`, `catch (e)`, `catch` sans variable et `finally` fonctionnent comme en JavaScript. Le bloc `catch` reçoit :
+
+- les erreurs de `throw new Error(message)`, et aussi de `TypeError`, `RangeError` et `SyntaxError` ;
+- celles de `JSON.parse` et de `response.json()` (`SyntaxError` avec le message de V8, par exemple `Unexpected token 'b', "bad" is not valid JSON`) ;
+- celles de `readFile` (`ENOENT: no such file or directory, open '...'`), de `fetch` (`TypeError: fetch failed`) et des requêtes pg ;
+- les erreurs des fonctions appelées dans le bloc `try`, quelle que soit la profondeur.
+
+Dans le `catch`, `(e as Error).message`, `e.name`, `String(e)` (`"RangeError: ..."`), `` `${e}` `` et `e instanceof Error` (ou `TypeError`...) donnent les mêmes valeurs que sous Node.js. `throw e` relance l'erreur vers le `try` englobant. `console.log(e)` est refusé, car Node.js y ajoute la pile d'appels : affiche `String(e)`.
+
+En Rust, un bloc `try` devient un bloc étiqueté (`'try_1: { ... }`) que l'erreur quitte avec `break`. Seules les fonctions dont les erreurs peuvent atteindre un `try` changent : elles renvoient `Result<T, RustTsError>`, et `?` transmet leurs erreurs. Les autres fonctions, et les programmes sans `try`, restent identiques. Hors d'un `try`, une erreur arrête le programme comme avant (un `panic!` pour `throw`, `error: ...` et le code 1 pour JSON, fichiers, fetch et pg).
+
+Limites, signalées à la compilation : une erreur levée dans un callback (`xs.map(x => ...)`, `forEach`) ou par une méthode ne peut pas encore atteindre un `try` situé hors du callback ou de la méthode. Un `try` à l'intérieur du callback ou de la méthode fonctionne. `break` et `continue` sont refusés dans un `try` avec `finally`, et `return` dans un bloc `finally`. Une fonction exportée ne peut pas transmettre ses erreurs à un `try`. Un JSON valide mais d'une autre forme que le type déclaré donne une `TypeError`, là où Node.js renvoie la valeur sans vérifier. Voir [config.ts](examples/cli/config.ts), comparé à Node.js dans `tests/errors.test.ts`.
 
 ### Opérateurs
 

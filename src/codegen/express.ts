@@ -357,6 +357,9 @@ function splitReturns(s: Stmt, res: string | undefined): Stmt[] {
     case "IfStmt": s.then = one(s.then); if (s.else) s.else = one(s.else); return [s];
     case "LoopStmt": case "ForOfStmt": s.body = one(s.body); return [s];
     case "SwitchStmt": for (const c of s.cases) c.body = c.body.flatMap(st => splitReturns(st, res)); return [s];
+    case "TryStmt":
+      for (const b of [s.block, s.handler, s.finalizer]) if (b) splitReturns(b, res);
+      return [s];
     default: return [s];
   }
 }
@@ -496,6 +499,7 @@ function forEachStmt(stmts: Stmt[], visit: (s: Stmt) => void): void {
       case "LoopStmt": walk(s.init); walk(s.body); break;
       case "ForOfStmt": walk(s.body); break;
       case "SwitchStmt": s.cases.forEach(c => c.body.forEach(walk)); break;
+      case "TryStmt": walk(s.block); walk(s.handler); walk(s.finalizer); break;
       default: break;
     }
   };
@@ -512,7 +516,7 @@ function declaredNames(stmts: Stmt[]): Set<string> {
       const loop = s as { pattern?: unknown; name?: unknown };
       collectNames(loop.pattern, out);
       if (typeof loop.name === "string") out.add(loop.name);
-    }
+    } else if (s.kind === "TryStmt" && s.param) out.add(s.param);
   });
   return out;
 }

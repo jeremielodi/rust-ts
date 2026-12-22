@@ -1,6 +1,6 @@
 // Generator context: symbol tables (functions, classes, interfaces), scopes, Rust naming.
 
-import type { Block, CallExpr, Expr, LetDecl, Stmt, SwitchStmt, TypeParam } from "../ast.js";
+import type { Block, CallExpr, Expr, LetDecl, Stmt, SwitchStmt, TryStmt, TypeParam } from "../ast.js";
 import type { SpawnInfo } from "./threads.js";
 import { CompileError } from "../diagnostics.js";
 import type { Ty } from "./types.js";
@@ -129,6 +129,39 @@ export function switchCovers(s: SwitchStmt, ctx: Ctx): boolean {
   return [...info.members.keys()].every(m => covered.has(m));
 }
 
+/**
+ * A place where an error can start (see errors.ts): a throw, a fallible operation
+ * (JSON.parse, fetch, readFile, pg), a call, or a try/finally that passes an error on.
+ */
+export interface ErrorSite {
+  node: object;
+  kind: "throw" | "rethrow" | "builtin" | "call" | "method" | "value" | "finally";
+  /** The function called (`call`, `method`) or used as a value (`value`). */
+  callee?: FnSig;
+  /** The function containing the site; undefined at the top level. */
+  owner?: FnSig;
+  /** Where the error goes: the innermost try of the same function, the caller, or nowhere (in a callback). */
+  target: "try" | "fn" | "callback";
+  tryNode?: TryStmt;
+  /** Inside a try block, possibly of an enclosing function body around a callback. */
+  lexicalTry: boolean;
+  pos: number;
+}
+
+export interface ErrorFlow {
+  sites: ErrorSite[];
+  byNode: WeakMap<object, ErrorSite>;
+  /** Functions whose errors can leave them. */
+  throwing: Set<FnSig>;
+  /** Functions that return Result<T, RustTsError>: their errors can reach a try. */
+  results: Set<FnSig>;
+  /** Try blocks where an error can happen. */
+  fallibleTries: WeakSet<TryStmt>;
+}
+
+export const newErrorFlow = (): ErrorFlow =>
+  ({ sites: [], byNode: new WeakMap(), throwing: new Set(), results: new Set(), fallibleTries: new WeakSet() });
+
 /** A shared variable of an async route handler, locked between awaits. */
 export interface HandlerGuard {
   /** `USERS.lock().await` */
@@ -217,7 +250,14 @@ export class Ctx {
   readonly iteratedAccess = new WeakMap<Expr, string>();
   reused = new WeakSet<Expr>();
   writes = new WeakSet<Expr>();
-  readonly loops: { armDepth: number; update?: string; needsLabel: boolean; hasBreak: boolean }[] = [];
+  /** `hasBreak`: the loop is labeled `'outer_N` (a break from a labeled block, or a try in its body). */
+  readonly loops: { armDepth: number; update?: string; needsLabel: boolean; hasBreak: boolean; tries: number }[] = [];
+  /** Errors: where they start and which functions return a Result (see errors.ts). */
+  errors: ErrorFlow = newErrorFlow();
+  /** Try blocks being emitted, innermost last: `plain` blocks break with the error itself, not Err(error). */
+  readonly tryLabels: { node: TryStmt; label: string; plain: boolean; returns?: "value" | "option" }[] = [];
+  /** The current function returns Result<T, RustTsError>: `?` passes errors to its caller. */
+  resultMode = false;
   /** Return type of the current function (to check `.try()`). */
   currentRet: Ty | undefined;
   /** Name of the current function (for error messages). */
@@ -343,6 +383,11 @@ export function forEachExpr(node: Block | Stmt[], visit: (e: Expr) => void): voi
         }
         break;
       case "Block": s.body.forEach(visitStmt); break;
+      case "TryStmt":
+        visitStmt(s.block);
+        if (s.handler) visitStmt(s.handler);
+        if (s.finalizer) visitStmt(s.finalizer);
+        break;
       case "ExprStmt": visitExpr(s.expr); break;
       default: break; // nested declarations: ignored here
     }

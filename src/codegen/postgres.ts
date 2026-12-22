@@ -5,6 +5,7 @@
 import type { CallExpr, Expr, MemberExpr, NewExpr, Program } from "../ast.js";
 import { fail, forEachExpr, type Ctx, type FnSig, type VarInfo } from "./context.js";
 import { I32, PG_CLIENT, PG_POOL, PG_RESULT, UNIT, isCopy, isFloat, isInt, isString, ty, type Ty } from "./types.js";
+import { catches, propagate } from "./errors.js";
 
 export { PG_CLIENT, PG_POOL, PG_RESULT };
 
@@ -105,6 +106,7 @@ export function emitPgCall(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx, x: 
   if (c.property === "connect" || c.property === "end") {
     if (e.args.length) fail(`${c.property}() takes no arguments`, e.pos);
     if (c.property === "end") return `${x.emitExpr(c.object)}.close().await`;
+    if (catches(e, ctx)) return propagate(`crate::rust_ts_pg_try_connect(${x.receiver(c.object)}).await`, e, ctx);
     return `crate::rust_ts_pg_connect(${x.receiver(c.object)}).await`;
   }
   const [sql, params] = e.args;
@@ -119,12 +121,16 @@ export function emitPgCall(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx, x: 
   ctx.features.add("postgres");
   const executor = client ? `${x.emitExpr(c.object)}.as_mut()` : x.receiver(c.object);
   const text = JSON.stringify(sql.value).replace(/\\u([0-9a-f]{4})/g, "\\u{$1}");
+  // In a try block, the error of the query goes to the catch block.
+  const caught = catches(e, ctx);
+  const result = (method: "rows" | "count", run: string) => caught
+    ? propagate(`crate::RustTsPgResult::try_${method}(${run})`, e, ctx) : `crate::RustTsPgResult::${method}(${run})`;
   // Without parameters, pg uses the simple protocol: several statements are allowed.
-  if (!values.length && kind !== "rows") return `crate::RustTsPgResult::count(sqlx::raw_sql(${text}).execute(${executor}).await)`;
+  if (!values.length && kind !== "rows") return result("count", `sqlx::raw_sql(${text}).execute(${executor}).await`);
   const binds = values.map(v => `.bind(${bindValue(v, ctx, x)})`).join("");
   const query = `sqlx::query(${text})${binds}`;
-  return kind === "rows" ? `crate::RustTsPgResult::rows(${query}.fetch_all(${executor}).await)`
-    : `crate::RustTsPgResult::count(${query}.execute(${executor}).await)`;
+  return kind === "rows" ? result("rows", `${query}.fetch_all(${executor}).await`)
+    : result("count", `${query}.execute(${executor}).await`);
 }
 
 function bindValue(v: Expr, ctx: Ctx, x: PgEmitters): string {
@@ -181,10 +187,21 @@ pub fn rust_ts_pg_pool(url: &str) -> sqlx::PgPool {
 
 #[allow(dead_code)]
 pub async fn rust_ts_pg_connect(pool: &sqlx::PgPool) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
-    pool.acquire().await.unwrap_or_else(|error| {
-        eprintln!("error: {error}");
-        std::process::exit(1)
-    })
+    rust_ts_pg_try_connect(pool).await.unwrap_or_else(|error| error.uncaught())
+}
+
+#[allow(dead_code)]
+pub async fn rust_ts_pg_try_connect(pool: &sqlx::PgPool) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, super::error::RustTsError> {
+    pool.acquire().await.map_err(pg_error)
+}
+
+/// The error of pg: a DatabaseError has the name "error" and the message of PostgreSQL.
+fn pg_error(error: sqlx::Error) -> super::error::RustTsError {
+    let report = format!("error: {error}");
+    match &error {
+        sqlx::Error::Database(database) => super::error::RustTsError::exit("error", database.message().to_string(), report),
+        _ => super::error::RustTsError::exit("Error", error.to_string(), report),
+    }
 }
 
 /// A query result: the rows to decode and the count of rows read or written.
@@ -210,6 +227,17 @@ impl RustTsPgResult {
             std::process::exit(1)
         });
         Self { rows: Vec::new(), row_count: done.rows_affected() as i32 }
+    }
+
+    /// In a try block: the error goes to the catch block.
+    pub fn try_rows(result: Result<Vec<sqlx::postgres::PgRow>, sqlx::Error>) -> Result<Self, super::error::RustTsError> {
+        let rows = result.map_err(pg_error)?;
+        Ok(Self { row_count: rows.len() as i32, rows })
+    }
+
+    pub fn try_count(result: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) -> Result<Self, super::error::RustTsError> {
+        let done = result.map_err(pg_error)?;
+        Ok(Self { rows: Vec::new(), row_count: done.rows_affected() as i32 })
     }
 
     /// \`result.rows as User[]\`: each row decoded by column name.

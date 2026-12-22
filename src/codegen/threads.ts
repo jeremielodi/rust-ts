@@ -93,6 +93,7 @@ function declaredNames(node: unknown, names = new Set<string>()): Set<string> {
   }
   const n = node as { kind?: string; name?: string; params?: { name: string }[]; pattern?: unknown };
   if ((n.kind === "LetDecl" || n.kind === "ForOfStmt") && n.name) names.add(n.name);
+  if (n.kind === "TryStmt" && "param" in n && typeof n.param === "string") names.add(n.param);
   if (n.kind === "ArrowExpr") n.params?.forEach(p => names.add(p.name));
   if (n.pattern && typeof n.pattern === "object") {
     const p = n.pattern as { kind: string; elems?: ({ name: string } | undefined)[]; props?: { name: string }[]; binding?: string };

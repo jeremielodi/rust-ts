@@ -4,14 +4,15 @@ import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, r
 import { analyzeOwnership } from "./ownership.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
-import type { BindingPattern, Block, ClassDecl, Comment, Contract, EnumDecl, Expr, FieldDecl, FnDecl, ForOfStmt, InterfaceDecl, LetDecl, MethodDecl, Program, Stmt, SwitchCase, SwitchStmt, UnionDecl } from "../ast.js";
+import type { BindingPattern, Block, ClassDecl, Comment, Contract, EnumDecl, Expr, FieldDecl, FnDecl, ForOfStmt, InterfaceDecl, LetDecl, MethodDecl, Program, Stmt, SwitchCase, SwitchStmt, TryStmt, UnionDecl } from "../ast.js";
+import { emitThrow, passOn } from "./errors.js";
 import { emitUnion, finishUnion, narrowArm, narrowedField, plainPattern, subjectCode, tagAccess, tagTest, unionInfo, varOf, variantOf, withNarrowing, writesTo, type TagAccess } from "./unions.js";
 import { splitTrailing } from "../sourceComments.js";
 import { applyComments, type CommentOptions } from "./comments.js";
 import { isCollection } from "./collections.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
-import { F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, ty, type Ty } from "./types.js";
+import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, ty, type Ty } from "./types.js";
 import { isThreadType } from "./threads.js";
 import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
 import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route, type Shared } from "./express.js";
@@ -341,15 +342,23 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   ctx.currentRet = ret;
   ctx.currentFn = fn.name;
   ctx.inAsync = !!fn.async;
+  // Its errors can reach a try/catch: it returns them (see errors.ts).
+  ctx.resultMode = ctx.errors.results.has(sig);
+  if (ctx.resultMode && fn.exported)
+    fail(`the errors of the exported function \`${fn.name}\` reach a try/catch`, fn.pos, "catch them inside the function");
+  if (ctx.resultMode && fn.body.contracts?.some(c => c.kind === "ensures"))
+    fail(`\`${fn.name}\` has ensures contracts, and its errors reach a try/catch`, fn.pos, "catch the errors inside the function");
   ctx.pushScope();
   const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx));
-  const retCode = ret.name === "()" ? "" : ` -> ${renderType(ret, ctx.uses)}`;
+  const retCode = ctx.resultMode ? ` -> Result<${renderType(ret, ctx.uses)}, crate::RustTsError>`
+    : ret.name === "()" ? "" : ` -> ${renderType(ret, ctx.uses)}`;
   const header = out.lines.length;
   beginBounds(sig, fn.typeParams, ctx);
   out.line();
   if (ctx.startup && (fn.name === "main" || fn.testName)) out.line(`    crate::${ctx.startup}();`);
   emitBody(fn.body, ret, fn.name, fn.pos, out, ctx, sig.params);
   ctx.inAsync = false;
+  ctx.resultMode = false;
   ctx.genericHeaders.push(() => {
     const generics = genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
     out.lines[header] = `${vis}${fn.async ? "async " : ""}fn ${name}${generics}(${params.join(", ")})${retCode} {`;
@@ -568,6 +577,7 @@ function innerLists(s: Stmt): Stmt[][] {
     case "LoopStmt": case "ForOfStmt": return list(s.body);
     case "SwitchStmt": return s.cases.map(c => c.body);
     case "Block": return [s.body];
+    case "TryStmt": return [s.block, s.handler, s.finalizer].flatMap(b => b ? [b.body] : []);
     default: return [];
   }
 }
@@ -735,9 +745,10 @@ function emitBody(block: Block, ret: Ty, fnName: string, pos: number, out: Out, 
     const last = i === stmts.length - 1;
     if (last && s.kind === "ReturnStmt") {
       out.comments(s.comments);
-      if (s.value) out.line(emitReturnValue(s.value, ret, s.pos, ctx));
+      if (s.value) out.line(okValue(emitReturnValue(s.value, ret, s.pos, ctx), ctx));
+      else if (ctx.resultMode) out.line("Ok(())");
       out.comments(s.after);
-    } else if (last && s.kind === "SwitchStmt" && ret.name !== "()" && tailSwitch(s, ctx)) {
+    } else if (last && s.kind === "SwitchStmt" && ret.name !== "()" && !ctx.resultMode && tailSwitch(s, ctx)) {
       // Every case ends with its only `return`: the match itself is the function's value.
       out.comments(s.comments);
       emitSwitch(s, ret, out, ctx, true);
@@ -746,6 +757,7 @@ function emitBody(block: Block, ret: Ty, fnName: string, pos: number, out: Out, 
       emitStmt(s, ret, out, ctx);
     }
   });
+  if (ctx.resultMode && !alwaysReturns(stmts, ctx)) out.line("Ok(())");
   out.comments(block.endComments, { blankLines: false });
   if (result) {
     ctx.popScope();
@@ -762,11 +774,16 @@ function alwaysReturns(stmts: Stmt[], ctx: Ctx): boolean {
   if (!last) return false;
   if (last.kind === "ReturnStmt" || last.kind === "ThrowStmt") return true;
   if (last.kind === "Block") return alwaysReturns(last.body, ctx);
+  // The finally block cannot return: a try/finally leaves when its try block does.
+  if (last.kind === "TryStmt") return alwaysReturns(last.block.body, ctx) && (!last.handler || alwaysReturns(last.handler.body, ctx));
   if (last.kind === "IfStmt") return !!last.else && alwaysReturns([last.then], ctx) && alwaysReturns([last.else], ctx);
   // Exhaustive switch (as TypeScript checks it) where every case returns.
   if (last.kind === "SwitchStmt") return switchCovers(last, ctx) && last.cases.every(c => alwaysReturns(caseBody(c), ctx));
   return false;
 }
+
+/** In a function returning Result<T, RustTsError>, its values are Ok(value). */
+const okValue = (code: string, ctx: Ctx) => ctx.resultMode ? `Ok(${code})` : code;
 
 function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
   if (ret.name === "Fn" && value.kind === "ArrowExpr") return "move " + emitOwned(value, ctx, ret);
@@ -801,9 +818,10 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       if (s.op === "continue" && loop.update) {
         loop.needsLabel = true;
         out.line("break 'step_" + ctx.loops.length + ";");
-      } else if (s.op === "break" && loop.update) {
+      } else if ((s.op === "break" && loop.update) || ctx.tryLabels.length > loop.tries) {
+        // Rust requires a label from inside the labeled block of a try.
         loop.hasBreak = true;
-        out.line("break 'outer_" + ctx.loops.length + ";");
+        out.line(`${s.op} 'outer_${ctx.loops.length};`);
       } else out.line(s.op + ";");
       return;
     }
@@ -816,16 +834,18 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       }
       return;
     case "ThrowStmt":
-      out.line(emitPanic(s.message, ctx) + ";");
+      out.line(emitThrow(s, ctx));
       return;
+    case "TryStmt":
+      return emitTry(s, ret, out, ctx);
     case "ReturnStmt":
       if (ctx.armDepth > 0) {
         fail("`return` in the middle of a match arm", s.pos, "in an arm, only a `return` on the last line is allowed: it gives the arm's value");
       }
       if (!s.value) {
         if (ret.name !== "()") fail(`missing return value (type \`${renderType(ret)}\`)`, s.pos);
-        out.line(ctx.handlerResponse ? `return ${ctx.handlerResponse};` : "return;");
-      } else out.line(`return ${emitReturnValue(s.value, ret, s.pos, ctx)};`);
+        out.line(returnCode(undefined, ctx));
+      } else out.line(returnCode(emitReturnValue(s.value, ret, s.pos, ctx), ctx));
       return;
     case "IfStmt":
       emitIf(s, ret, out, ctx, "if");
@@ -901,6 +921,156 @@ function emitBlockBody(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
   } else emitStmt(s, ret, out, ctx);
   out.dedent();
   ctx.popScope();
+}
+
+/** `return`, `break` or `continue` that leaves the statements (not those of their own loops). */
+function exitOf(stmts: Stmt[], returns: boolean, inLoop = false, inSwitch = false): Stmt | undefined {
+  for (const s of stmts) {
+    const found = s.kind === "ReturnStmt" ? (returns ? s : undefined)
+      : s.kind === "LoopControl" ? (inLoop || (s.op === "break" && inSwitch) ? undefined : s)
+      : s.kind === "Block" ? exitOf(s.body, returns, inLoop, inSwitch)
+      : s.kind === "IfStmt" ? exitOf([s.then, ...(s.else ? [s.else] : [])], returns, inLoop, inSwitch)
+      : s.kind === "LoopStmt" || s.kind === "ForOfStmt" ? exitOf([s.body], returns, true, false)
+      : s.kind === "SwitchStmt" ? exitOf(s.cases.flatMap(c => c.body), returns, inLoop, true)
+      : s.kind === "TryStmt" ? exitOf([s.block, s.handler, s.finalizer].flatMap(b => b ? [b] : []), returns, inLoop, inSwitch)
+      : undefined;
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * The statements of a catch or finally block, at the level of the try: in their own
+ * Rust block when they declare variables (or may lock the shared state of a handler).
+ */
+function emitClause(block: Block, ret: Ty, out: Out, ctx: Ctx, declare?: () => void): void {
+  const braced = block.body.some(s => s.kind === "LetDecl") || (!!ctx.handlerGuards && sharedNames(block.body, ctx.handlerGuards).length > 0);
+  if (braced) {
+    out.line("{");
+    out.indent();
+  }
+  ctx.pushScope();
+  declare?.();
+  out.comments(block.comments);
+  for (const st of block.body) emitStmt(st, ret, out, ctx);
+  out.comments(block.endComments, { blankLines: false });
+  ctx.popScope();
+  if (braced) {
+    out.dedent();
+    out.line("}");
+  }
+}
+
+/**
+ * try/catch: the try block is a labeled block that an error leaves with `break`:
+ *
+ *     let attempt: Result<(), crate::RustTsError> = 'try_1: { ...; Ok(()) };
+ *     if let Err(e) = attempt { ... }
+ *
+ * When the try block always returns or throws, the labeled block gives the error itself.
+ * try/finally runs the finally block, then passes the error on (see emitTryFinally).
+ */
+function emitTry(s: TryStmt, ret: Ty, out: Out, ctx: Ctx): void {
+  if (s.finalizer) return emitTryFinally(s, s.finalizer, ret, out, ctx);
+  const handler = s.handler!;
+  // Nothing in the try block can fail: the catch block never runs.
+  if (!ctx.errors.fallibleTries.has(s)) {
+    out.line("{");
+    emitBlockBody(s.block, ret, out, ctx);
+    out.line("}");
+    return;
+  }
+  const label = `try_${ctx.tryLabels.length + 1}`;
+  const plain = alwaysReturns(s.block.body, ctx);
+  let used = false;
+  if (s.param) forEachExpr(handler, e => { if (e.kind === "Identifier" && e.name === s.param) used = true; });
+  const error = used ? ctx.freshName(rustName(s.param!)) : undefined;
+  const attempt = ctx.freshName("attempt");
+  out.line(plain ? `let ${error ?? "_"} = '${label}: {` : `let ${attempt}: Result<(), crate::RustTsError> = '${label}: {`);
+  emitLabeled(s, label, plain, undefined, ret, out, ctx);
+  if (!plain) out.line("    Ok(())");
+  out.line("};");
+  const declare = () => { if (error) ctx.declare(s.param!, { rustName: error, ty: ERROR, mutable: false }); };
+  if (plain) return emitClause(handler, ret, out, ctx, declare);
+  out.line(error ? `if let Err(${error}) = ${attempt} {` : `if ${attempt}.is_err() {`);
+  ctx.pushScope();
+  declare();
+  emitBlockBody(handler, ret, out, ctx);
+  ctx.popScope();
+  out.line("}");
+}
+
+function emitLabeled(s: TryStmt, label: string, plain: boolean, returns: "value" | "option" | undefined, ret: Ty, out: Out, ctx: Ctx): void {
+  ctx.tryLabels.push({ node: s, label, plain, returns });
+  try {
+    emitBlockBody(s.block, ret, out, ctx);
+  } finally {
+    ctx.tryLabels.pop();
+  }
+}
+
+/**
+ * try/finally: the finally block runs, then the error goes on. A `return` in the try
+ * block leaves the labeled block with its value, returned after the finally block:
+ *
+ *     let attempt: Result<Option<T>, crate::RustTsError> = 'try_1: { ...; break 'try_1 Ok(Some(v)); ...; Ok(None) };
+ *     finally...
+ *     match attempt { Ok(None) => {} Ok(Some(value)) => return value, Err(error) => return Err(error) }
+ */
+function emitTryFinally(s: TryStmt, finalizer: Block, ret: Ty, out: Out, ctx: Ctx): void {
+  for (const [b, returns] of [[s.block, false], [finalizer, true]] as const) {
+    const exit = exitOf(b.body, returns);
+    if (exit) fail(`${exit.kind === "ReturnStmt" ? "return in a finally block" : (exit as { op: string }).op + " in a try with finally"} is not supported`,
+      exit.pos, "set a variable, and act on it after the try statement");
+  }
+  const returns = containsReturn(s.block.body);
+  if (!ctx.errors.fallibleTries.has(s) && !returns) {
+    out.line("{");
+    emitBlockBody(s.block, ret, out, ctx);
+    out.line("}");
+    return emitClause(finalizer, ret, out, ctx);
+  }
+  const label = `try_${ctx.tryLabels.length + 1}`;
+  const leaves = alwaysReturns(s.block.body, ctx);
+  const error = ctx.freshName("error");
+  const attempt = ctx.freshName("attempt");
+  const value = renderType(ret, ctx.uses);
+  if (!returns) {
+    out.line(leaves ? `let ${error} = '${label}: {` : `let ${attempt}: Result<(), crate::RustTsError> = '${label}: {`);
+    emitLabeled(s, label, leaves, undefined, ret, out, ctx);
+    if (!leaves) out.line("    Ok(())");
+    out.line("};");
+    emitClause(finalizer, ret, out, ctx);
+    if (leaves) return out.line(passOn(error, s, ctx));
+    out.line(`if let Err(${error}) = ${attempt} {`);
+    out.line("    " + passOn(error, s, ctx));
+    out.line("}");
+    return;
+  }
+  out.line(`let ${attempt}: Result<${leaves ? value : `Option<${value}>`}, crate::RustTsError> = '${label}: {`);
+  emitLabeled(s, label, false, leaves ? "value" : "option", ret, out, ctx);
+  if (!leaves) out.line("    Ok(None)");
+  out.line("};");
+  emitClause(finalizer, ret, out, ctx);
+  const unit = ret.name === "()";
+  const result = unit ? "()" : ctx.freshName("value");
+  const arm = (code: string) => code.replace(/;$/, ",");
+  out.line(`match ${attempt} {`);
+  if (!leaves) out.line("    Ok(None) => {}");
+  out.line(`    Ok(${leaves ? result : `Some(${result})`}) => ${arm(returnCode(unit ? undefined : result, ctx))}`);
+  out.line(`    Err(${error}) => ${arm(passOn(error, s, ctx))}`);
+  out.line("}");
+}
+
+/** `return value;`, or `break 'try_1 Ok(Some(value));` inside the try block of a try/finally. */
+function returnCode(value: string | undefined, ctx: Ctx): string {
+  const pending = [...ctx.tryLabels].reverse().find(t => t.returns);
+  if (pending) {
+    const v = value ?? "()";
+    return `break '${pending.label} ${pending.returns === "option" ? `Ok(Some(${v}))` : `Ok(${v})`};`;
+  }
+  if (value === undefined) return ctx.handlerResponse ? `return ${ctx.handlerResponse};` : ctx.resultMode ? "return Ok(());" : "return;";
+  return `return ${okValue(value, ctx)};`;
 }
 
 // Range bounds are evaluated once in Rust. Only lower stable bounds and
@@ -997,7 +1167,7 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
       if (s.update) update = emitExprStmt(s.update, ctx);
     }
   }
-  const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false };
+  const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false, tries: ctx.tryLabels.length };
   ctx.loops.push(loop);
   const body = new Out();
   emitBlockBody(s.body, ret, body, ctx);
@@ -1648,6 +1818,7 @@ function terminates(stmts: Stmt[]): boolean {
   if (last.kind === "LoopControl" || last.kind === "ReturnStmt" || last.kind === "ThrowStmt") return true;
   if (last.kind === "Block") return terminates(last.body);
   if (last.kind === "IfStmt") return !!last.else && terminates([last.then]) && terminates([last.else]);
+  if (last.kind === "TryStmt") return terminates(last.block.body) && (!last.handler || terminates(last.handler.body));
   return false;
 }
 
@@ -1659,6 +1830,7 @@ function containsReturn(stmts: Stmt[]): boolean {
       case "IfStmt": return containsReturn([st.then]) || (!!st.else && containsReturn([st.else]));
       case "LoopStmt": case "ForOfStmt": return containsReturn([st.body]);
       case "SwitchStmt": return st.cases.some(c => containsReturn(c.body));
+      case "TryStmt": return [st.block, st.handler, st.finalizer].some(b => b && containsReturn(b.body));
       default: return false;
     }
   });

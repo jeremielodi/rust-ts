@@ -13,16 +13,20 @@ pub struct RustTsFetchResponse {
 #[allow(dead_code)]
 impl RustTsFetchResponse {
     pub async fn get(url: &str) -> Self {
-        let response = reqwest::get(url).await.unwrap_or_else(|_| {
-            eprintln!("error: fetch failed");
-            std::process::exit(1)
-        });
-        Self {
+        Self::try_get(url).await.unwrap_or_else(|error| error.uncaught())
+    }
+
+    /// A request that fails is a TypeError, as in Node.js.
+    pub async fn try_get(url: &str) -> Result<Self, super::error::RustTsError> {
+        let response = reqwest::get(url).await.map_err(|_| {
+            super::error::RustTsError::exit("TypeError", "fetch failed".to_string(), "error: fetch failed".to_string())
+        })?;
+        Ok(Self {
             status: i32::from(response.status().as_u16()),
             ok: response.status().is_success(),
             url: response.url().to_string(),
             body: std::sync::Arc::new(std::sync::Mutex::new(Some(response))),
-        }
+        })
     }
 
     pub async fn text(&self) -> String {

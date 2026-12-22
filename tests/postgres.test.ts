@@ -21,9 +21,10 @@ describe("pg queries", () => {
     expect(p.rust).toMatch(/let pool = crate::rust_ts_pg_pool\(&\{[^]*\}\[2\]\);/);
     expect(p.rust).toContain('crate::RustTsPgResult::count(sqlx::raw_sql("CREATE TABLE t (id INT); CREATE INDEX i ON t (id)").execute(&pool).await);');
     expect(p.rust).toContain("pool.close().await;");
-    expect(p.rust).toContain("mod rust_ts {\n    pub mod postgres;\n}\nuse rust_ts::postgres::{RustTsPgResult, rust_ts_pg_pool};");
-    expect(p.runtime.map(f => f.path)).toEqual(["rust_ts/postgres.rs"]);
-    expect(p.runtime[0]!.code).toContain("pub fn rust_ts_pg_pool(url: &str) -> sqlx::PgPool {");
+    // The error module holds the errors of the query forms used in try blocks.
+    expect(p.rust).toContain("mod rust_ts {\n    pub mod error;\n    pub mod postgres;\n}\nuse rust_ts::postgres::{RustTsPgResult, rust_ts_pg_pool};");
+    expect(p.runtime.map(f => f.path)).toEqual(["rust_ts/error.rs", "rust_ts/postgres.rs"]);
+    expect(p.runtime[1]!.code).toContain("pub fn rust_ts_pg_pool(url: &str) -> sqlx::PgPool {");
   });
 
   it("binds parameters and reads rowCount", () => {
@@ -239,6 +240,7 @@ describe.skipIf(!hasRustc() || !hasDocker())("pg: Node and native", () => {
     // Concurrent requests: each handler unlocks `served` while it waits for PostgreSQL.
     await Promise.all(Array.from({ length: 20 }, () => compare("GET", "/books")));
     expect((await compare("GET", "/stats")).body).toBe('{"served":25}');
+    expect(await compare("GET", "/safe")).toMatchObject({ status: 500, body: '{"error":"relation \\"missing_table\\" does not exist"}' });
 
     // An SQL error in an async handler stops the server, as with Express 4.
     const exited = (child: ChildProcess) => new Promise<number | null>(resolve => {

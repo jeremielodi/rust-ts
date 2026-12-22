@@ -1,0 +1,467 @@
+// try/catch. A JavaScript error travels as `Err(RustTsError)`: inside a try block it
+// breaks out of the block (`break 'try_1 Err(error)`), and a function whose errors can
+// reach a try returns `Result<T, RustTsError>` so that `?` gives them to its caller.
+// Only those functions change: an error no try can catch ends the program as before
+// (a panic for `throw`, a message and exit status 1 for JSON.parse, fetch, readFile, pg).
+
+import type { CallExpr, Expr, ThrowStmt, TryStmt } from "../ast.js";
+import { fail, type Ctx, type ErrorSite, type FnSig } from "./context.js";
+import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./expr.js";
+import { ERROR, STRING, type Ty } from "./types.js";
+
+/** Which functions throw and which return a Result, once the ownership pass recorded every site. */
+export function analyzeErrors(ctx: Ctx): void {
+  const flow = ctx.errors;
+  const inTry = new Map<TryStmt, ErrorSite[]>();
+  for (const s of flow.sites) {
+    if (s.target === "try" && s.kind !== "value") inTry.set(s.tryNode!, [...(inTry.get(s.tryNode!) ?? []), s]);
+  }
+  const bodyFails = (t: TryStmt): boolean => (inTry.get(t) ?? []).some(fails);
+  // A function used as a value does not throw where it is written.
+  function fails(s: ErrorSite): boolean {
+    switch (s.kind) {
+      case "throw": case "rethrow": case "builtin": return true;
+      case "call": case "method": return flow.throwing.has(s.callee!);
+      case "finally": return bodyFails(s.node as TryStmt);
+      case "value": return false;
+    }
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const s of flow.sites) {
+      if (s.owner && s.target === "fn" && !flow.throwing.has(s.owner) && fails(s)) {
+        flow.throwing.add(s.owner);
+        changed = true;
+      }
+    }
+  }
+  // Calls inside a try, then the calls their functions make outside any try.
+  const result = (f: FnSig) => {
+    if (!flow.results.has(f)) { flow.results.add(f); changed = true; }
+  };
+  for (const s of flow.sites) if (s.kind === "call" && s.target === "try" && fails(s)) result(s.callee!);
+  changed = true;
+  while (changed) {
+    changed = false;
+    for (const s of flow.sites) {
+      if (s.kind === "call" && s.target === "fn" && s.owner && flow.results.has(s.owner) && fails(s)) result(s.callee!);
+    }
+  }
+  for (const t of inTry.keys()) if (bodyFails(t)) flow.fallibleTries.add(t);
+  for (const s of flow.sites) {
+    const reachesTry = s.lexicalTry || (!!s.owner && flow.results.has(s.owner));
+    const thrown = s.kind === "value" ? flow.throwing.has(s.callee!) : fails(s);
+    if (!thrown) continue;
+    if (s.kind === "method" && (s.target === "try" || (s.target === "fn" && s.owner && flow.results.has(s.owner))))
+      fail("errors thrown by methods and constructors cannot be caught yet", s.pos, "move the code into a function, or catch the error inside the method");
+    if ((s.target === "callback" || s.kind === "value") && reachesTry)
+      fail("an error thrown in a callback cannot be caught yet", s.pos, "catch it inside the callback, or use a for...of loop");
+  }
+}
+
+/** Where the error of a site goes: to the try block around it, to the caller through `?`, or nowhere. */
+function destination(node: object, ctx: Ctx): "try" | "return" | undefined {
+  const site = ctx.errors.byNode.get(node);
+  if (!site || site.target === "callback" || site.kind === "value") return undefined;
+  if (site.target === "try") return ctx.errors.fallibleTries.has(site.tryNode!) ? "try" : undefined;
+  return ctx.resultMode ? "return" : undefined;
+}
+
+function tryLabel(node: object, ctx: Ctx) {
+  const site = ctx.errors.byNode.get(node)!;
+  const label = ctx.tryLabels.find(t => t.node === site.tryNode);
+  if (!label) throw new Error("internal error: try block not emitted");
+  return label;
+}
+
+/** Whether a fallible operation gives its error to a try or a caller here (its Result form is needed). */
+export function catches(node: object, ctx: Ctx): boolean {
+  return destination(node, ctx) !== undefined;
+}
+
+/** A `Result<T, RustTsError>` expression as the value T: the error goes to the try block or the caller. */
+export function propagate(result: string, node: object, ctx: Ctx): string {
+  if (destination(node, ctx) === "return") return result + "?";
+  const t = tryLabel(node, ctx);
+  return `match ${result} {
+    Ok(value) => value,
+    Err(error) => break '${t.label} ${t.plain ? "error" : "Err(error)"},
+}`;
+}
+
+/** The statement that hands an error over: to the try block, to the caller, or to nobody. */
+function raise(error: string, node: object, ctx: Ctx): string {
+  const to = destination(node, ctx);
+  if (to === "return") return `return Err(${error});`;
+  if (to === "try") {
+    const t = tryLabel(node, ctx);
+    return `break '${t.label} ${t.plain ? error : `Err(${error})`};`;
+  }
+  return `${error}.uncaught();`;
+}
+
+/** A call to a function that returns a Result: its error goes on, or ends the program when nothing catches it. */
+export function callResult(code: string, e: CallExpr, sig: FnSig, ctx: Ctx): string {
+  if (!ctx.errors.results.has(sig)) return code;
+  return catches(e, ctx) ? propagate(code, e, ctx) : `${code}.unwrap_or_else(|error| error.uncaught())`;
+}
+
+/** `throw new Error(message)` and `throw e`. */
+export function emitThrow(s: ThrowStmt, ctx: Ctx): string {
+  if (s.rethrow) {
+    if (inferType(s.message, ctx).name !== ERROR.name) fail("throw a caught error or new Error(message)", s.pos);
+    return raise(emitExpr(s.message, ctx), s, ctx);
+  }
+  if (!catches(s, ctx)) return emitPanic(s.message, ctx) + ";";
+  checkFieldValue(s.message, STRING, "Error message", ctx);
+  return raise(`crate::RustTsError::new(${JSON.stringify(s.name)}, ${emitOwned(s.message, ctx, STRING)})`, s, ctx);
+}
+
+/** After the finally block of a try/finally: the error of the try block goes on. */
+export function passOn(error: string, s: TryStmt, ctx: Ctx): string {
+  return raise(error, s, ctx);
+}
+
+/** `e.message`, `e.name`. */
+export function errorMemberType(property: string, pos: number): Ty {
+  if (property === "message" || property === "name") return STRING;
+  return fail(`a caught error has no property ${property} here`, pos, "use e.message or e.name");
+}
+
+/** `e instanceof TypeError`: every caught error is an Error; the others compare its name. */
+export function emitInstanceof(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
+  if (inferType(e.left, ctx).name !== ERROR.name) fail("instanceof tests only a caught error", e.pos, "catch (e) { if (e instanceof Error) ... }");
+  const name = e.right.kind === "Identifier" ? e.right.name : "Error";
+  return name === "Error" ? "true" : `${emitExpr(e.left, ctx)}.name == ${JSON.stringify(name)}`;
+}
+
+/** The runtime module rust_ts/error.rs, needed when the program or another module names RustTsError. */
+export function errorRuntime(json: boolean, fs: boolean): string {
+  return errorCore + (json ? jsonErrors : "") + (fs ? fsErrors : "");
+}
+
+export function usesErrors(rust: string): boolean {
+  return /\bRustTsError\b|\brust_ts_(?:json_parse|read_file)\b/.test(rust);
+}
+
+const errorCore = `
+/// A JavaScript error on its way to a catch block: its class, its message, and what
+/// the program does when no try catches it (what the same error does outside a try).
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct RustTsError {
+    pub name: String,
+    pub message: String,
+    /// Printed before exiting with status 1. None: a panic, like \`throw\` outside a try.
+    report: Option<String>,
+}
+
+#[allow(dead_code)]
+impl RustTsError {
+    /// \`new Error(message)\`
+    pub fn new(name: &str, message: String) -> Self {
+        Self { name: name.to_string(), message, report: None }
+    }
+
+    /// An error of the runtime (JSON.parse, fetch, readFile, pg).
+    pub fn exit(name: &str, message: String, report: String) -> Self {
+        Self { name: name.to_string(), message, report: Some(report) }
+    }
+
+    /// No try catches the error: the program ends as it does outside a try.
+    #[track_caller]
+    pub fn uncaught(self) -> ! {
+        match self.report {
+            Some(report) => {
+                eprintln!("{report}");
+                std::process::exit(1)
+            }
+            None => panic!("{}", self.message),
+        }
+    }
+}
+
+/// \`String(e)\`: "Error: message", as in JavaScript.
+impl std::fmt::Display for RustTsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.message.is_empty() {
+            write!(f, "{}", self.name)
+        } else {
+            write!(f, "{}: {}", self.name, self.message)
+        }
+    }
+}
+`;
+
+// The messages of V8 (Node.js) for invalid JSON. The text is checked again only
+// after Serde refused it, so valid documents cost nothing more.
+const jsonErrors = `
+/// \`JSON.parse(text)\` where a try catches its error.
+#[allow(dead_code)]
+pub fn rust_ts_json_parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, RustTsError> {
+    serde_json::from_str::<T>(text).map_err(|error| match JsonChecker::check(text) {
+        Some(message) => RustTsError::exit("SyntaxError", message, "error: invalid JSON".to_string()),
+        // Valid JSON of another shape: rust-ts checks the type that Node.js does not.
+        None => RustTsError::exit("TypeError", error.to_string(), "error: invalid JSON".to_string()),
+    })
+}
+
+/// Reads JSON text as V8 does, in UTF-16 code units, to report the same message.
+struct JsonChecker<'a> {
+    text: &'a [u16],
+    at: usize,
+}
+
+impl JsonChecker<'_> {
+    fn check(text: &str) -> Option<String> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut checker = JsonChecker { text: &units, at: 0 };
+        checker.document().err()
+    }
+
+    fn peek(&self) -> Option<u16> {
+        self.text.get(self.at).copied()
+    }
+
+    fn digit(&self) -> bool {
+        matches!(self.peek(), Some(0x30..=0x39))
+    }
+
+    fn skip_whitespace(&mut self) {
+        while matches!(self.peek(), Some(0x20 | 0x09 | 0x0a | 0x0d)) {
+            self.at += 1;
+        }
+    }
+
+    /// "... in JSON at position 4 (line 1 column 5)"
+    fn located(&self, message: &str) -> String {
+        format!("{message} in JSON {}", self.place())
+    }
+
+    /// "at position 4 (line 1 column 5)"
+    fn place(&self) -> String {
+        let (mut line, mut start, mut i) = (1, 0, 0);
+        while i < self.at {
+            if self.text[i] == 0x0d && i + 1 < self.at && self.text[i + 1] == 0x0a {
+                i += 1;
+            }
+            if self.text[i] == 0x0d || self.text[i] == 0x0a {
+                line += 1;
+                start = i + 1;
+            }
+            i += 1;
+        }
+        format!("at position {} (line {line} column {})", self.at, self.at - start + 1)
+    }
+
+    fn unexpected(&self) -> String {
+        let n = self.text.len();
+        let part = |from: usize, to: usize| String::from_utf16_lossy(&self.text[from..to.min(n)]);
+        match self.peek() {
+            None => "Unexpected end of JSON input".to_string(),
+            Some(0x2d | 0x30..=0x39) => self.located("Unexpected number"),
+            Some(0x22) => self.located("Unexpected string"),
+            Some(c) => {
+                let token = String::from_utf16_lossy(&[c]);
+                let at = self.at;
+                if n < 21 {
+                    format!("Unexpected token '{token}', \\"{}\\" is not valid JSON", part(0, n))
+                } else if at < 10 {
+                    format!("Unexpected token '{token}', \\"{}\\"... is not valid JSON", part(0, at + 10))
+                } else if at < n - 10 {
+                    format!("Unexpected token '{token}', ...\\"{}\\"... is not valid JSON", part(at - 10, at + 10))
+                } else {
+                    format!("Unexpected token '{token}', ...\\"{}\\" is not valid JSON", part(at - 10, n))
+                }
+            }
+        }
+    }
+
+    fn document(&mut self) -> Result<(), String> {
+        self.value()?;
+        self.skip_whitespace();
+        if self.peek().is_some() {
+            return Err(format!("Unexpected non-whitespace character after JSON {}", self.place()));
+        }
+        Ok(())
+    }
+
+    fn value(&mut self) -> Result<(), String> {
+        self.skip_whitespace();
+        match self.peek() {
+            Some(0x22) => self.string(),
+            Some(0x2d | 0x30..=0x39) => self.number(),
+            Some(0x7b) => self.object(),
+            Some(0x5b) => self.array(),
+            Some(0x74) => self.literal("true"),
+            Some(0x66) => self.literal("false"),
+            Some(0x6e) => self.literal("null"),
+            _ => Err(self.unexpected()),
+        }
+    }
+
+    fn literal(&mut self, word: &str) -> Result<(), String> {
+        for expected in word.encode_utf16() {
+            match self.peek() {
+                Some(c) if c == expected => self.at += 1,
+                _ => return Err(self.unexpected()),
+            }
+        }
+        Ok(())
+    }
+
+    fn object(&mut self) -> Result<(), String> {
+        self.at += 1;
+        self.skip_whitespace();
+        if self.peek() == Some(0x7d) {
+            self.at += 1;
+            return Ok(());
+        }
+        if self.peek() != Some(0x22) {
+            return Err(self.located("Expected property name or '}'"));
+        }
+        loop {
+            self.string()?;
+            self.skip_whitespace();
+            if self.peek() != Some(0x3a) {
+                return Err(self.located("Expected ':' after property name"));
+            }
+            self.at += 1;
+            self.value()?;
+            self.skip_whitespace();
+            match self.peek() {
+                Some(0x2c) => {
+                    self.at += 1;
+                    self.skip_whitespace();
+                    if self.peek() != Some(0x22) {
+                        return Err(self.located("Expected double-quoted property name"));
+                    }
+                }
+                Some(0x7d) => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                _ => return Err(self.located("Expected ',' or '}' after property value")),
+            }
+        }
+    }
+
+    fn array(&mut self) -> Result<(), String> {
+        self.at += 1;
+        self.skip_whitespace();
+        if self.peek() == Some(0x5d) {
+            self.at += 1;
+            return Ok(());
+        }
+        loop {
+            self.value()?;
+            self.skip_whitespace();
+            match self.peek() {
+                Some(0x2c) => self.at += 1,
+                Some(0x5d) => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                _ => return Err(self.located("Expected ',' or ']' after array element")),
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<(), String> {
+        self.at += 1;
+        loop {
+            match self.peek() {
+                None => return Err(self.located("Unterminated string")),
+                Some(0x22) => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                Some(0x5c) => {
+                    self.at += 1;
+                    match self.peek() {
+                        Some(0x22 | 0x5c | 0x2f | 0x62 | 0x66 | 0x6e | 0x72 | 0x74) => self.at += 1,
+                        Some(0x75) => {
+                            for _ in 0..4 {
+                                self.at += 1;
+                                if !matches!(self.peek(), Some(0x30..=0x39 | 0x41..=0x46 | 0x61..=0x66)) {
+                                    return Err(self.located("Bad Unicode escape"));
+                                }
+                            }
+                            self.at += 1;
+                        }
+                        None => return Err("Unexpected end of JSON input".to_string()),
+                        Some(_) => return Err(self.located("Bad escaped character")),
+                    }
+                }
+                Some(0x00..=0x1f) => return Err(self.located("Bad control character in string literal")),
+                Some(_) => self.at += 1,
+            }
+        }
+    }
+
+    fn number(&mut self) -> Result<(), String> {
+        if self.peek() == Some(0x2d) {
+            self.at += 1;
+            if !self.digit() {
+                return Err(self.located("No number after minus sign"));
+            }
+        }
+        if self.peek() == Some(0x30) {
+            self.at += 1;
+            if self.digit() {
+                return Err(self.located("Unexpected number"));
+            }
+        } else {
+            while self.digit() {
+                self.at += 1;
+            }
+        }
+        if self.peek() == Some(0x2e) {
+            self.at += 1;
+            if !self.digit() {
+                return Err(self.located("Unterminated fractional number"));
+            }
+            while self.digit() {
+                self.at += 1;
+            }
+        }
+        if matches!(self.peek(), Some(0x45 | 0x65)) {
+            self.at += 1;
+            if matches!(self.peek(), Some(0x2b | 0x2d)) {
+                self.at += 1;
+            }
+            if !self.digit() {
+                return Err(self.located("Exponent part is missing a number"));
+            }
+            while self.digit() {
+                self.at += 1;
+            }
+        }
+        Ok(())
+    }
+}
+`;
+
+const fsErrors = `
+/// \`await readFile(path)\` where a try catches its error: the message of Node.js.
+#[allow(dead_code)]
+pub async fn rust_ts_read_file(path: impl AsRef<str>) -> Result<Vec<u8>, RustTsError> {
+    let path = path.as_ref();
+    tokio::fs::read(path).await.map_err(|error| {
+        // Node.js names the file by its absolute path on Windows.
+        let shown = if cfg!(windows) {
+            std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string())
+        } else {
+            path.to_string()
+        };
+        let message = match error.kind() {
+            std::io::ErrorKind::NotFound => format!("ENOENT: no such file or directory, open '{shown}'"),
+            std::io::ErrorKind::PermissionDenied => format!("EACCES: permission denied, open '{shown}'"),
+            std::io::ErrorKind::IsADirectory => "EISDIR: illegal operation on a directory, read".to_string(),
+            _ => error.to_string(),
+        };
+        RustTsError::exit("Error", message, "error: cannot read file".to_string())
+    })
+}
+`;

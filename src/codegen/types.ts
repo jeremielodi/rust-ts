@@ -22,6 +22,9 @@ export const BOOL = ty("bool");
 export const STRING = ty("String");
 export const BYTES = ty("Vec", ty("u8"));
 export const RESPONSE = ty("crate::RustTsFetchResponse");
+/** A caught error (`catch (e)`, `e as Error`): see errors.ts. */
+export const ERROR = ty("crate::RustTsError");
+export const ERROR_TYPES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"]);
 // node-postgres (see postgres.ts); "pg:Pool" names cannot be written in TypeScript.
 export const PG_POOL = ty("sqlx::PgPool");
 export const PG_CLIENT = ty("sqlx::pool::PoolConnection<sqlx::Postgres>");
@@ -58,7 +61,7 @@ export const isKnown = (t: Ty) => t.name !== "_";
 
 /** Types printable with `{}`; the others (struct, Vec, Option...) use `{:?}`. */
 export function isDisplay(t: Ty): boolean {
-  return isNumeric(t) || !!t.enum || ["bool", "char", "String", "str", "_"].includes(t.name);
+  return isNumeric(t) || !!t.enum || ["bool", "char", "String", "str", "_", ERROR.name].includes(t.name);
 }
 
 /**
@@ -80,6 +83,7 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (node.kind === "LiteralType")
     throw new CompileError("a string literal type is only allowed as the tag field of a union member", node.pos, 'e.g. type Shape = { kind: "circle"; r: double } | ...');
   const { name, args, pos } = node;
+  if (ERROR_TYPES.has(name) && !userTypes.has(name) && !args.length) return ERROR;
   if (name === "Response" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("Response takes no type arguments", pos);
     return RESPONSE;

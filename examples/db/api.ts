@@ -55,7 +55,17 @@ export async function main(): Promise<void> {
     res.json({ served: served });
   });
 
-  // An SQL error rejects the handler's promise: like Express 4, the server stops.
+  // In a try block, the SQL error reaches the catch block with the message of PostgreSQL.
+  app.get("/safe", async (req, res) => {
+    try {
+      await pool.query("SELECT * FROM missing_table");
+      res.send("unreachable");
+    } catch (e) {
+      res.status(500).json({ error: (e as Error).message });
+    }
+  });
+
+  // Without a try, an SQL error rejects the handler's promise: like Express 4, the server stops.
   app.get("/broken", async (req, res) => {
     await pool.query("SELECT * FROM missing_table");
     res.send("unreachable");

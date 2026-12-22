@@ -133,7 +133,7 @@ export interface ThisExpr {
 
 export interface BinaryExpr {
   kind: "BinaryExpr";
-  op: string; // + - * / % == != === !== < > <= >= && || ??
+  op: string; // + - * / % == != === !== < > <= >= && || ?? instanceof (`e instanceof Error`)
   left: Expr;
   right: Expr;
   pos: number;
@@ -225,7 +225,8 @@ export type Stmt =
   | InterfaceDecl
   | ClassDecl
   | ReturnStmt
-  | ({ kind: "ThrowStmt"; message: Expr; pos: number } & Commented)
+  | ThrowStmt
+  | TryStmt
   | IfStmt
   | LoopStmt
   | ForOfStmt
@@ -235,6 +236,33 @@ export type Stmt =
   | UnionDecl
   | SwitchStmt
   | ExprStmt;
+
+/**
+ * `throw new Error(message)` (or TypeError, RangeError, SyntaxError), and `throw e` of a
+ * caught error (`rethrow`: then `message` is the identifier `e`).
+ */
+export interface ThrowStmt extends Commented {
+  kind: "ThrowStmt";
+  message: Expr;
+  /** Class of the new error: "Error", "TypeError"... */
+  name: string;
+  rethrow?: boolean;
+  pos: number;
+}
+
+/**
+ * `try { } catch (e) { }` or `try { } finally { }`: exactly one of `handler` and `finalizer`.
+ * The parser turns try/catch/finally into `try { try { } catch (e) { } } finally { }`.
+ */
+export interface TryStmt extends Commented {
+  kind: "TryStmt";
+  block: Block;
+  /** The error variable of `catch (e)`; absent for `catch { }`. */
+  param?: string;
+  handler?: Block;
+  finalizer?: Block;
+  pos: number;
+}
 
 export interface LoopStmt extends Commented {
   kind: "LoopStmt";

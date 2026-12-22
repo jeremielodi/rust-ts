@@ -1,11 +1,12 @@
 import { unifyTraits } from "./traits.js";
 import { enterGenerics, leaveGenerics } from "./generics.js";
-import type { CallExpr, Expr, Program, Stmt } from "../ast.js";
-import { consumingMethods, fail, mutators, switchCovers, type Ctx, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
+import type { CallExpr, Expr, Program, Stmt, TryStmt } from "../ast.js";
+import { consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
+import { analyzeErrors } from "./errors.js";
 import { callSig, inferType, patternBindingType } from "./expr.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { tagAccess, tagTest, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
-import { I32, PG_CLIENT, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
+import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { isSpawn } from "./threads.js";
 import { arrayFrom } from "./expr.js";
@@ -20,6 +21,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     ctx.writes = new WeakSet();
     ctx.mutated = new WeakSet();
     ctx.consumed = new WeakSet();
+    ctx.errors = newErrorFlow();
     const top: Stmt[] = [];
     for (const item of program.body) {
       if (item.kind === "FnDecl") scan([item.body], ctx.fns.get(item.name));
@@ -34,6 +36,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     scan(top);
     if (unifyTraits(ctx)) changed = true;
   }
+  analyzeErrors(ctx);
 
   function scan(body: Stmt[], sig?: FnSig, cls?: TypeInfo): void {
     const typeParams = sig?.typeParams ?? cls?.typeParams;
@@ -70,6 +73,22 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     const closures: { arrow: Expr; depth: number }[] = [];
     let checking = false;
     const liveOnExit = new Set<object>();
+    // Try blocks being visited, with the callback depth of their code.
+    // `entry`: the variables live at the start of the catch (or finally) block, found by the backward walk.
+    const tries: { node: TryStmt; depth: number; entry: Set<object>; finally: boolean }[] = [];
+    function site(node: object, kind: ErrorSite["kind"], pos: number, callee?: FnSig): void {
+      const inner = tries.at(-1);
+      const target = inner && inner.depth === callbackDepth ? "try" : callbackDepth ? "callback" : "fn";
+      const s: ErrorSite = { node, kind, callee, owner: sig, target, tryNode: target === "try" ? inner!.node : undefined,
+        lexicalTry: tries.length > 0, pos };
+      ctx.errors.sites.push(s);
+      ctx.errors.byNode.set(node, s);
+      // The error jumps to the catch block: what it uses is still needed here.
+      if (target === "try" && kind !== "value") {
+        const entry = inner!.entry;
+        uses.push(live => { for (const b of entry) live.add(b); });
+      }
+    }
     function bind(name: string, ty: Ty, decl: object, param?: ParamInfo) {
       const v = { rustName: name, ty, mutable: true };
       bindings.set(v, { name, decl, param, depth });
@@ -89,6 +108,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "TemplateExpr": e.spans.forEach(span => visit(span.expr)); break;
         case "Identifier": {
           const v = ctx.lookup(e.name);
+          // A function used as a value: its errors would come from a callback.
+          if (!v && ctx.fns.has(e.name) && !ctx.importedFns.has(e.name)) site(e, "value", e.pos, ctx.fns.get(e.name));
           const b = v && bindings.get(v);
           if (!b) return;
           // Values defined before a loop must survive the next iteration.
@@ -175,11 +196,30 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const from = e.kind === "CallExpr" ? arrayFrom(e, ctx) : undefined;
           if (from) markIterated(iterSource(from, ctx), ctx);
           const fn = e.kind === "NewExpr" ? ctx.types.get(e.className)?.ctor : callSig(e, ctx);
+          // Recorded after the arguments: the error happens once they are evaluated.
+          let failing: [ErrorSite["kind"], FnSig?] | undefined;
+          if (e.kind === "NewExpr" && fn) failing = ["method", fn];
+          if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && !ctx.lookup(e.callee.name)) {
+            const name = e.callee.name;
+            const imported = ctx.importedFns.get(name);
+            if (imported?.source === "node:fs/promises" || (name === "fetch" && ctx.unbound(name))) failing = ["builtin"];
+            else if (!imported && ctx.fns.has(name)) failing = ["call", ctx.fns.get(name)];
+          }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
             const { object, property } = e.callee;
             if (callbackDepth && property === "try") fail("propagation is not allowed in an arrow function", e.pos);
             if (checking && property === "try") fail("propagation is not allowed in a contract", e.pos);
             const recvTy = inferType(object, ctx);
+            if ((object.kind === "Identifier" && object.name === "JSON" && ctx.unbound("JSON") && property === "parse") ||
+                (recvTy.name === RESPONSE.name && property === "json") ||
+                ((recvTy.name === PG_POOL.name || recvTy.name === PG_CLIENT.name) && (property === "query" || property === "connect")))
+              failing = ["builtin"];
+            else {
+              const staticOwner = object.kind === "Identifier" && !ctx.lookup(object.name) && ctx.types.has(object.name) ? object.name : undefined;
+              const owner = object.kind === "ThisExpr" ? ctx.currentClass : ctx.types.get(staticOwner ?? recvTy.name);
+              const method = owner?.methods.get(property);
+              if (method) failing = ["method", method];
+            }
             const mut = fn && "receiver" in fn ? fn.receiver === "mut" : mutators.has(property) && recvTy.name !== "Mutex";
             // Joining a thread consumes its handle.
             const consumes = consumingMethods.has(property) || (property === "join" && recvTy.name === "JoinHandle") ||
@@ -234,6 +274,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const call = spawn.call as CallExpr;
             uses.push(live => ctx.spawns.set(call, { live: new Set([...live].map(b => (b as { name: string }).name)), crossing: spawn.crossing }));
           }
+          if (failing) site(e, failing[0], e.pos, failing[1]);
           break;
         }
         case "MatchExpr": {
@@ -299,14 +340,51 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         }
         case "ThrowStmt":
         case "ReturnStmt":
-          if (s.kind === "ThrowStmt") visit(s.message, "ref");
-          else if (s.value) visit(s.value, "owned");
-          if (!armDepth) uses.push(live => {
-            live.clear();
-            for (const b of liveOnExit) live.add(b);
-          });
+          if (s.kind === "ThrowStmt") {
+            visit(s.message, s.rethrow ? "owned" : "ref");
+            site(s, s.rethrow ? "rethrow" : "throw", s.pos);
+          } else if (s.value) visit(s.value, "owned");
+          // A throw caught here goes on in the catch block.
+          if (!armDepth && !(s.kind === "ThrowStmt" && ctx.errors.byNode.get(s)?.target === "try")) {
+            // A return runs the finally blocks around it first.
+            const pending = tries.filter(t => t.finally && t.depth === callbackDepth).map(t => t.entry);
+            uses.push(live => {
+              live.clear();
+              for (const b of liveOnExit) live.add(b);
+              for (const entry of pending) for (const b of entry) live.add(b);
+            });
+          }
           break;
         case "ExprStmt": visit(s.expr); break;
+        case "TryStmt": {
+          // The catch block may run after any part of the try block: what it uses stays alive there.
+          const entry = new Set<object>();
+          tries.push({ node: s, depth: callbackDepth, entry, finally: !!s.finalizer });
+          stmt(s.block);
+          tries.pop();
+          // The walk is backward: the catch or finally block is seen before the try block.
+          const parent = uses;
+          uses = [];
+          ctx.pushScope();
+          if (s.handler && s.param) bind(s.param, ERROR, s);
+          stmt((s.handler ?? s.finalizer)!);
+          ctx.popScope();
+          const clause = uses.reverse();
+          uses = parent;
+          const handled = !!s.handler;
+          uses.push(live => {
+            const start = new Set(live);
+            for (const use of clause) use(start);
+            entry.clear();
+            for (const b of start) entry.add(b);
+            // After a catch block, either path may have run; after a finally block, it always ran.
+            if (!handled) live.clear();
+            for (const b of start) live.add(b);
+          });
+          // After the finally block, the error goes on.
+          if (s.finalizer) site(s, "finally", s.pos);
+          break;
+        }
         case "SwitchStmt": {
           visit(s.subject);
           // `switch (s.kind)`: a case with one label sees the fields of its variant.

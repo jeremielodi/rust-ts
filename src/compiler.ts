@@ -17,12 +17,12 @@ export function compileProject(source: string, file?: string, options: { entryTe
   const program = parse(source, file);
   if (program.imports?.length || program.namespaces?.length) {
     const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly);
-    const runtime = runtimeFiles(project.features, project.ordered);
+    const runtime = runtimeFiles(project.features, project.ordered, project.rust);
     return { ...project, rust: linkRuntime(project.rust, runtime), runtime };
   }
   const testCount = program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
   const ctx = prepare(program);
   const rust = generate(program, { file: file && basename(file) }, ctx);
-  const runtime = runtimeFiles(ctx.features, ctx.iterated);
+  const runtime = runtimeFiles(ctx.features, ctx.iterated, rust);
   return { rust: linkRuntime(rust, runtime), runtime, files: file ? [file] : [], testCount, program, features: ctx.features };
 }
