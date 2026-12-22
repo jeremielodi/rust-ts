@@ -1,8 +1,53 @@
 # rust-ts — Next steps
 
-As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The v0.5 database item is complete: `pg` pools, parameterized queries, transactions and typed rows compile to SQLx. Runtime helpers are emitted as separate modules in `rust_ts/`. Async Express handlers can await pg queries. try/catch/finally catches thrown errors and the errors of JSON.parse, readFile, fetch and pg. WebSocket servers of the `ws` package, attached to the Express server, compile to Axum WebSockets. The last test run passed 807 Vitest tests across 39 files.
+As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The v0.5 database item is complete: `pg` pools, parameterized queries, transactions and typed rows compile to SQLx. Runtime helpers are emitted as separate modules in `rust_ts/`. Async Express handlers can await pg queries. try/catch/finally catches thrown errors and the errors of JSON.parse, readFile, fetch and pg. WebSocket servers of the `ws` package, attached to the Express server, compile to Axum WebSockets. The last test run passed 807 Vitest tests across 39 files. **Next: the [priority gaps](#priority-gaps-found-in-a-real-nodejs-backend) found in a real Node.js backend, before anything else.**
 
 Local modules now support explicit TypeScript namespaces containing functions, including named exports and import aliases. Files without namespaces keep automatic module names. See [the mixed example](examples/modules/namespaces.ts).
+
+## Priority: gaps found in a real Node.js backend
+
+**Decision (2026-12-22, by the user): these gaps come first. rust-ts is not considered good enough until they are covered.** They were found by surveying a real Express + pg backend (a procurement application: 222 JavaScript files, about 56,000 lines, Express 4, pg, Socket.io). Usage counts in that backend are given in parentheses. Each item needs an implementation, Vitest tests and, where behavior is observable, a comparison with Node.js, like the earlier steps. Keep the order unless the user changes it.
+
+### P1 — Real Express application structure
+
+- [ ] `express.Router()`, mounted with `app.use("/api", ...middleware, router)`; routes declared on the router (460 routes).
+- [ ] Handlers given by reference: functions and methods of controller classes (`router.get("/x", authenticate, ctrl.list)`), not only arrows written in place.
+- [ ] Middleware functions `(req, res, next)` with `next()` (37 calls), per route and global, including factories (`hasPermission("MANAGE_BUDGET")` returning a middleware) and early replies (`return res.status(403).json(...)`).
+- [ ] Request data set by a middleware and read by handlers: `req.user` (311 reads). Decide how its type is declared in TypeScript.
+- [ ] `req.query` (154), `req.headers` / `req.get()` (5), `req.path`, `req.method`.
+- [ ] Response headers: `res.setHeader` / `res.set` (83), `res.sendFile`, `express.static`, the catch-all route (`app.get("*", ...)`), `express.urlencoded()`.
+- [ ] Common middleware packages: `helmet`, `express-rate-limit`, `multer` (uploads). Decide which ones are supported natively.
+
+### P2 — Language features used everywhere
+
+- [ ] Async methods in classes: controllers and models are classes whose methods are all `async` (100 classes). The parser refuses them today.
+- [ ] Object spread `{ ...a, b }` (499) and destructuring with defaults (`const { id, name } = req.body`, `filters = {}`) (546).
+- [ ] Optional chaining on objects and `??` (792 and 191): check the cases not covered yet.
+- [ ] `Promise.all` (75), `setTimeout` / `setInterval` (24), `new Promise`.
+- [ ] `Date` (311): `new Date()`, `Date.now()`, `toISOString()`, dates in SQL parameters and JSON replies.
+- [ ] Regular expressions (271): `.test`, `.match`, `.replace(/.../g, ...)`.
+- [ ] `process.env` (148), with `dotenv`.
+- [ ] `Object.keys` / `entries` / `values` / `assign` (233), `Number()` / `parseInt` / `parseFloat` on strings (492), `typeof` checks (84).
+
+### P3 — Dynamic SQL and untyped rows
+
+- [ ] SQL text built step by step (`sql += " AND name ILIKE $" + n`, or the same in a template string) with a parameter array filled by `params.push(...)`. Today the SQL text must be a literal and the parameters an array literal.
+- [ ] Rows returned without a declared type (`SELECT d.*` sent with `res.json`): dynamic JSON values (`serde_json::Value`).
+- [ ] `new pg.Pool({ user, host, database, password, port, max, ... })`, `pool.on("error", ...)`, `types.setTypeParser`, a transaction helper class around `pool.connect()`.
+
+### P4 — Authentication and utilities
+
+- [ ] `jsonwebtoken` (`sign` / `verify`, HS256, expiry), `bcrypt` (hash / compare), `crypto.randomUUID()` and `uuid` v4: map to the Rust crates `jsonwebtoken`, `bcrypt` and `uuid`.
+- [ ] `AsyncLocalStorage` (request context for multi-tenant filtering).
+
+### P5 — Socket.io
+
+- [ ] `socket.io` on the Express server: `io.on("connection")`, `socket.on(event, ...)`, rooms (`socket.join`, `socket.leave`, `io.to(room).emit`), `io.use` authentication middleware, the Socket.io protocol over WebSocket (the `ws` work is its transport). The PostgreSQL adapter (multi-process emits) comes after.
+
+### P6 — JavaScript sources and migration
+
+- [ ] The backend is CommonJS JavaScript without types (`require` 1,152, `module.exports` 255). Decide between converting to TypeScript first and inferring types, as part of `rust-ts migrate` (v0.6).
+- [ ] Packages with no reasonable native equivalent (`puppeteer`, `exceljs`, `handlebars`, `pdfkit`, `nodemailer`, `minio`, AI SDKs, Camunda client) stay on Node.js: design a progressive migration where some routes run natively and the rest stay on Node.js.
 
 ## Known gaps and follow-up work
 
