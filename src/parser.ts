@@ -105,6 +105,12 @@ function typeNode(n: O.TSType): TypeNode {
       if (n.literal.type === "Literal" && typeof n.literal.value === "string") return { kind: "LiteralType", value: n.literal.value, pos };
       return fail(n, "only string literal types are supported, as the tag of a union member", 'e.g. kind: "circle"');
     case "TSUnionType":
+      // `T | undefined` → Option<T>.
+      if (n.types.length === 2 && n.types.some(t => t.type === "TSUndefinedKeyword")) {
+        const value = n.types.find(t => t.type !== "TSUndefinedKeyword")!;
+        if (value.type !== "TSNullKeyword")
+          return { kind: "TypeRef", name: "Option", args: [typeNode(value)], pos };
+      }
       if (n.types.some(t => t.type === "TSNullKeyword" || t.type === "TSUndefinedKeyword"))
         return fail(n, "`null` and `undefined` are not allowed in rust-ts", "for a missing value, use Option<T>");
       if (primitiveUnion(n)) return fail(n, "unions of primitive types are not supported yet", "use an enum, or a union of object types with a tag field");
@@ -697,7 +703,8 @@ class Lowering {
         return { ...call, awaited: true, pos };
       }
       case "Identifier":
-        if (n.name === "undefined") fail(n, "`undefined` is not allowed in rust-ts", "use Option<T>");
+        // `undefined`: the missing value of an Option<T> (`T | undefined`).
+        if (n.name === "undefined") return { kind: "Identifier", name: "None", pos };
         return { kind: "Identifier", name: n.name, pos };
       case "ThisExpression": return { kind: "ThisExpr", pos };
       case "TSNonNullExpression":

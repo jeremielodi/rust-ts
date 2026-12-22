@@ -127,7 +127,7 @@ describe("Express diagnostics", () => {
     ['app.get("/files/*", (req, res) => res.send("a"));', /unsupported route path segment/],
     ['app.post("/u", (req, res) => {\n  const user: User = req.body;\n  res.json(user);\n});', /needs app.use\(express.json\(\)\)/],
     ['app.use(express.json());\napp.post("/u", (req, res) => {\n  const user = req.body;\n  res.send("x");\n});', /req.body needs an explicit type/],
-    ['app.get("/", (req, res) => res.send(req.query.x));', /only req.params.<name> and req.body/],
+    ['app.get("/", (req, res) => res.send(req.ip));', /only req.params.<name> and req.body/],
     ['app.get("/", (req, res) => res.redirect("/a"));', /res.redirect is not supported yet/],
     ['app.get("/", (req, res) => {\n  reply(res);\n});', /the response can only be used to send a reply/],
     ['app.get("/", (req, res) => {\n  return 5;\n});', /a route handler returns no value/],

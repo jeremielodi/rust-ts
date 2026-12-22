@@ -12,6 +12,7 @@ import { collectRouterRoutes, findRouters, handlerOf, type HandlerScope, mountRo
 import { ExpressModules, at, declarationBodies, type ExpressScope, type ModuleReader } from "./expressModules.js";
 import { dropMiddlewareImports, type RequestSource } from "./expressImports.js";
 import { dropUnused, dropUnusedRequest, finishLayers, lowerChain, lowerUse, requestInterface, requestReads, type Layer } from "./expressMiddleware.js";
+import { incomingParam, lowerRequestReads } from "./expressRequest.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
@@ -83,6 +84,10 @@ export interface Route {
   module?: string;
   /** The request set by the layers of the application (`app.use(authenticate)`): its name in the handler. */
   locals?: string;
+  /** The incoming request (`req.query`, `req.path`... in the handler or its middleware): its name in the handler. */
+  incoming?: string;
+  /** The mount path of its router (`app.use("/api", router)`): `req.path` is relative to it. */
+  base?: string;
 }
 
 /**
@@ -90,7 +95,7 @@ export interface Route {
  * `owner` is the file that declares the route: the entry file by default.
  */
 export type AddRoute = (method: Method, path: string, pathPos: number, handler: Expr, s: Stmt, group?: string, owner?: ExpressScope,
-  middleware?: Expr[]) => Route;
+  middleware?: Expr[], base?: string) => Route;
 
 export interface ExpressApp {
   app: string;
@@ -197,10 +202,11 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
 
   collectRouterRoutes(stmts, routers, allowed, removed);
 
-  const addRoute: AddRoute = (method, path, pathPos, handler, s, group, owner = entry, chain = []) => {
+  const addRoute: AddRoute = (method, path, pathPos, handler, s, group, owner = entry, chain = [], base) => {
     const target = at(owner, () => handlerOf(handler, owner));
     const holder = target.scope as ExpressScope;
     const route = at(holder, () => lowerRoute(method, path, pathPos, target.arrow, app, holder, target.name, group, check => at(owner, check)));
+    if (base && base !== "/") route.base = base;
     const before = at(owner, () => lowerChain(chain, route, target.arrow.params[0]?.name, owner, holder, app));
     for (const name of route.shared) holder.used.set(name, [...(holder.used.get(name) ?? []), route]);
     route.fn.comments = [...target.comments ?? [], ...s.comments ?? []];
@@ -408,6 +414,12 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
     : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
 
   const taken = new Set<string>([...reserved, ...collectNames(body)]);
+  const fresh = (base: string) => {
+    let id = base;
+    for (let n = 2; taken.has(id) || taken.has(rustName(id)); n++) id = base + n;
+    taken.add(id);
+    return id;
+  };
   const identifiers = new Map<string, string>();
   for (const name of names) {
     let id = name;
@@ -432,6 +444,10 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
   });
   if (readsBody && !app.middleware.some(m => m.kind === "json"))
     fail("req.body needs app.use(express.json()) before the routes", pos);
+
+  // req.query.search, req.get("X-Id"), req.path: reads of the incoming request.
+  let incoming: string | undefined;
+  lowerRequestReads(body, req, () => incoming ??= fresh("incoming"));
 
   // req.user: a field of the Express augmentation, set by middleware.
   const fields = requestReads(body, req, app.request);
@@ -478,10 +494,12 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
   const params = names.map(name => ({ name: identifiers.get(name)!, type: typeRef("string", pos), pos }));
   for (const name of shared) params.push({ name, type: typeRef("_shared", pos), pos });
   if (res) params.push({ name: res, type: typeRef("express.Response", resParam!.pos), pos: resParam!.pos });
+  if (incoming) params.push(incomingParam(incoming, pos));
   const fn: FnDecl = { kind: "FnDecl", name: fnName, async: !!(arrow as { async?: boolean }).async, params,
     returnType: undefined, body, exported: false, pos: arrow.pos };
   const route: Route = { method, path, axumPath: axumPath(segments, app), params: names.map(n => identifiers.get(n)!),
-    shared: [...shared], res, body: readsBody, fn, ...(group && { group }), ...(holder.app.module && { module: holder.app.module }) };
+    shared: [...shared], res, body: readsBody, fn, ...(group && { group }), ...(holder.app.module && { module: holder.app.module }),
+    ...(incoming && { incoming }) };
   app.routes.push(route);
   holder.app.handlers.set(fn, route);
   if (holder.app !== app) holder.app.routes.push(route);

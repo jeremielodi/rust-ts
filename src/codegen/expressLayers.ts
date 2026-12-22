@@ -21,6 +21,7 @@ import { requireBound } from "./generics.js";
 import { rustStringLiteral } from "./expr.js";
 import { Out, emitBody, imported } from "./stmt.js";
 import { ty, UNIT } from "./types.js";
+import { INCOMING } from "./expressRequest.js";
 
 export function emitLayer(fn: FnDecl, layer: Layer, ctx: Ctx, comments?: Comment[]): string[] {
   const out = new Out();
@@ -41,6 +42,10 @@ export function emitLayer(fn: FnDecl, layer: Layer, ctx: Ctx, comments?: Comment
     out.line(`    if !express_under(request.uri().path(), ${rustStringLiteral(layer.path)}) {`);
     out.line("        return next.run(request).await;");
     out.line("    }");
+  }
+  if (layer.incoming) {
+    out.line(`    let incoming = ExpressIncoming::new(&request, ${rustStringLiteral(layer.path)});`);
+    ctx.declare(layer.incoming, { rustName: "incoming", ty: INCOMING, mutable: false });
   }
   if (req) {
     // The extensions of a request hold Clone values; Default makes the empty request.

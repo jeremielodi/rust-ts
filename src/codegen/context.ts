@@ -180,6 +180,8 @@ export interface VarInfo {
   ty: Ty;
   /** Declared mutable (`let`); `const` → false. */
   mutable: boolean;
+  /** The declaration (LetDecl or ParamInfo), whose writes the ownership pass records in `mutated`. */
+  decl?: object;
 }
 
 const RUST_KEYWORDS = new Set([

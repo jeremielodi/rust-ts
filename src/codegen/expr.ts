@@ -18,6 +18,8 @@ import { iterSource } from "./iteration.js";
 import { emitJoin, emitMutexCall, emitMutexNew, emitSpawn, isMutexNew, isSpawn, isThreadType, mutexNewType, spawnSig, threadMethodSig } from "./threads.js";
 import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, unionVariantOf, varOf } from "./unions.js";
 import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
+import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optional.js";
+import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -136,6 +138,9 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "ConditionalExpr": {
       const a = inferType(e.then, ctx), b = inferType(e.else, ctx);
       if (isFloat(b) && isInt(a) && e.then.kind === "Literal") return b;
+      // `flag ? "yes" : undefined` → Option<String>.
+      if (a.name === "Option" && !isKnown(innerOf(a)) && isKnown(b) && b.name !== "Option") return ty("Option", b);
+      if (b.name === "Option" && !isKnown(innerOf(b)) && isKnown(a) && a.name !== "Option") return ty("Option", a);
       return fullyKnown(a) || !isKnown(b) ? a : b;
     }
     case "BinaryExpr": {
@@ -168,7 +173,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "MemberExpr":
       return memberType(e, ctx);
     case "CallExpr":
-      return callSig(e, ctx)?.ret ?? UNKNOWN;
+      return requestReadType(e) ?? callSig(e, ctx)?.ret ?? UNKNOWN;
   }
 }
 
@@ -359,6 +364,9 @@ function checkEnumValue(e: Expr, expected: Ty, ctx: Ctx): void {
 // A value context consumes its operand. Reads, receivers and formatting borrow it.
 export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (e.kind === "ConditionalExpr") return emitExpr(e, ctx, expected);
+  // `T | undefined` expected: `undefined` → None, a value → Some(value).
+  const optional = expected?.name === "Option" ? emitOptional(e, expected, ctx, inferType(e, ctx), inner => emitOwned(e, ctx, inner)) : undefined;
+  if (optional) return optional;
   if (expected && isKnown(expected)) checkEnumValue(e, expected, ctx);
   // A named member where its union is expected: `Shape::Rect(rect)`.
   const union = expected && ctx.types.get(expected.name)?.unionInfo ? ctx.types.get(expected.name) : undefined;
@@ -381,6 +389,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   }
   const code = emitExpr(e, ctx, expected);
   const actual = inferType(e, ctx);
+  if (borrowedRead(e)) return code + ".to_owned()";
   if (isCopy(actual)) return code;
   function cloneValue(): string {
     requireBound(actual, "Clone", ctx);
@@ -480,7 +489,9 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (isKnown(condition) && condition.name !== "bool") fail("a ternary condition must be boolean", e.test.pos);
       const t = expected && isKnown(expected) ? expected : inferType(e, ctx);
       const branch = (v: Expr) => {
-        if (isKnown(t) && v.kind !== "ConditionalExpr") checkFieldValue(v, t, "ternary branch", ctx);
+        // A value where an Option is expected: Some(value).
+        const vt = t.name === "Option" && !isNone(v, ctx) && inferType(v, ctx).name !== "Option" ? innerOf(t) : t;
+        if (isKnown(t) && v.kind !== "ConditionalExpr") checkFieldValue(v, vt, "ternary branch", ctx);
         return emitOwned(v, ctx, t);
       };
       return `if ${emitExpr(e.test, ctx)} { ${branch(e.then)} } else { ${branch(e.else)} }`;
@@ -571,7 +582,8 @@ function emitFieldValue(value: Expr, field: FieldInfo, label: string, ctx: Ctx):
   // A copied optional property already has its outer Option wrapper.
   const optionalSource = value.kind === "MemberExpr" &&
     ctx.types.get(inferType(value.object, ctx).name)?.fields.get(value.property)?.optional;
-  const optionValue = field.boxedLink && inferType(value, ctx).name === "Option";
+  // `label: undefined`, `label: name` (`name: string | undefined`): already an Option.
+  const optionValue = inferType(value, ctx).name === "Option" && (field.boxedLink || (field.optional && innerOf(field.ty).name !== "Option"));
   const wrapSome = field.optional && !optionalSource && !optionValue;
   const expected = wrapSome ? innerOf(field.ty) : field.ty;
   checkFieldValue(value, expected, label, ctx);
@@ -692,6 +704,13 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   if (e.op === "??") return emitCoalesce(e.left, e.right, ctx);
   if (e.op === "instanceof") return emitInstanceof(e, ctx);
+  // `x === undefined` → `x.is_none()`
+  const none = emitNoneTest(e, ctx, x => wrap(x, ctx, ATOM), x => inferType(x, ctx));
+  if (none) return none;
+  // `format === "csv"` with `format: string | undefined` → `format.as_deref() == Some("csv")`
+  const compared = emitOptionalCompare(e, x => wrap(x, ctx, ATOM), x => inferType(x, ctx),
+    x => x.kind === "Literal" && x.litKind === "string" ? rustStringLiteral(String(x.value)) : emitExpr(x, ctx));
+  if (compared) return compared;
   // `s.kind === "circle"` → `matches!(s, Shape::Circle { .. })`
   const test = tagTest(e, ctx);
   if (test) return `${test.negated ? "!" : ""}matches!(${emitExpr(test.access.object, ctx)}, ${plainPattern(test.access.name, test.variant)})`;
@@ -849,6 +868,9 @@ const STRING_METHODS: Record<string, (recv: string) => string> = {
   trim: (r) => `${r}.trim().to_string()`,
 };
 
+/** s.startsWith(t), s.endsWith(t), s.includes(t) → the str methods. */
+const STRING_TESTS: Record<string, string> = { startsWith: "starts_with", endsWith: "ends_with", includes: "contains" };
+
 /** Signature of the called function/method, when known. */
 // Resolve the lexical binding before considering any prelude operation.
 // Ownership analysis and emission share the original signature object.
@@ -936,6 +958,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   }
   if (isString(recvTy)) {
     if (["split", "chars"].includes(c.property)) return { params: [], ret: ty("Vec", STRING) };
+    if (Object.hasOwn(STRING_TESTS, c.property)) return { params: [], ret: BOOL };
     if (Object.hasOwn(STRING_METHODS, c.property) || ["toString", "slice", "charAt"].includes(c.property))
       return { params: [], ret: STRING };
   }
@@ -951,7 +974,7 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
   return sig.params.map((p, i) => {
     const a = args[i];
     if (!a || (a.kind === "Identifier" && a.name === "undefined" && !ctx.lookup(a.name))) {
-      if (!p.input) fail("missing required argument " + p.name, a?.pos ?? pos);
+      if (!p.input && (!a || p.ty.name !== "Option")) fail("missing required argument " + p.name, a?.pos ?? pos);
       return "None";
     }
     if (p.input) {
@@ -1094,6 +1117,9 @@ function requireSerializable(t: Ty, ctx: Ctx, pos: number): void {
 
 function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
   const c = e.callee;
+  // req.query.search as string | undefined → incoming.query("search")
+  const read = emitRequestRead(e, ctx, rustStringLiteral);
+  if (read) return read;
   // const user: User = req.body; → the JSON body decoded by Serde, or Express's 400 page.
   if (ctx.express?.bodies.has(e)) {
     if (!expected || !isKnown(expected)) fail("req.body needs an explicit type", e.pos, "const user: User = req.body;");
@@ -1296,6 +1322,14 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
       return emitStringOperation(e, c.property, recv, ctx);
     const mapped = Object.hasOwn(STRING_METHODS, c.property) ? STRING_METHODS[c.property] : undefined;
     if (mapped && e.args.length === 0) return mapped(recv);
+    // s.startsWith("Bearer ") → s.starts_with("Bearer ")
+    if (Object.hasOwn(STRING_TESTS, c.property)) {
+      const [text] = e.args;
+      if (e.args.length !== 1 || !text || !isString(inferType(text, ctx)))
+        fail(`${c.property} expects one string`, e.pos, e.args.length > 1 ? "the position argument is not supported yet: slice the string first" : undefined);
+      const arg = text.kind === "Literal" ? rustStringLiteral(String(text.value)) : asStr(text, wrap(text, ctx, UNARY), ctx);
+      return `${recv}.${STRING_TESTS[c.property]}(${arg})`;
+    }
   }
 
   if (objTy.name === "Option" || objTy.name === "Result") return emitWrapperMethod(e, c, objTy, recv, ctx);

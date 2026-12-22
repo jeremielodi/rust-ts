@@ -306,6 +306,8 @@ export function compileModules(source: string, file: string, program: Program, e
         unit.ctx.express = handlers;
         unit.ctx.features.add("http");
       }
+      // The entry file imports the runtime types it names; a module, those it names.
+      if (!entry) unit.ctx.lazyUses.set("ExpressIncoming", "use crate::rust_ts::express::ExpressIncoming;");
       for (const ns of unit.program.namespaces ?? []) {
         if (unit.ctx.namespaces.has(ns.name) || unit.ctx.fns.has(ns.name) || unit.ctx.types.has(ns.name) ||
             unit.program.body.some(s => "name" in s && s.name === ns.name))

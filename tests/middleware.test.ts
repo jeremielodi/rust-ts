@@ -118,8 +118,8 @@ describe("Express middleware: errors", () => {
   });
 
   it("reads only the fields of the augmentation", () => {
-    fails('app.get("/", (req, res, next) => {\n  console.log(req.path);\n  next();\n}, (req, res) => res.send("ok"));', USER, /only reads and sets the fields of the Request augmentation/);
-    fails('app.get("/", (req, res, next) => {\n  console.log(req.path);\n  next();\n}, (req, res) => res.send("ok"));', "", /declare the fields that middleware sets on the request/);
+    fails('app.get("/", (req, res, next) => {\n  console.log(req.ip);\n  next();\n}, (req, res) => res.send("ok"));', USER, /only reads and sets the fields of the Request augmentation/);
+    fails('app.get("/", (req, res, next) => {\n  console.log(req.ip);\n  next();\n}, (req, res) => res.send("ok"));', "", /declare the fields that middleware sets on the request/);
   });
 
   it("checks the augmentation", () => {

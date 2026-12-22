@@ -101,6 +101,8 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   }
   // Response parameter of an Express route handler (see express.ts).
   if (name === "express.Response" && !userTypes.has(name)) return ty("crate::ExpressResponse");
+  // The request read by handlers and middleware (req.query, req.path...: see expressRequest.ts).
+  if (name === "express.Incoming" && !userTypes.has(name)) return ty("ExpressIncoming");
   // Request, Response and NextFunction imported from express (renamed by express.ts).
   if (name.startsWith("express:"))
     throw new CompileError(`the Express ${name.slice(8)} type can only annotate a route handler parameter`, pos,

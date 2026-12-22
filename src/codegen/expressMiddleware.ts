@@ -15,6 +15,7 @@ import { RESPONSE_METHODS, collectNames, declaredNames, isResponseReceiver, send
 import { at, type ExpressScope, type ModuleReader } from "./expressModules.js";
 import { callable, findAugmentation } from "./expressImports.js";
 import { CompileError } from "../diagnostics.js";
+import { incomingParam, lowerRequestReads } from "./expressRequest.js";
 
 const SHAPES = "a function (req, res, next), an arrow written in place, or a factory called with literal arguments: requireRole(\"admin\")";
 const AUGMENTATION = "declare global { namespace Express { interface Request { user?: User } } }";
@@ -28,6 +29,8 @@ interface Lowered {
   factory?: number;
   req: boolean;
   res: boolean;
+  /** It reads the incoming request (`req.path`, `req.get("X-Id")`), its first parameter after the factory's. */
+  incoming: boolean;
   /** The file that declares it. */
   scope: ExpressScope;
 }
@@ -97,6 +100,8 @@ export interface Layer {
   path: string;
   /** The request and the response of the layer function, when its middleware use them. */
   req?: string;
+  /** The incoming request, when its middleware read it (`req.path`, `req.get(...)`). */
+  incoming?: string;
   res?: string;
 }
 
@@ -139,11 +144,12 @@ function requestInModule(app: ExpressApp, scope: ExpressScope, pos: number): voi
 }
 
 /** `if (!authenticate(req, res)) { return; }` for each step. Returns whether one is async. */
-function callSteps(steps: Step[], req: string | undefined, res: string | undefined, out: Stmt[]): boolean {
+function callSteps(steps: Step[], incoming: string | undefined, req: string | undefined, res: string | undefined, out: Stmt[]): boolean {
   let async = false;
   for (const step of steps) {
     const { fn } = step.lowered;
     const args: Expr[] = [...step.args];
+    if (step.lowered.incoming) args.push({ kind: "Identifier", name: incoming!, pos: step.pos });
     if (step.lowered.req) args.push({ kind: "Identifier", name: req!, pos: step.pos });
     if (step.lowered.res) args.push({ kind: "Identifier", name: res!, pos: step.pos });
     const call: CallExpr = { kind: "CallExpr", callee: { kind: "Identifier", name: step.callee, pos: step.pos }, args, pos: step.pos,
@@ -193,7 +199,11 @@ export function lowerChain(chain: Expr[], route: Route, reqName: string | undefi
     prologues.set(route, decl);
     prologue.push(decl);
   }
-  if (callSteps(steps, req, route.res, prologue)) route.fn.async = true;
+  if (steps.some(s => s.lowered.incoming) && !route.incoming) {
+    route.incoming = fresh("incoming");
+    route.fn.params.push(incomingParam(route.incoming, pos));
+  }
+  if (callSteps(steps, route.incoming, req, route.res, prologue)) route.fn.async = true;
   body.body.unshift(...prologue);
   return created;
 }
@@ -225,6 +235,10 @@ export function lowerUse(path: string, chain: Expr[], pos: number, owner: Expres
   reserved.add(name);
   const layer: Layer = { path };
   const params: Param[] = [];
+  if (steps.some(s => s.lowered.incoming)) {
+    layer.incoming = "incoming";
+    params.push(incomingParam("incoming", pos));
+  }
   if (steps.some(s => s.lowered.req)) {
     requests.add(app);
     app.request!.requestDefault = true;
@@ -236,7 +250,7 @@ export function lowerUse(path: string, chain: Expr[], pos: number, owner: Expres
     params.push({ name: "res", type: typeRef("express.Response", pos), pos });
   }
   const body: Stmt[] = [];
-  const async = callSteps(steps, layer.req, layer.res, body);
+  const async = callSteps(steps, layer.incoming, layer.req, layer.res, body);
   const fn: FnDecl = { kind: "FnDecl", name, params, returnType: undefined, body: { kind: "Block", body, pos }, exported: false, pos,
     ...(async && { async: true }) };
   (app.layers ??= new Map()).set(fn, layer);
@@ -334,6 +348,16 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
   const body: Block = arrow.body.kind === "Block" ? arrow.body
     : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
 
+  // req.path, req.get("Authorization"): reads of the incoming request.
+  const names = new Set([...collectNames(body), ...factory.map(p => p.name), ...arrow.params.map(p => p.name)]);
+  let incoming: string | undefined;
+  lowerRequestReads(body, req, () => {
+    if (incoming) return incoming;
+    incoming = "incoming";
+    for (let n = 2; names.has(incoming) || names.has(rustName(incoming)); n++) incoming = "incoming" + n;
+    return incoming;
+  });
+
   // What the middleware can use: the fields of the request, the reply, next().
   const reads = requestReads(body, req, app.request);
   const local = declaredNames(body.body);
@@ -372,6 +396,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
   if (!ends(body.body)) body.body.push(returns(false, body.pos));
 
   const params: Param[] = [...factory];
+  if (incoming) params.push(incomingParam(incoming, arrow.pos));
   if (usesReq) params.push({ name: req!, type: typeRef(app.request!.name, reqParam!.pos), pos: reqParam!.pos });
   if (usesRes) params.push({ name: res!, type: typeRef("express.Response", resParam!.pos), pos: resParam!.pos });
   const isAsync = !!arrow.async;
@@ -388,7 +413,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
       ...(isAsync && { async: true }), comments: source.comments };
     source.comments = undefined;
   }
-  return { fn, ...(fromFactory && { factory: factory.length }), req: usesReq, res: usesRes, scope: owner };
+  return { fn, ...(fromFactory && { factory: factory.length }), req: usesReq, res: usesRes, incoming: !!incoming, scope: owner };
 }
 
 /**

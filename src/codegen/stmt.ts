@@ -20,6 +20,8 @@ import { WS_CLIENT, WS_EVENTS } from "./ws.js";
 import { emitClosure } from "./expr.js";
 import { emitLayer } from "./expressLayers.js";
 import { recordResult } from "./postgres.js";
+import { absentGuard, noneTest, presentBranch } from "./optional.js";
+import { INCOMING } from "./expressRequest.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
@@ -200,7 +202,8 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       ctx.declare(p.name, { ty: t, rustName: rustName(p.name), mutable: true });
       return p.optional || p.defaultValue
         ? { name: p.name, ty: t, input, defaultValue: p.defaultValue, mode: "owned" }
-        : { name: p.name, ty: t };
+        // `name: string | undefined`: owned like an optional parameter.
+        : t.name === "Option" ? { name: p.name, ty: t, mode: "owned" } : { name: p.name, ty: t };
     });
     ctx.popScope();
     return { params: result, ret: ret ? resolveType(ret, names) : UNIT };
@@ -382,7 +385,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
 function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
   const { ty: t, mode } = param;
   const rn = rustName(name);
-  ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode });
+  ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode, decl: param });
   if (param.input) {
     const mut = !param.defaultValue && ctx.mutated.has(param) ? "mut " : "";
     return `${mut}${rn}: Option<${renderType(param.input, ctx.uses)}>`;
@@ -400,17 +403,17 @@ function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
  */
 function emitLetElse(s: LetDecl, ret: Ty, out: Out, ctx: Ctx): boolean {
   const guard = ctx.following.get(s)?.[0];
-  if (s.pattern || s.type || !s.init || guard?.kind !== "IfStmt" || guard.else) return false;
-  const test = guard.test;
-  if (test.kind !== "UnaryExpr" || test.op !== "!" || test.operand.kind !== "Identifier" || test.operand.name !== s.name) return false;
-  const t = inferType(s.init, ctx);
+  const declared = s.type?.kind === "TypeRef" && s.type.name === "Option";
+  if (s.pattern || (s.type && !declared) || !s.init || guard?.kind !== "IfStmt" || guard.else) return false;
+  if (guardedName(guard.test) !== s.name) return false;
+  const t = declared ? resolveType(s.type!, ctx.types) : inferType(s.init, ctx);
   if (t.name !== "Option") return false;
   const body = guard.then.kind === "Block" ? guard.then.body : [guard.then];
   if (!alwaysReturns(body, ctx) && body.at(-1)?.kind !== "LoopControl")
     fail(`after if (!${s.name}), the block must leave: return, throw, break or continue`, guard.pos);
   const name = rustName(s.name);
-  out.line(`let Some(${s.mutable && ctx.mutated.has(s) ? "mut " : ""}${name}) = ${emitExpr(s.init, ctx, t)} else {`);
   out.comments(guard.comments);
+  out.line(`let Some(${s.mutable && ctx.mutated.has(s) ? "mut " : ""}${name}) = ${declared ? emitOwned(s.init, ctx, t) : emitExpr(s.init, ctx, t)} else {`);
   emitBlockBody(guard.then, ret, out, ctx);
   out.line("};");
   out.comments(guard.after);
@@ -464,6 +467,12 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
     const t = renderType(param.ty, ctx.uses);
     args.push(`ExpressLocals(${ctx.mutated.has(param) ? "mut " : ""}${rn}): ExpressLocals<${t}>`);
   }
+  // req.query, req.path, req.get(...): ExpressIncoming, under the mount path of the router.
+  const incoming = route.incoming && rustName(route.incoming);
+  if (incoming) {
+    ctx.declare(route.incoming!, { rustName: incoming, ty: INCOMING, mutable: false });
+    args.push(`${incoming}: ExpressIncoming`);
+  }
   if (route.body) {
     app.bodyVar = ctx.freshName("body", [...route.shared.map(rustName), ...(route.res ? [rustName(route.res)] : [])]);
     args.push(`${app.bodyVar}: ExpressBody`);
@@ -475,6 +484,7 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
     if (route.locals) ctx.uses.add("use crate::rust_ts::express::ExpressLocals;");
   }
   out.line(`${app.module ? "pub(crate) " : ""}async fn ${rustName(fn.name)}(${args.join(", ")}) -> ExpressResponse {`);
+  if (incoming && route.base) out.line(`    let ${incoming} = ${incoming}.under(${rustStringLiteral(route.base)});`);
   // A handler without await runs whole, as in Node: its shared variables stay locked.
   // With awaits, lockShared locks them between two awaits.
   const waits = hasAwait(fn.body.body);
@@ -709,8 +719,14 @@ const hasAwait = (stmts: Stmt[]) => {
 /** `const x = f(); if (!x) { ... }`: the `if` is emitted with the declaration (let-else). */
 function letElsePartner(s: Stmt, ctx: Ctx): Stmt | undefined {
   const next = s.kind === "LetDecl" ? ctx.following.get(s)?.[0] : undefined;
-  return next?.kind === "IfStmt" && !next.else && next.test.kind === "UnaryExpr" && next.test.op === "!" &&
-    next.test.operand.kind === "Identifier" && next.test.operand.name === (s as LetDecl).name ? next : undefined;
+  return next?.kind === "IfStmt" && !next.else && guardedName(next.test) === (s as LetDecl).name ? next : undefined;
+}
+
+/** `!x` or `x === undefined`: the variable a let-else guard tests. */
+function guardedName(test: Expr): string | undefined {
+  if (test.kind === "UnaryExpr" && test.op === "!" && test.operand.kind === "Identifier") return test.operand.name;
+  const none = noneTest(test);
+  return none && !none.present && none.subject.kind === "Identifier" ? none.subject.name : undefined;
 }
 
 /** Shared variables used by statements, in declaration order. */
@@ -1017,13 +1033,24 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
         fail("`return` in the middle of a match arm", s.pos, "in an arm, only a `return` on the last line is allowed: it gives the arm's value");
       }
       if (!s.value) {
-        if (ret.name !== "()") fail(`missing return value (type \`${renderType(ret)}\`)`, s.pos);
-        out.line(returnCode(undefined, ctx));
+        if (ret.name === "Option") out.line(returnCode("None", ctx));
+        else if (ret.name !== "()") fail(`missing return value (type \`${renderType(ret)}\`)`, s.pos);
+        else out.line(returnCode(undefined, ctx));
       } else out.line(returnCode(emitReturnValue(s.value, ret, s.pos, ctx), ctx));
       return;
-    case "IfStmt":
+    case "IfStmt": {
+      // `if (x === undefined) { return; }` → `let Some(x) = x else { return; };`
+      const guard = absentGuard(s, ctx, body => alwaysReturns(body, ctx) || body.at(-1)?.kind === "LoopControl", e => emitExpr(e, ctx));
+      if (guard) {
+        out.line(guard.head);
+        emitBlockBody(s.then, ret, out, ctx);
+        out.line("};");
+        guard.declare();
+        return;
+      }
       emitIf(s, ret, out, ctx, "if");
       return;
+    }
     case "Block":
       out.line("{");
       emitBlockBody(s, ret, out, ctx);
@@ -1560,11 +1587,19 @@ function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keywo
   }
   // `if (s.kind === "circle")` → `if let Shape::Circle { r, .. } = &s`: `s` is narrowed in the branch.
   const test = tagTest(s.test, ctx);
+  const present = presentBranch(s, ctx);
   if (test && !test.negated && test.access.object.kind === "Identifier") {
     const mutable = writesTo(test.access.object, [s.then], ctx);
     const arm = narrowArm(test.access, test.variant, [s.then], mutable, ctx);
     out.line(`${keyword} let ${arm.pattern} = ${subjectCode(test.access.object, mutable, ctx)} {`);
     withNarrowing(arm.narrowing, ctx, () => emitBlockBody(s.then, ret, out, ctx));
+  } else if (present) {
+    // `if (x !== undefined)` → `if let Some(x) = x`: `x` holds the value in the branch.
+    out.line(`${keyword} ${present.head} {`);
+    ctx.pushScope();
+    present.declare();
+    emitBlockBody(s.then, ret, out, ctx);
+    ctx.popScope();
   } else {
     out.line(`${keyword} ${emitExpr(s.test, ctx)} {`);
     emitBlockBody(s.then, ret, out, ctx);
@@ -1616,7 +1651,7 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
   const mut = ((s.mutable || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
-  ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable });
+  ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
   const annotation = shown && shown.name !== "Fn" ? `: ${renderType(shown, ctx.uses)}` : "";

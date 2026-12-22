@@ -108,7 +108,7 @@ export function mountRouter(call: CallExpr, s: Stmt, routerOf: (name: string) =>
   allowed.add(mounted!);
   router.routes.forEach((r, n) => {
     const path = (scope.at ?? (check => check()))(() => joinPath(base, r.path, r.pathPos));
-    const route = addRoute(r.method, path, r.pathPos, r.handler, r.stmt, name, scope as ExpressScope, r.chain);
+    const route = addRoute(r.method, path, r.pathPos, r.handler, r.stmt, name, scope as ExpressScope, r.chain, base);
     if (n === 0) {
       const comments = [...router.decl.comments ?? [], ...router.decl.after ?? [], ...s.comments ?? []];
       if (comments.length) route.mountComments = comments;

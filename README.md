@@ -633,6 +633,58 @@ mod profile {
 
 Voir [office](examples/http/office/server.ts), comparé à Node.js par `tests/middlewareModules.test.ts`.
 
+#### Lire la requête
+
+```ts
+function authenticate(req: Request, res: Response, next: NextFunction): void {
+  if (req.path === "/health") {
+    return next();
+  }
+  const header = req.headers.authorization;
+  if (header === undefined || !header.startsWith("Bearer ")) {
+    res.status(401).json({ message: "Missing token" });
+    return;
+  }
+  req.client = { token: header.slice(7) };
+  next();
+}
+
+api.get("/products", (req, res) => {
+  const search = (req.query.search as string | undefined) ?? "";
+  const format = req.query.format === "csv" ? "csv" : "json";
+  const agent = req.get("User-Agent") ?? "unknown";
+  // ...
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+fn authenticate(incoming: &ExpressIncoming, req: &mut ExpressRequest, res: &mut crate::ExpressResponse) -> bool {
+    if incoming.path() == "/health" {
+        return true;
+    }
+    let header = incoming.header("authorization");
+    let Some(header) = header.filter(|header| header.starts_with("Bearer ")) else {
+        res.status(401).json(&serde_json::json!({ "message": "Missing token" }));
+        return false;
+    };
+    // ...
+}
+
+async fn get_api_products(ExpressLocals(req): ExpressLocals<ExpressRequest>, incoming: ExpressIncoming) -> ExpressResponse {
+    let incoming = incoming.under("/api");
+    let search = match incoming.query("search") { Some(value) => value, None => String::from("") };
+    let format = if incoming.query("format").as_deref() == Some("csv") { /* ... */ };
+```
+
+- `req.query.nom` (ou `req.query["nom"]`) se lit avec un cast, comme l’exige TypeScript : `req.query.page as string | undefined` donne une `Option<String>`, à compléter par `?? "1"`. Sans cast, seule la comparaison à une chaîne est acceptée (`req.query.format === "csv"`). La valeur est décodée comme Express (`+` devient une espace, `%C3%A9` devient `é`, un `%` invalide laisse le texte tel quel). Quand une clé est répétée (`?a=1&a=2`), Node.js donne un tableau que le cast cache ; le serveur natif prend la première valeur. Les clés à crochets (`a[b]=1`) ne sont pas décodées en objets.
+- `req.headers.authorization`, `req.headers["x-tenant"]`, `req.get("User-Agent")` et `req.header(...)` donnent une `Option<String>`, sans distinction de casse. Les valeurs répétées sont jointes comme Node.js (`, `, `; ` pour `cookie`, la première pour les en-têtes qui ne se répètent pas comme `authorization`), et `req.get` confond `referer` et `referrer`.
+- `req.path`, `req.url`, `req.originalUrl` et `req.method` sont des chaînes. Comme dans Express, `req.path` et `req.url` sont relatifs au chemin de montage du router ou du middleware (`/api`), et `req.originalUrl` reste l’URL reçue.
+- Le handler reçoit ces données avec l’extracteur `ExpressIncoming`, les couches de `app.use` le construisent, et les middleware qui les lisent l’empruntent (`&ExpressIncoming`). Les autres propriétés (`req.ip`, `req.cookies`, `req.baseUrl`) et la déstructuration `const { page } = req.query` ne sont pas encore prises en charge.
+
+Voir [request.ts](examples/http/request.ts), comparé à Node.js par `tests/request.test.ts`.
+
 ### WebSockets avec ws
 
 ```ts
@@ -734,7 +786,7 @@ Une construction reconnue par Oxc doit encore avoir une traduction Rust pour êt
 
 - Types précis via [prelude/rust-ts.d.ts](prelude/rust-ts.d.ts) : `int` (= `number`, i32), `long`, `double`, `float`, `i64`, `u8`...
 - `let` = modifiable, `const` = immuable ; `export` = public ; `function main(): int` = code de sortie.
-- Le compilateur refuse `null`, `any` et l’héritage de classes. Il accepte `undefined` uniquement pour sauter un argument facultatif ou doté d’une valeur par défaut.
+- Le compilateur refuse `null`, `any` et l’héritage de classes. `undefined` est la valeur absente d’une `Option` : `T | undefined` s’écrit comme en TypeScript (voir [Valeurs optionnelles](#valeurs-optionnelles)), et `undefined` saute aussi un argument facultatif ou doté d’une valeur par défaut.
 - `Option` / `Result` (`Some`, `None`, `Ok`, `Err`), `match(valeur, { Ok: (v) => ..., Err: (e) => ... })`, propagation `f().try()` (→ `?`).
 - Les commentaires du `.ts` sont conservés dans le `.rs` (`/** */` reste un commentaire de doc sur les fonctions, structs, champs et méthodes).
 - Une interface de champs produit une structure. Une interface de méthodes produit un trait que les classes déclarent avec `implements`. Le compilateur vérifie les signatures et les accès aux membres privés.
@@ -762,6 +814,59 @@ console.log(price(12, undefined, 15)); // 0
 Les fonctions, méthodes et constructeurs acceptent des paramètres facultatifs et des valeurs par défaut. Un paramètre comme `discount?: int` devient un `Option<i32>`. Pour `count = 1`, la fonction calcule le défaut seulement si l’argument manque. Les défauts peuvent utiliser les paramètres précédents et sont évalués avant les contrats. Une valeur fournie comme `0` ou `false` reste inchangée.
 
 Le ternaire exige un booléen et évalue uniquement la branche choisie. Hors d'un bloc `try`, `throw new Error(message)` produit un `panic!` Rust et arrête le programme. Pour une erreur que l’appelant doit traiter, utilise `Result<T, E>` ou `try/catch`. Voir [defaults.ts](examples/defaults.ts).
+
+### Valeurs optionnelles
+
+```ts
+function emailOf(contacts: Contact[], name: string): string | undefined {
+  for (const c of contacts) {
+    if (c.name === name) {
+      return c.email;
+    }
+  }
+  return undefined;
+}
+
+function describe(name: string, email: string | undefined): string {
+  if (email !== undefined) {
+    return `${name} <${email}>`;
+  }
+  return `${name} (no email)`;
+}
+
+function loudEmail(contacts: Contact[], name: string): string {
+  const email = emailOf(contacts, name);
+  if (email === undefined) {
+    return "unknown";
+  }
+  return email.toUpperCase();
+}
+```
+
+Rust généré (extrait) :
+
+```rust
+fn describe(name: &str, email: Option<String>) -> String {
+    if let Some(email) = email.as_deref() {
+        return format!("{name} <{email}>");
+    }
+    format!("{name} (no email)")
+}
+
+fn loud_email(contacts: &Vec<Contact>, name: &str) -> String {
+    let Some(email) = email_of(contacts, name) else {
+        return String::from("unknown");
+    };
+    email.to_uppercase()
+}
+```
+
+- `T | undefined` devient `Option<T>`, pour une variable, un paramètre, un champ ou un type de retour. Là où une `Option` est attendue, une valeur devient `Some(valeur)` et `undefined` (ou `return;`) devient `None`, y compris dans un ternaire (`flag ? "yes" : undefined`) et dans un champ facultatif. Un paramètre `x: T | undefined` se passe par valeur, comme `x?: T`.
+- `x === undefined` et `x !== undefined` deviennent `x.is_none()` et `x.is_some()`. Comparer à `undefined` une valeur qui n’est pas optionnelle est refusé.
+- Comme TypeScript, un test rétrécit le type d’une variable locale : dans `if (x !== undefined) { ... }` (aussi en `else if`), `x` est la valeur elle-même (`if let Some(x) = x`), et après `if (x === undefined) { return ...; }` elle l’est dans la suite du bloc (`let Some(x) = x else { ... };`). Le bloc doit sortir (`return`, `throw`, `break` ou `continue`). Une variable modifiée n’est pas rétrécie.
+- `T | null`, les unions plus larges (`string | int | undefined`) et la véracité d’une valeur optionnelle (`if (x)`, `x || ""`) ne sont pas encore pris en charge : utilise `x !== undefined` et `x ?? défaut`.
+
+Voir [optional.ts](examples/optional.ts), comparé à Node.js par `tests/optional.test.ts`.
 
 ### Erreurs et try/catch
 
@@ -840,6 +945,7 @@ Dans [conversions.ts](examples/conversions.ts), `"é🌍!".length` vaut 4 unité
 
 - `split(séparateur, limite)` accepte un séparateur texte et une limite facultative. Il conserve les champs vides.
 - `slice(début, fin)` utilise des indices UTF-16, accepte les indices négatifs et exclut la borne de fin. `"é🌍!".slice(1, -1)` renvoie `"🌍"`.
+- `startsWith(texte)`, `endsWith(texte)` et `includes(texte)` deviennent `starts_with`, `ends_with` et `contains`. L’argument de position n’est pas encore pris en charge.
 - `charAt(i)` renvoie une unité UTF-16 ou une chaîne vide hors limites. Quand `charAt`, `slice` ou `split("")` isolent la moitié d’une paire de substituts, Rust la remplace par `�`. Utilise `chars()` pour conserver chaque valeur scalaire entière.
 
 ## Boucles et tableaux
