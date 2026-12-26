@@ -46,7 +46,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "promise", about: "Promise.all, the promises run together on one task", code: (_, __, rust) => promiseRuntime(rust) },
   { name: "timers", about: "setTimeout and setInterval on Tokio tasks", code: (_, __, rust) => timersRuntime(rust) },
   { name: "date", about: "Date: the calendar, the ISO format and the local time zone", code: (features, _, rust) =>
-    dateRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },
+    dateRuntime(rust, features.has("json") || features.has("http") || features.has("serde"), features.has("postgres")) },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: features => features.has("postgres") ? pgRuntime : undefined },
   { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
 ];

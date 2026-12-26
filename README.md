@@ -1295,14 +1295,54 @@ export async function main(): Promise<void> {
 Le même fichier tourne sous Node.js avec le vrai paquet [pg](https://node-postgres.com) (`node --import tsx examples/db/run.mjs examples/db/users.ts <url>`). Il se compile aussi vers [SQLx](https://github.com/launchbadge/sqlx) : `rust-ts run examples/db/users.ts -- <url>`.
 
 - `new pg.Pool({ connectionString })` devient un `sqlx::PgPool` paresseux, qui se connecte à la première requête comme pg. `await pool.end()` ferme le pool.
-- `await pool.query(sql, [a, b])` envoie une requête préparée avec des paramètres `$1`, `$2`. Le texte SQL doit être un littéral, et les paramètres un tableau littéral de nombres, de chaînes, de booléens ou de leurs `Option` (`NULL` pour `None`). Le compilateur vérifie que le nombre de paramètres correspond. Sans paramètres, la requête passe par le protocole simple : plusieurs instructions séparées par `;` sont alors acceptées.
+- `await pool.query(sql, [a, b])` envoie une requête préparée avec des paramètres `$1`, `$2`. Le texte SQL doit être un littéral, et les paramètres un tableau littéral de nombres, de chaînes, de booléens, de dates ou de leurs `Option` (`NULL` pour `None`). Le compilateur vérifie que le nombre de paramètres correspond. Sans paramètres, la requête passe par le protocole simple : plusieurs instructions séparées par `;` sont alors acceptées.
 - Transactions : `const client = await pool.connect()` réserve une connexion du pool. `client.query("BEGIN")`, `"COMMIT"` et `"ROLLBACK"` s'y exécutent, puis `client.release()` la rend au pool. Un pool (`pg.Pool`) ou un client (`pg.PoolClient`) peut être passé à une fonction.
-- `result.rows as User[]`, ou `const users: User[] = result.rows`, décode chaque ligne par nom de colonne dans une interface locale (`#[derive(sqlx::FromRow)]`). Les champs acceptés sont `int`, `long`, `double`, `boolean`, `string` et leurs tableaux. Un champ optionnel reçoit une colonne qui peut être `NULL`.
+- `result.rows as User[]`, ou `const users: User[] = result.rows`, décode chaque ligne par nom de colonne dans une interface locale (`#[derive(sqlx::FromRow)]`). Les champs acceptés sont `int`, `long`, `double`, `boolean`, `string`, `Date` et leurs tableaux (sauf `Date`). Un champ optionnel reçoit une colonne qui peut être `NULL`.
 - `result.rowCount` donne le nombre de lignes lues ou modifiées, et `result.rowCount ?? 0` est aussi accepté. Il est refusé après `CREATE`, `BEGIN` et les autres commandes pour lesquelles pg renvoie `null`.
 
 La correspondance entre colonnes et champs se vérifie à l'exécution. Une colonne absente ou d'un autre type arrête le programme avec un message clair, par exemple `error: error occurred while decoding column "id": mismatched types`, alors que Node.js garde la valeur telle quelle. Hors d'un bloc `try`, une erreur SQL arrête aussi le programme, comme un rejet non géré sous Node.js. Dans un `try`, elle arrive au `catch` avec le message de PostgreSQL, comme une `DatabaseError` de pg (`e.name` vaut `"error"`). pg renvoie les colonnes `BIGINT` et `NUMERIC` sous forme de chaînes. En natif, un champ `long` reçoit un nombre : préfère `int` (avec `count(*)::int`, par exemple) pour un comportement identique. `new pg.Client`, `pool.on`, `result.fields` et `query<T>()` restent hors périmètre, avec un diagnostic à la compilation. Les handlers Express `async` peuvent utiliser un pool partagé : voir [api.ts](examples/db/api.ts).
 
 `tests/postgres.test.ts` démarre un PostgreSQL 16 dans Docker sur un port libre. Il lance aussi [api.ts](examples/db/api.ts) sous Node.js et en natif, compare les réponses (y compris 20 requêtes concurrentes), vérifie que `/safe` attrape l'erreur SQL de la même façon, puis que `/broken` arrête les deux serveurs. Il exécute [users.ts](examples/db/users.ts) (écriture validée, puis `ROLLBACK`) et [books.ts](examples/db/books.ts) (`RETURNING`, `UPDATE`, colonne `NULL`) sous Node.js et en natif, puis compare les sorties. Sans Docker, ces tests sont ignorés.
+
+#### Dates dans PostgreSQL
+
+```ts
+interface Event {
+  id: int;
+  title: string;
+  starts: Date;
+  ends?: Date;
+}
+
+async function eventsFrom(pool: pg.Pool, from: Date): Promise<Event[]> {
+  const result = await pool.query("SELECT id, title, starts, ends FROM events WHERE starts >= $1 ORDER BY starts", [from]);
+  return result.rows as Event[];
+}
+```
+
+Rust généré :
+
+```rust
+#[allow(dead_code)]
+#[derive(sqlx::FromRow)]
+struct Event {
+    id: i32,
+    title: String,
+    starts: crate::RustTsDate,
+    ends: Option<crate::RustTsDate>,
+}
+
+async fn events_from(pool: &sqlx::PgPool, from: crate::RustTsDate) -> Vec<Event> {
+    let result = crate::RustTsPgResult::rows(sqlx::query("SELECT id, title, starts, ends FROM events WHERE starts >= $1 ORDER BY starts").bind(from).fetch_all(pool).await);
+    result.decode::<Event>()
+}
+```
+
+- Un champ `Date` (ou `Date | undefined` pour une colonne `NULL`) reçoit une colonne `TIMESTAMPTZ`, `TIMESTAMP` ou `DATE`, lue comme pg la lit : `TIMESTAMPTZ` donne l'instant, `TIMESTAMP` sans fuseau et `DATE` sont l'heure locale de la machine (`DATE '2026-12-26'` est le 26 à minuit, heure locale). Les microsecondes sont tronquées à la milliseconde.
+- Une `Date` en paramètre part comme l'instant exact, un `timestamptz`. C'est exact pour une colonne `TIMESTAMPTZ`. Pour une colonne `TIMESTAMP` ou `DATE`, PostgreSQL la convertit avec le fuseau du serveur, alors que pg envoie l'heure locale du client : quand le serveur est en UTC (comme dans Docker) et la machine en UTC+1, `2026-12-26T23:30:00Z` est stocké `2026-12-26 23:30:00` en natif et `2026-12-27 00:30:00` par pg. Préfère `TIMESTAMPTZ` pour les dates envoyées par le programme.
+- Une date invalide en paramètre fait échouer la requête, comme avec pg (le message diffère). Les tableaux de dates et `types.setTypeParser` ne sont pas encore pris en charge.
+
+[events.ts](examples/db/events.ts) se lance comme users.ts. `tests/pgDates.test.ts` le compare à pg, sur le PostgreSQL donné par la variable `RUST_TS_PG_URL`, ou sinon dans Docker.
 
 ## Analyse TypeScript avec Oxc
 
@@ -1700,7 +1740,7 @@ fn start_of_next_month(d: crate::RustTsDate) -> crate::RustTsDate {
 - `a < b` compare les temps de deux dates. `d.toISOString()` et `d.toUTCString()` donnent les textes de JavaScript. `console.log(d)` affiche le texte ISO, et `res.json` envoie les dates en texte ISO, ou `null` pour une date invalide, comme `JSON.stringify`.
 - Une date est copiée en Rust, alors qu'en JavaScript c'est un objet partagé. Un setter n'est donc accepté que sur une variable locale déclarée avec `let`, et seulement si aucune copie n'en est faite avant lui ni dans une boucle qui l'appelle (afficher la date, la comparer ou écrire `new Date(d.getTime())` n'en font pas). Un setter sur un paramètre ou un champ est refusé.
 - `24 * 3600 * 1000` à côté d'un `double` s'écrit en `double`. Un `int` reste un `int` : `d.getTime() + n` est refusé quand `n` est un `int` ; écris `(n as double)`, ou déclare la constante en `double`. `Number.isNaN`, `isNaN`, `Number.isFinite` et `isFinite` testent un `double`.
-- Sont refusés avec un message : `${d}`, `"..." + d`, `String(d)` et `d.toString()`, dont le texte nomme le fuseau dans la langue du système (utilise `d.toISOString()`), `===` entre deux dates (compare `getTime()`), et `JSON.parse` vers un champ `Date` (JSON donne un texte ; déclare un `string`, puis `new Date(texte)`). `toLocaleString`, `toLocaleDateString` et les dates des requêtes SQL viendront plus tard.
+- Sont refusés avec un message : `${d}`, `"..." + d`, `String(d)` et `d.toString()`, dont le texte nomme le fuseau dans la langue du système (utilise `d.toISOString()`), `===` entre deux dates (compare `getTime()`), et `JSON.parse` vers un champ `Date` (JSON donne un texte ; déclare un `string`, puis `new Date(texte)`). `toLocaleString` et `toLocaleDateString` viendront plus tard. Pour les dates dans PostgreSQL, voir [Dates dans PostgreSQL](#dates-dans-postgresql).
 
 Essaie `rust-ts run examples/dates.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/dates.ts`. L'application [http/agenda.ts](examples/http/agenda.ts) lit des dates dans la requête et les renvoie en JSON ; `tests/dates.test.ts` compare les deux exemples à Node.js et vérifie les fuseaux de Paris, Sydney et Kolkata.
 

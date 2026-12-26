@@ -230,11 +230,82 @@ export function emitDateBinary(e: BinaryExpr, ctx: Ctx): string | undefined {
   return `${operand(e.left, l, false)} ${e.op} ${operand(e.right, r, true)}`;
 }
 
-/** The runtime of the dates; `serde`: dates in JSON are their ISO text, or null when invalid. */
-export function dateRuntime(rust: string, serde: boolean): string | undefined {
+/**
+ * The runtime of the dates; `serde`: dates in JSON are their ISO text, or null when invalid;
+ * `postgres`: dates in query parameters and in the columns of rows (P2-5b).
+ */
+export function dateRuntime(rust: string, serde: boolean, postgres = false): string | undefined {
   if (!rust.includes("RustTsDate")) return undefined;
-  return DATE_RUNTIME + (serde ? DATE_SERDE : "");
+  return DATE_RUNTIME + (serde ? DATE_SERDE : "") + (postgres ? DATE_POSTGRES : "");
 }
+
+// A parameter is the instant itself, a timestamptz: PostgreSQL converts it for a timestamp or
+// date column with the time zone of the server (pg sends the local time of the client).
+// A column reads as pg reads it: timestamptz as the instant, timestamp and date as local time.
+const DATE_POSTGRES = String.raw`
+/// Milliseconds from 1970-01-01 to 2000-01-01, the epoch of PostgreSQL.
+const PG_EPOCH: f64 = 946_684_800_000.0;
+const TIMESTAMPTZ: u32 = 1184;
+const TIMESTAMP: u32 = 1114;
+const DATE: u32 = 1082;
+
+impl sqlx::Type<sqlx::Postgres> for RustTsDate {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        sqlx::postgres::PgTypeInfo::with_oid(sqlx::postgres::types::Oid(TIMESTAMPTZ))
+    }
+
+    fn compatible(ty: &sqlx::postgres::PgTypeInfo) -> bool {
+        matches!(ty.oid().map(|oid| oid.0), Some(TIMESTAMPTZ | TIMESTAMP | DATE))
+    }
+}
+
+impl sqlx::Encode<'_, sqlx::Postgres> for RustTsDate {
+    fn encode_by_ref(&self, buf: &mut sqlx::postgres::PgArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        if self.time.is_nan() {
+            return Err("invalid input syntax for type timestamp with time zone: \"Invalid Date\"".into());
+        }
+        let micros = (self.time - PG_EPOCH) as i64 * 1000;
+        buf.extend_from_slice(&micros.to_be_bytes());
+        Ok(sqlx::encode::IsNull::No)
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Postgres> for RustTsDate {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        use sqlx::ValueRef;
+        let oid = value.type_info().oid().map_or(0, |oid| oid.0);
+        let time = match value.format() {
+            sqlx::postgres::PgValueFormat::Binary => {
+                let bytes = value.as_bytes()?;
+                if oid == DATE {
+                    let days = i32::from_be_bytes(bytes.try_into()?);
+                    return Ok(RustTsDate { time: finite(days == i32::MAX || days == i32::MIN, || to_utc(PG_EPOCH + f64::from(days) * DAY)) });
+                }
+                let micros = i64::from_be_bytes(bytes.try_into()?);
+                if micros == i64::MAX || micros == i64::MIN {
+                    return Ok(RustTsDate { time: f64::NAN });
+                }
+                PG_EPOCH + (micros as f64 / 1000.0).floor()
+            }
+            sqlx::postgres::PgValueFormat::Text => {
+                let text = value.as_str()?;
+                // "2026-12-26 10:00:00.123456+01": the offset of PostgreSQL may lack its minutes.
+                let at = text.rfind(['+', '-']).filter(|&at| at > 10 && text.len() - at == 3);
+                let text = at.map_or_else(|| String::from(text), |_| format!("{text}:00"));
+                let time = parse(&text).unwrap_or(f64::NAN);
+                // A timestamp without zone reads as local time, which parse gives for a time only.
+                return Ok(RustTsDate { time: clip(if oid == DATE && time.is_finite() { to_utc(time) } else { time }) });
+            }
+        };
+        // A timestamp without zone is the local time of the client, as pg reads it.
+        Ok(RustTsDate { time: clip(if oid == TIMESTAMP { to_utc(time) } else { time }) })
+    }
+}
+
+fn finite(infinite: bool, time: impl FnOnce() -> f64) -> f64 {
+    if infinite { f64::NAN } else { clip(time()) }
+}
+`;
 
 const DATE_SERDE = String.raw`
 impl serde::Serialize for RustTsDate {

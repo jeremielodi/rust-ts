@@ -4,7 +4,7 @@
 
 import type { CallExpr, Expr, MemberExpr, NewExpr, Program } from "../ast.js";
 import { fail, forEachExpr, type Ctx, type FnSig, type VarInfo } from "./context.js";
-import { I32, PG_CLIENT, PG_POOL, PG_RESULT, UNIT, isCopy, isFloat, isInt, isString, ty, type Ty } from "./types.js";
+import { DATE, I32, PG_CLIENT, PG_POOL, PG_RESULT, UNIT, isCopy, isFloat, isInt, isString, ty, type Ty } from "./types.js";
 import { catches, propagate } from "./errors.js";
 
 export { PG_CLIENT, PG_POOL, PG_RESULT };
@@ -138,9 +138,11 @@ function bindValue(v: Expr, ctx: Ctx, x: PgEmitters): string {
   if (v.kind === "Literal" && typeof v.value === "string") return JSON.stringify(v.value).replace(/\\u([0-9a-f]{4})/g, "\\u{$1}");
   if (isString(t)) return "&*" + x.emitExpr(v);
   if (isInt(t) || isFloat(t) || t.name === "bool") return x.emitExpr(v, t);
+  // A Date: the instant, a timestamptz (dates.ts).
+  if (t.name === DATE.name) return x.emitExpr(v);
   if (t.name === "Option" && t.args[0] && isCopy(t.args[0])) return x.emitExpr(v);
   if (t.name === "Option" && t.args[0] && isString(t.args[0])) return x.emitExpr(v) + ".as_deref()";
-  return fail("query parameters are numbers, strings, booleans or their Option", v.pos);
+  return fail("query parameters are numbers, strings, booleans or their Option", v.pos, "a Date is a parameter too");
 }
 
 /** `result.rowCount`: refused for commands whose count Node reports as null. */
@@ -157,10 +159,11 @@ export function requireRowType(t: Ty, ctx: Ctx, pos: number): void {
     fail("rows decode into a local data interface", pos, "interface User { id: int; name: string }");
   for (const [name, field] of info.fields) {
     const column = field.ty.name === "Option" ? field.ty.args[0]! : field.ty;
-    const scalar = ["i16", "i32", "i64", "f32", "f64", "bool"].includes(column.name) || isString(column);
+    // A Date reads a timestamptz, timestamp or date column (dates.ts).
+    const scalar = ["i16", "i32", "i64", "f32", "f64", "bool", DATE.name].includes(column.name) || isString(column);
     const array = column.name === "Vec" && (isString(column.args[0]!) || ["i32", "i64", "f64", "bool"].includes(column.args[0]!.name));
     if (!scalar && !array) fail(`the column \`${name}\` has a type SQLx cannot decode yet`, pos,
-      "use int, long, double, boolean, string, their arrays, or an optional field for a nullable column");
+      "use int, long, double, boolean, string, Date, their arrays, or an optional field for a nullable column");
   }
   ctx.rowTypes.add(t.name);
 }
