@@ -12,7 +12,15 @@ interface Response {
 }
 declare function fetch(url: string): Promise<Response>;
 
-declare const process: { readonly argv: string[] };
+declare const process: { readonly argv: string[]; readonly env: { [name: string]: string | undefined } };
+declare module "dotenv" {
+  export interface DotenvConfigOptions { path?: string; override?: boolean; quiet?: boolean; debug?: boolean; encoding?: string }
+  /** Adds the variables of the .env file to process.env. */
+  export function config(options?: DotenvConfigOptions): void;
+  const dotenv: { config: typeof config };
+  export default dotenv;
+}
+declare module "dotenv/config" {}
 declare module "node:path" {
   export function basename(path: string): string;
   export function dirname(path: string): string;

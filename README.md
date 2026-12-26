@@ -1546,7 +1546,8 @@ println!("nickname: {}", crate::rust_ts_shown(&account.nickname));
 - La variable testée contient sa valeur là où TypeScript la rétrécit : dans la branche de `if (x)` et de `x ? a : b` (`if let Some(x) = ...`), après `if (!x) return ...;` (`let Some(x) = ... else`), et dans les opérandes qui suivent `x &&`, `x !== undefined &&`, `!x ||` ou `x === undefined ||` (`is_some_and`, `is_none_or`). Quand la branche ne lit pas la variable, le test reste simple : `u.is_some()`.
 - `console.log(x)` et `${x}` affichent la valeur ou `undefined`, comme Node.js, au lieu de `Some(...)` / `None`, même pour une `Option<T>` écrite avec `Some(1)`. L'enveloppe `rust_ts_shown` (module `rust_ts/optional.rs`) n'alloue rien.
 - `res.json` omet la clé d'une valeur `undefined`, comme `JSON.stringify` : les champs optionnels d'une interface reçoivent `#[serde(skip_serializing_if = "Option::is_none")]`, et un littéral objet ajoute la clé seulement quand la valeur est présente, dans l'ordre des clés. Dans un tableau, `undefined` devient `null`, comme en JavaScript. Une réponse entière optionnelle (`res.json(u?.name)`) reste refusée.
-- Restent à venir : le rétrécissement d'un champ (`if (req.user) { req.user.id }`) : copie-le d'abord dans une constante (`const user = req.user;`) ; `x || défaut` comme valeur.
+- `a || b` hors d'une condition donne une valeur, comme en JavaScript : `a` quand il est vrai, sinon `b`. `name || "anonyme"` avec `name: string | undefined` est un `string` (`match name { Some(value) if !value.is_empty() => value, _ => String::from("anonyme") }`) ; `n || 50` remplace 0, `x || 1.5` remplace 0 et NaN ; `a || b || "z"` essaie `a`, puis `b`, puis `"z"`. `b` n'est évalué que si `a` est faux. Un tableau ou un objet qui n'est pas optionnel est toujours vrai : `||` y est refusé. Entre booléens, `||` garde son sens.
+- Reste à venir : le rétrécissement d'un champ (`if (req.user) { req.user.id }`) : copie-le d'abord dans une constante (`const user = req.user;`).
 
 Essaie `rust-ts run examples/truthiness.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/truthiness.ts`. `examples/http/accounts.ts` teste un compte absent, une requête vide et des champs `undefined` dans des routes Express ; `tests/truthiness.test.ts` compare les deux exemples à Node.js.
 
@@ -1907,6 +1908,71 @@ fn try_pattern(pattern: &str) -> String {
 - Le motif et les drapeaux doivent être des textes ; `new RegExp(re)` à partir d'une autre `RegExp` n'est pas encore pris en charge.
 
 `tests/regexNew.test.ts` compare l'exemple à Node.js, ainsi qu'un programme qui construit à l'exécution les motifs du test des littéraux et une vingtaine de motifs invalides, dont les messages doivent être ceux de V8.
+
+### Variables d'environnement et dotenv
+
+Un programme lit son environnement avec `process.env`, et un fichier `.env` avec [dotenv](https://www.npmjs.com/package/dotenv), comme dans [env/settings.ts](examples/env/settings.ts) :
+
+```ts
+import dotenv from "dotenv";
+
+// Chaque variable est un string | undefined : || donne une valeur par défaut quand elle est absente ou vide.
+function readSettings(): Settings {
+  return {
+    host: process.env.HOST || "localhost",
+    mode: process.env.NODE_ENV ?? "production",
+    debug: process.env.DEBUG === "1",
+  };
+}
+
+// Une variable nommée à l'exécution.
+function describe(name: string): string {
+  const value = process.env[name];
+  if (value === undefined) return `${name} is not set`;
+  return `${name} = ${value}`;
+}
+
+export function main(): void {
+  // Les variables du fichier que l'environnement ne définit pas encore.
+  dotenv.config({ path: "examples/env/settings.env" });
+  console.log(readSettings().host);
+  // Le programme peut définir une variable : les fonctions la lisent ensuite.
+  process.env.NODE_ENV = "test";
+}
+```
+
+devient :
+
+```rust
+// Chaque variable est un string | undefined : || donne une valeur par défaut quand elle est absente ou vide.
+fn read_settings() -> Settings {
+    Settings { host: match crate::rust_ts_env("HOST") { Some(value) if !value.is_empty() => value, _ => String::from("localhost") }, mode: match crate::rust_ts_env("NODE_ENV") { Some(value) => value, None => String::from("production") }, debug: crate::rust_ts_env("DEBUG").as_deref() == Some("1") }
+}
+
+// Une variable nommée à l'exécution.
+fn describe(name: &str) -> String {
+    let Some(value) = crate::rust_ts_env(name) else {
+        return format!("{name} is not set");
+    };
+    format!("{name} = {value}")
+}
+
+pub fn main() {
+    // Les variables du fichier que l'environnement ne définit pas encore.
+    crate::rust_ts_dotenv("examples/env/settings.env", false);
+    println!("{}", read_settings().host);
+    // Le programme peut définir une variable : les fonctions la lisent ensuite.
+    crate::rust_ts_set_env("NODE_ENV", String::from("test"));
+}
+```
+
+- `process.env.NOM` et `process.env[nom]` sont des `string | undefined`, soit des `Option<String>` : `|| "défaut"`, `?? "défaut"`, `=== "1"`, `if (!process.env.X)` et `if (x === undefined) return` s'écrivent comme en TypeScript. `process.env.NOM = texte` définit une variable pour la suite du programme, dans tous les fils d'exécution. Sous Windows, les noms ignorent la casse, comme avec Node.js.
+- Le code d'appui est dans `rust_ts/env.rs`, sans dépendance. Il garde les variables définies par le programme ou par dotenv au-dessus de l'environnement du processus, qu'il ne modifie pas.
+- `dotenv.config()` lit `.env` dans le dossier courant, `dotenv.config({ path })` un autre fichier ; `import { config } from "dotenv"` marche aussi. Une variable déjà définie (par l'environnement ou par le programme) est gardée, sauf avec `override: true`, et un fichier absent n'ajoute rien. `import "dotenv/config"` charge `.env` au démarrage, avant que les modules importés créent leurs constantes.
+- Le fichier est lu avec les règles du paquet dotenv 16, reproduites pas à pas depuis son expression régulière : `CLÉ=valeur`, `export CLÉ=valeur`, `CLÉ: valeur`, les commentaires après `#`, les valeurs entre `'`, `"` ou `` ` `` (sur plusieurs lignes, avec `\n` et `\r` développés entre `"`), les fins de ligne Windows, sans développer `${VAR}`. Les options `quiet: true`, `debug: false` et `encoding: "utf8"` sont acceptées.
+- Sont refusés avec un message : `process.env` en entier (`Object.keys(process.env)`), une valeur qui n'est pas un texte (`process.env.PORT = 3000` : Node.js stockerait `"3000"`, et `"undefined"` pour `undefined`), le résultat de `dotenv.config()`, plusieurs chemins, `quiet: false` (rust-ts n'affiche pas le message de dotenv), `processEnv`, `dotenv.parse`.
+
+Essaie `rust-ts run examples/env/settings.ts` depuis la racine du dépôt. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/env/settings.ts`. `tests/processEnv.test.ts` compare l'exemple à Node.js, ainsi que plus de 400 fichiers `.env` difficiles (guillemets non fermés, `export`, `:`, commentaires, CRLF, BOM, espaces insécables) lus par rust-ts et par le paquet dotenv.
 
 ### Chaînes Unicode
 

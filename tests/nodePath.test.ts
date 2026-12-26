@@ -17,7 +17,8 @@ it.each([
   ['import {join} from "node:path"; join(1);', /node:path/],
   ['import {basename} from "path"; basename();', /argument/],
   ['process.argv[0] = "x";', /constant/],
-  ['console.log(process.env);', /unsupported process/],
+  ['console.log(process.env);', /process.env is read one variable at a time/],
+  ['console.log(process.pid);', /unsupported process/],
 ])("rejects %s", (source, error) => {
   expect(() => rust(source)).toThrow(error);
 });

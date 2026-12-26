@@ -35,6 +35,7 @@
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "cors": "^2.8.6",
+    "dotenv": "^16.6.1",
     "express": "^4.22.3",
     "express-rate-limit": "^6.11.2",
     "helmet": "^7.2.0",

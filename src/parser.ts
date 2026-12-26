@@ -276,7 +276,7 @@ class Lowering {
         const bindings = s.specifiers.map(b => {
           // import express from "express", import routes from "./routes": a default export.
           if (b.type === "ImportDefaultSpecifier" && s.importKind !== "type" &&
-              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
+              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');

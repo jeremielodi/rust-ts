@@ -36,7 +36,7 @@ function flatten(e: Expr, op: "&&" | "||"): Expr[] {
 }
 
 /** JavaScript's truthiness of a present value `v`; undefined when every value is true (objects, arrays). */
-function valueTest(t: Ty, v: string, negated: boolean): string | undefined {
+export function valueTest(t: Ty, v: string, negated: boolean): string | undefined {
   if (isString(t)) return negated ? `${v}.is_empty()` : `!${v}.is_empty()`;
   if (isInt(t)) return `${v} ${negated ? "==" : "!="} 0`;
   if (isFloat(t)) return negated ? `${v} == 0.0 || ${v}.is_nan()` : `${v} != 0.0 && !${v}.is_nan()`;

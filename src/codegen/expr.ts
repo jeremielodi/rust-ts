@@ -31,6 +31,9 @@ import { dateArithmeticType, dateSig, emitDateBinary, emitDateCall, emitDateNew,
 import { emitNumberTest, floatArithmetic, isLiteralArithmetic, numberTestSig } from "./numbers.js";
 import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js";
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
+import { emitValueOr, isValueOr, valueOrType } from "./valueOr.js";
+import { emitEnvRead, emitEnvWrite, envType } from "./processEnv.js";
+import { dotenvSig, emitDotenvConfig } from "./dotenv.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -58,6 +61,7 @@ function precOf(e: Expr, ctx: Ctx): number {
   if (e.kind === "CastExpr") return resolveType(e.target, ctx.types).name === ERROR.name ? ATOM : 0;
   if (e.kind === "ConditionalExpr") return 0;
   if (e.kind === "BinaryExpr" && e.op === "??") return cheapDefault(e.right) ? ATOM : 0;
+  if (e.kind === "BinaryExpr" && isValueOr(e, ctx)) return 0;
   if (e.kind === "BinaryExpr") return isStringConcat(e, ctx) ? ATOM : PREC[e.op] ?? ATOM;
   if (e.kind === "UnaryExpr") return e.op === "+" ? precOf(e.operand, ctx) : UNARY;
   // Parenthesize casts as operands (especially before <), never as standalone values.
@@ -133,6 +137,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "ObjectSpreadExpr": return objectSpreadType(e, ctx);
     case "TemplateExpr": return STRING;
     case "IndexExpr": {
+      const env = envType(e, ctx);
+      if (env) return env;
       const t = inferType(e.object, ctx);
       if (t.name === "Tuple") return t.args[tupleIndex(e.index) ?? -1] ?? UNKNOWN;
       return t.args[0] ?? UNKNOWN;
@@ -168,6 +174,9 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return fullyKnown(a) || !isKnown(b) ? a : b;
     }
     case "BinaryExpr": {
+      // `text || "default"`: the value of `||` (valueOr.ts).
+      const chosen = e.op === "||" ? valueOrType(e, ctx) : undefined;
+      if (chosen) return chosen;
       if (COMPARISON.has(e.op) || e.op === "&&" || e.op === "||" || e.op === "instanceof") return BOOL;
       if (isStringConcat(e, ctx)) return STRING;
       const l = inferType(e.left, ctx);
@@ -230,11 +239,15 @@ export function enumVariant(e: MemberExpr, owner: string, info: EnumInfo): strin
 
 function processArgv(e: MemberExpr, ctx: Ctx): boolean {
   if (e.object.kind !== "Identifier" || e.object.name !== "process" || !ctx.unbound("process")) return false;
+  if (e.property === "env") return false;
   if (e.property !== "argv") fail("unsupported process property " + e.property, e.pos);
   return true;
 }
 
 function memberType(e: MemberExpr, ctx: Ctx): Ty {
+  // process.env.PORT (processEnv.ts)
+  const env = envType(e, ctx);
+  if (env) return env;
   if (processArgv(e, ctx)) return ty("Vec", STRING);
   if (wsState(e, ctx)) return I32;
   const member = enumMember(e, ctx);
@@ -401,6 +414,9 @@ function checkEnumValue(e: Expr, expected: Ty, ctx: Ctx): void {
 // A value context consumes its operand. Reads, receivers and formatting borrow it.
 export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (e.kind === "ConditionalExpr") return emitExpr(e, ctx, expected);
+  // process.env[name] is a new value, not a place.
+  const env = expected?.name === "Option" || !expected ? emitEnvRead(e, ctx) : undefined;
+  if (env) return env;
   // `T | undefined` expected: `undefined` → None, a value → Some(value).
   const optional = expected?.name === "Option" ? emitOptional(e, expected, ctx, inferType(e, ctx), inner => emitOwned(e, ctx, inner)) : undefined;
   if (optional) return optional;
@@ -460,6 +476,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "ArrowExpr": return emitClosure(e, ctx, expected);
     case "RegexExpr": return emitRegexValue(e, ctx);
     case "IndexExpr": {
+      const env = emitEnvRead(e, ctx);
+      if (env) return env;
       const element = ctx.iteratedAccess.get(e);
       if (element) return element;
       const objTy = inferType(e.object, ctx);
@@ -766,6 +784,8 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   if (e.op === "??") return emitPatternDefault(e, ctx) ?? emitCoalesce(e.left, e.right, ctx);
+  const chosen = emitValueOr(e, ctx);
+  if (chosen) return chosen;
   if (e.op === "instanceof") return emitInstanceof(e, ctx);
   // `a?.city === "Lyon"` → `a.as_ref().is_some_and(|a| a.city == "Lyon")` (optionalChain.ts)
   const chained = emitOptionalComparison(e, ctx);
@@ -845,6 +865,8 @@ function isRecursiveLink(e: Expr, ctx: Ctx): boolean {
 }
 
 function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
+  const env = emitEnvRead(e, ctx);
+  if (env) return env;
   if (processArgv(e, ctx)) return `{
     let exe = std::env::current_exe().expect("executable path").to_string_lossy().into_owned();
     let mut argv = vec![exe.clone(), exe];
@@ -974,7 +996,7 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
-  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx);
+  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? dotenvSig(e);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1239,7 +1261,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
   // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts. re.test(s): regex.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx);
+  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);
@@ -1851,6 +1873,8 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
 // ---------- assignments (statements) ----------
 
 export function emitAssign(e: AssignExpr, ctx: Ctx): string {
+  const env = emitEnvWrite(e, ctx);
+  if (env) return env;
   const t = e.target;
   if (t.kind === "Identifier") {
     const v = ctx.lookup(t.name);

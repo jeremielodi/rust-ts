@@ -19,6 +19,7 @@ import { urlencodedUse } from "./expressForm.js";
 import { helmetUse, type HelmetHeaders } from "./expressHelmet.js";
 import { declareRateLimits, refuseRateLimitUses } from "./expressRateLimit.js";
 import { declareUploads, finishUpload, lowerUploadReads, refuseUploadLayer, refuseUploadUses, uploadOf } from "./expressMulter.js";
+import { readsEnv } from "./processEnv.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
@@ -563,6 +564,11 @@ export function literalType(e: Expr): TypeNode | undefined {
   if (e.kind === "NewExpr" && e.className === "pg:Pool") return typeRef("pg:Pool", e.pos);
   // const ID = /^\d+$/: a RegExp (regex.ts).
   if (e.kind === "RegexExpr" || (e.kind === "NewExpr" && e.className === "RegExp")) return typeRef("RegExp", e.pos);
+  // const NAME = process.env.NAME || "api", const DEBUG = process.env.DEBUG === "1" (processEnv.ts).
+  if (e.kind === "BinaryExpr" && readsEnv(e.left)) {
+    if (e.op === "||" || e.op === "??") return literalType(e.right);
+    if (["===", "!==", "==", "!="].includes(e.op)) return typeRef("boolean", e.pos);
+  }
   const value = e.kind === "UnaryExpr" && e.op === "-" ? e.operand : e;
   if (value.kind !== "Literal") return;
   if (value.litKind === "string") return typeRef("string", e.pos);

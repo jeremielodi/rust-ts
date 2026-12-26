@@ -10,6 +10,8 @@ import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
+import { isValueOr } from "./valueOr.js";
+import { dotenvOptions } from "./dotenv.js";
 import { isWs } from "./ws.js";
 import { RESPONSE_METHODS, isResponse } from "./express.js";
 import { arrayFrom } from "./expr.js";
@@ -198,7 +200,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           branches([() => visit(e.then, "owned"), () => visit(e.else, "owned")]);
           break;
         case "BinaryExpr":
-          if (e.op === "??") {
+          if (e.op === "??" || isValueOr(e, ctx)) {
             visit(e.left, "owned");
             branches([() => visit(e.right, "owned"), () => {}]);
           } else {
@@ -210,6 +212,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "CastExpr": visit(e.value); break;
         case "NewExpr":
         case "CallExpr": {
+          // dotenv.config({ path }) reads its options (dotenv.ts).
+          const options = e.kind === "CallExpr" ? dotenvOptions(e) : undefined;
+          if (options) {
+            options.forEach(value => visit(value, "ref"));
+            break;
+          }
           // `m.set(k, (m.get(k) ?? 0) + 1)` becomes `*m.entry(k).or_insert(0) += 1`: the key is used once.
           const update = e.kind === "CallExpr" ? entryUpdate(e, ctx) : undefined;
           if (update) {

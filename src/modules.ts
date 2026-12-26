@@ -6,6 +6,7 @@ import { EXPRESS_APP, collectNames, lowerExpress, type ExpressApp, type ExpressI
 import type { ModuleReader } from "./codegen/expressModules.js";
 import { bindRequestTypes } from "./codegen/expressImports.js";
 import { lowerPg } from "./codegen/postgres.js";
+import { DOTENV_AT_START, isDotenvImport, lowerDotenv } from "./codegen/dotenv.js";
 import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./codegen/moduleConstants.js";
 import { STRING } from "./codegen/types.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -122,6 +123,7 @@ export function compileModules(source: string, file: string, program: Program, e
     conditionNames: ["node", "import"], mainFields: ["main"], extensions: [".ts"],
   });
   let testCount = 0;
+  let dotenvAtStart = false;
   const units = new Map<string, Unit>();
   const emission: Unit[] = [];
   const active = new Set<string>();
@@ -188,7 +190,7 @@ export function compileModules(source: string, file: string, program: Program, e
       // The packages that the compiler maps first (they initialize nothing), then the
       // Express application, then the other imports in their order: the application can
       // take routers and handlers from the local modules before they are visited.
-      const builtin = new Set(["node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path"]);
+      const builtin = new Set(["node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
       const isLocal = (imp: ImportDecl) => !builtin.has(imp.source);
       const imports = unit.program.imports ?? [];
       let lowered = false;
@@ -217,6 +219,11 @@ export function compileModules(source: string, file: string, program: Program, e
         yield* imports.filter(isLocal);
       }
       for (const imp of importOrder()) {
+        // import dotenv from "dotenv", import "dotenv/config" (dotenv.ts).
+        if (isDotenvImport(imp)) {
+          if (lowerDotenv(unit.program, imp)) dotenvAtStart = true;
+          continue;
+        }
         if (imp.source === "node:buffer" || imp.source === "buffer") {
           for (const b of imp.bindings) {
             if (b.name !== "Buffer" || b.local !== "Buffer")
@@ -361,7 +368,8 @@ export function compileModules(source: string, file: string, program: Program, e
   // Traverse value imports independently: a type-only edge must neither run a
   // module nor move it ahead of its first value import.
   const seen = new Set<Unit>();
-  const calls: string[] = [];
+  // import "dotenv/config" loads the .env file before the modules read their constants.
+  const calls: string[] = dotenvAtStart ? [DOTENV_AT_START] : [];
   function initialize(unit: Unit): void {
     if (seen.has(unit)) return;
     seen.add(unit);
