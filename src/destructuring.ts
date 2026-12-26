@@ -31,7 +31,7 @@ const OPTIONAL_STRING: TypeNode = { kind: "TypeRef", name: "Option", args: [{ ki
 const bindings = (p: Pattern): Binding[] => p.kind === "ArrayPattern" ? p.elems.flatMap(b => b ? [b] : []) : p.props;
 
 function needsLowering(p: Pattern): boolean {
-  return bindings(p).some(b => b.default || b.pattern);
+  return (p.kind === "ArrayPattern" && !!p.rest) || bindings(p).some(b => b.default || b.pattern);
 }
 
 /** A variable or a chain of fields: reading it again reads the same value. */
@@ -205,6 +205,13 @@ export function lowerDestructuring(program: Program): Program {
       namesOf((d.init as Expr & { right: Expr }).right, used);
       return [...used].some(n => boundNames.has(n));
     });
+    // [first, ...rest] → const rest = list.slice(1): an empty array when the list is shorter.
+    if (pattern.kind === "ArrayPattern" && pattern.rest) {
+      const { rest } = pattern;
+      const start: Expr = { kind: "Literal", litKind: "number", value: pattern.elems.length, raw: String(pattern.elems.length), pos: rest.pos };
+      defaults.push({ kind: "LetDecl", name: rest.name, type: undefined, mutable: s.mutable, pos: rest.pos,
+        init: { kind: "CallExpr", callee: { kind: "MemberExpr", object: copy(source), property: "slice", pos: rest.pos }, args: [start], pos: rest.pos, restSlice: true } } as LetDecl);
+    }
     const ordered = [...(readsBound ? [] : defaults), ...(main ? [main] : []), ...(readsBound ? defaults : [])];
     out.push(...ordered, ...nested.flatMap(expand));
     if (out[0]) {

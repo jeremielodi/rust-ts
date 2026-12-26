@@ -1688,9 +1688,66 @@ fn label(order: &Order) -> String {
 - Un paramètre déstructuré prend le nom de son type (`order` pour `Order`), ou `item` et `pair` dans un callback sans type. Le corps commence par le `let` du motif. Un paramètre déstructuré peut avoir une valeur par défaut (`{ x, y }: Point = { x: 0, y: 0 }`).
 - `for (const { id, quantity = 1 } of lines)` déstructure chaque élément au début de la boucle.
 - Les liaisons que le reste du bloc ne lit jamais sont retirées du motif : `let &(_, quantity) = pair;`.
-- Restent hors périmètre : le reste (`const { a, ...rest } = obj`, `const [first, ...rest] = list`), une valeur par défaut sur un motif imbriqué, et ces motifs dans l'initialisation d'une boucle `for (...; ...; ...)`.
+- Restent hors périmètre : le reste d'objet (`const { a, ...rest } = obj`), une valeur par défaut sur un motif imbriqué, et ces motifs dans l'initialisation d'une boucle `for (...; ...; ...)`.
 
 Essaie `rust-ts run examples/destructuring.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/destructuring.ts`. `tests/destructuringPatterns.test.ts` le compare à Node.js.
+
+### Spread de tableaux et paramètres rest
+
+```ts
+// Les colonnes fixes, puis celles que l'appelant demande.
+function columns(extra: string[]): string[] {
+  const fixed: string[] = ["sku", "quantity"];
+  return [...fixed, ...extra, "total"];
+}
+
+// Un total sur un nombre quelconque de montants : total(1, 2) ou total(...amounts).
+function total(...amounts: int[]): int {
+  let sum = 0;
+  for (const amount of amounts) sum += amount;
+  return sum;
+}
+
+const [header, ...rows] = lines;
+order.push(...draft);
+order.push(first, second);
+const more = ids.concat([3], ids);
+```
+
+Le compilateur génère :
+
+```rust
+// Les colonnes fixes, puis celles que l'appelant demande.
+fn columns(extra: &Vec<String>) -> Vec<String> {
+    let fixed: Vec<String> = vec![String::from("sku"), String::from("quantity")];
+    {
+        let mut items = fixed;
+        items.extend_from_slice(extra);
+        items.push(String::from("total"));
+        items
+    }
+}
+
+// Un total sur un nombre quelconque de montants : total(1, 2) ou total(...amounts).
+fn total(amounts: &Vec<i32>) -> i32 {
+    // ...
+}
+
+let rows = lines.get(1..).unwrap_or_default().to_vec();
+let header = lines[0].clone();
+order.extend(draft);
+order.extend([first, second]);
+```
+
+- Un tableau que le programme n'utilise plus est déplacé (`extend(draft)`), un tableau encore utilisé est copié (`extend_from_slice(&ids)`). Quand tous les tableaux restent utilisés, `[...a, ...b]` devient `[a.as_slice(), b.as_slice()].concat()` : une seule allocation.
+- Les éléments d'un `Set` ou des clés d'une `Map` s'ajoutent dans l'ordre d'insertion (`[...cities, "Depot"]`), comme avec `Array.from`.
+- `a.concat(b, [x])` donne le même tableau que `[...a, ...b, x]` ; `a` et `b` ne changent pas.
+- `list.push(...more)` et `list.push(a, b)` ajoutent tous les éléments. La longueur que renvoie `push` n'est prise en charge que pour une seule valeur.
+- `const [first, ...rest] = list` copie les éléments suivants ; `rest` est vide quand la liste est plus courte.
+- Un paramètre rest (`...amounts: int[]`) reçoit un tableau : `total(1, 2, 3)` devient `total(&vec![1, 2, 3])`, `total(...amounts)` passe le tableau tel quel.
+- Restent hors périmètre : un paramètre rest dans une fonction fléchée, `f(...args)` vers une fonction sans paramètre rest, et `Math.max(...xs)`.
+
+Essaie `rust-ts run examples/arraySpread.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/arraySpread.ts`. `examples/http/tags.ts` utilise ces spreads dans des routes Express ; `tests/arraySpread.test.ts` compare les deux exemples à Node.js.
 
 ## Threads et Mutex
 

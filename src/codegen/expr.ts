@@ -26,6 +26,7 @@ import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
 import { emitPatternDefault, patternDefaultType } from "./patterns.js";
+import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -126,7 +127,10 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (t.name === "Tuple") return t.args[tupleIndex(e.index) ?? -1] ?? UNKNOWN;
       return t.args[0] ?? UNKNOWN;
     }
-    case "ArrayExpr": return ty("Vec", e.items[0] ? inferType(e.items[0].value, ctx) : UNKNOWN);
+    case "ArrayExpr":
+      if (hasSpread(e)) return arraySpreadType(e, ctx);
+      return ty("Vec", e.items[0] ? inferType(e.items[0].value, ctx) : UNKNOWN);
+    case "SpreadExpr": return UNKNOWN; // Only arrays and calls accept it (arraySpread.ts).
     case "Literal":
       if (e.litKind === "string") return STRING;
       if (e.litKind === "boolean") return BOOL;
@@ -448,7 +452,10 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         ? emitExpr(e.index, ctx) : wrap(e.index, ctx, UNARY) + " as usize";
       return wrap(e.object, ctx, ATOM) + "[" + index + "]";
     }
+    case "SpreadExpr": return spreadError(e);
     case "ArrayExpr": {
+      // [id, ...cols]: the elements of cols in place.
+      if (hasSpread(e)) return emitArraySpread(e, ctx, expected);
       // [1, "a"] where a tuple is expected → (1, String::from("a"))
       if (expected?.name === "Tuple") {
         if (e.items.length !== expected.args.length)
@@ -946,7 +953,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
     if (c.property === "includes") return { params: [], ret: BOOL };
     if (c.property === "join") return { params: [], ret: STRING };
-    if (["filter", "slice", "sort"].includes(c.property)) return { params: [], ret: recvTy };
+    if (["filter", "slice", "sort", "concat"].includes(c.property)) return { params: [], ret: recvTy };
     if (["some", "every"].includes(c.property)) return { params: [], ret: BOOL };
     if (c.property === "find") return { params: [], ret: ty("Option", innerOf(recvTy)) };
     if (c.property === "findIndex") return { params: [], ret: I32 };
@@ -976,6 +983,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
 }
 
 function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx): string {
+  // sum(1, 2, 3) with ...xs: int[] → sum(vec![1, 2, 3]).
+  args = restArgs(args, sig, ctx);
   if (args.length > sig.params.length || sig.params.slice(args.length).some(p => !p.input)) {
     const expected = sig.params.map((p) => `${p.name}: ${renderType(p.ty)}`).join(", ");
     fail(`${what} expects ${sig.params.length} argument(s), ${args.length} given`, pos, `signature: (${expected})`);
@@ -1337,6 +1346,8 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     if (c.property !== "join") fail(`a thread handle has no method \`${c.property}\``, c.pos, "available method: join");
     return emitJoin(e, c, ctx);
   }
+  if (objTy.name === "Vec" && c.property === "concat") return emitConcat(e, c, objTy, ctx);
+  if (objTy.name === "Vec" && e.restSlice) return emitRestSlice(e, recv, innerOf(objTy), ctx);
   if (objTy.name === "Vec" && ["map", "filter", "includes", "join", "some", "every", "find", "findIndex", "forEach", "sort", "slice", "reduce"].includes(c.property))
     return emitArrayMethod(e, c, recv, innerOf(objTy), ctx, expected, fused, iterator, !!slice);
 
@@ -1384,10 +1395,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
   if (isCollection(objTy)) return emitCollectionCall(e, c, recv, objTy, ctx, ctx.discarded === e);
 
   // Method of a standard type: name converted to snake_case (toString → to_string).
-  if (objTy.name === "Vec" && c.property === "push") {
-    if (e.args.length !== 1) fail("push expects a value", e.pos);
-    return recv + ".push(" + emitOwned(e.args[0]!, ctx, objTy.args[0]) + ")";
-  }
+  if (objTy.name === "Vec" && c.property === "push") return emitPush(e, recv, objTy, ctx);
   return `${recv}.${rustName(c.property)}(${e.args.map((a) => emitOwned(a, ctx)).join(", ")})`;
 }
 

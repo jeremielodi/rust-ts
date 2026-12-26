@@ -109,6 +109,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "ObjectExpr": e.fields.forEach(field => visit(field.value, "owned")); break;
         // A spread reads the fields of its value: they are moved or copied one by one (objectSpread.ts).
         case "ObjectSpreadExpr": e.parts.forEach(part => "spread" in part ? visit(part.spread) : visit(part.value, "owned")); break;
+        // The elements of a spread array are moved or copied into the new one (arraySpread.ts).
+        // [...set]: the Set iterates in insertion order, as Array.from(set).
+        case "SpreadExpr": markIterated(iterSource(e.value, ctx), ctx); visit(e.value); break;
         case "TemplateExpr": e.spans.forEach(span => visit(span.expr)); break;
         case "Identifier": {
           const v = ctx.lookup(e.name);

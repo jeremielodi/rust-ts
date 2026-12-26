@@ -156,7 +156,11 @@ function bindingPattern(p: O.BindingPattern, lower: (e: O.Expression) => Expr): 
     return { name: b.name, pos: b.start };
   };
   if (p.type === "ArrayPattern") {
-    return { kind: "ArrayPattern", pos: p.start, elems: p.elements.map(el => {
+    const last = p.elements.at(-1);
+    // [first, ...rest]: destructuring.ts turns the rest into list.slice(1).
+    const rest = last?.type === "RestElement" ? name(last.argument) : undefined;
+    if (rest?.pattern || rest?.default) fail(p, "the rest of an array pattern is a plain name", "[first, ...rest]");
+    return { kind: "ArrayPattern", pos: p.start, ...(rest && { rest }), elems: p.elements.slice(0, rest ? -1 : undefined).map(el => {
       if (el?.type === "RestElement") return fail(el, "rest elements in destructuring are not supported", "use slice() or index the elements");
       return name(el);
     }) };
@@ -202,6 +206,12 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
   const params = n.params.map(param => {
     const p = param.type === "AssignmentPattern" ? param.left : param;
     // ({ id, name }: Row) => ...: destructuring.ts names the parameter.
+    // ...xs: int[]: the remaining arguments, in an array.
+    if (p.type === "RestElement") {
+      if (!lower) fail(p, "a rest parameter requires a function or method declaration", "list the parameters");
+      if (p.argument.type !== "Identifier") fail(p, "a rest parameter is a plain name", "...items: int[]");
+      return { name: p.argument.name, type: annotation(p.typeAnnotation ?? p.argument.typeAnnotation), pos: p.start, rest: true };
+    }
     if ((p.type === "ObjectPattern" || p.type === "ArrayPattern") && (lower ?? patterns)) {
       if (param.type === "AssignmentPattern" && !lower) fail(p, "optional and default parameters require a function or method declaration");
       return { name: "", pattern: bindingPattern(p, (lower ?? patterns)!), type: annotation(p.typeAnnotation), pos: p.start,
@@ -718,7 +728,7 @@ class Lowering {
   private routeHandlers?: Set<O.Node>;
 
   private arguments(args: O.Argument[]): Expr[] {
-    return args.map(a => a.type === "SpreadElement" ? unsupported(a)
+    return args.map(a => a.type === "SpreadElement" ? { kind: "SpreadExpr", value: this.expr(a.argument), pos: a.start }
       : a.type === "Identifier" && a.name === "undefined" ? { kind: "Identifier", name: a.name, pos: a.start }
       : this.expr(a));
   }
@@ -774,9 +784,10 @@ class Lowering {
         }
         const items: (Commented & { value: Expr })[] = [];
         for (const el of n.elements) {
-          if (!el || el.type === "SpreadElement") fail(n, "each array element must have an explicit value");
+          if (!el) fail(n, "each array element must have an explicit value");
           const comments = this.comments.take(el.start, items.at(-1));
-          items.push({ comments, value: this.expr(el) });
+          // [id, ...cols]: the elements of cols, in place (arraySpread.ts).
+          items.push({ comments, value: el.type === "SpreadElement" ? { kind: "SpreadExpr", value: this.expr(el.argument), pos: el.start } : this.expr(el) });
         }
         return { kind: "ArrayExpr", items, pos, endComments: this.comments.take(n.end - 1, items.at(-1)) };
       }

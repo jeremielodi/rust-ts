@@ -218,6 +218,12 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
         // `name: string | undefined`: owned like an optional parameter.
         : t.name === "Option" ? { name: p.name, ty: t, mode: "owned" } : { name: p.name, ty: t };
     });
+    // ...xs: int[]: the calls gather the remaining arguments (arraySpread.ts).
+    params.forEach((p, i) => {
+      if (!p.rest) return;
+      if (result[i]!.ty.name !== "Vec") fail("a rest parameter is an array", p.pos, `...${p.name}: int[]`);
+      result[i]!.rest = true;
+    });
     ctx.popScope();
     return { params: result, ret: ret ? resolveType(ret, names) : UNIT };
   };

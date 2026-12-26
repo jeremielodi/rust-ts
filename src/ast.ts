@@ -61,6 +61,8 @@ export interface Param {
   defaultValue?: Expr;
   /** `({ id, name }: Row)`: a destructured parameter, named and destructured by destructuring.ts. */
   pattern?: BindingPattern;
+  /** `...xs: int[]`: the last parameter receives the remaining arguments in an array (arraySpread.ts). */
+  rest?: boolean;
   name: string;
   type: TypeNode | undefined;
   pos: number;
@@ -72,6 +74,7 @@ export type Expr =
   | ArrowExpr
   | ObjectExpr
   | ObjectSpreadExpr
+  | SpreadExpr
   | TemplateExpr
   | { kind: "ArrayExpr"; items: (Commented & { value: Expr })[]; endComments?: Comment[]; pos: number }
   | Literal
@@ -92,6 +95,16 @@ export interface ObjectExpr {
   kind: "ObjectExpr";
   fields: (Commented & { name: string; value: Expr; pos: number })[];
   endComments?: Comment[];
+  pos: number;
+}
+
+/**
+ * `...xs` in an array literal (`[id, ...cols]`) or among the arguments of a call
+ * (`list.push(...more)`, a rest parameter): only these places accept it (arraySpread.ts).
+ */
+export interface SpreadExpr {
+  kind: "SpreadExpr";
+  value: Expr;
   pos: number;
 }
 
@@ -179,6 +192,8 @@ export interface AssignExpr {
 
 export interface CallExpr {
   awaited?: boolean;
+  /** `list.slice(n)` made for `const [first, ...rest] = list` (destructuring.ts). */
+  restSlice?: boolean;
   /** Populated for resolved function calls during compilation, after generic inference. */
   binding?: {
     kind: "function" | "import" | "namespace" | "local";
@@ -357,7 +372,8 @@ export interface Binding {
 
 /** `[a, , b]` (tuple or array) or `{ x, y: other }` (struct fields). */
 export type BindingPattern =
-  | { kind: "ArrayPattern"; elems: (Binding | undefined)[]; pos: number }
+  /** `rest`: `[first, ...rest]`, until destructuring.ts turns it into `list.slice(1)`. */
+  | { kind: "ArrayPattern"; elems: (Binding | undefined)[]; rest?: Binding; pos: number }
   | { kind: "ObjectPattern"; props: (Binding & { key: string })[]; pos: number };
 
 export interface LetDecl extends Commented {

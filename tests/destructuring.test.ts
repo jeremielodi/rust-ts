@@ -39,7 +39,7 @@ describe("destructuring: frontend", () => {
   });
 
   it.each([
-    ["const [a, ...rest] = xs;", /rest elements/],
+    ["const [a, ...[b]] = xs;", /rest of an array pattern is a plain name/],
     ["let t: [int, string?] = [1];", /optional/],
   ])("rejects %s", (source, error) => {
     expect(() => parse(source)).toThrow(error);
