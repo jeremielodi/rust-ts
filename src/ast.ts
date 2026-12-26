@@ -75,6 +75,7 @@ export type Expr =
   | ObjectExpr
   | ObjectSpreadExpr
   | SpreadExpr
+  | OptionalExpr
   | TemplateExpr
   | { kind: "ArrayExpr"; items: (Commented & { value: Expr })[]; endComments?: Comment[]; pos: number }
   | Literal
@@ -88,7 +89,7 @@ export type Expr =
   | CallExpr
   | NewExpr
   | MemberExpr
-  | { kind: "IndexExpr"; object: Expr; index: Expr; pos: number }
+  | { kind: "IndexExpr"; object: Expr; index: Expr; pos: number; optional?: boolean }
   | MatchExpr;
 
 export interface ObjectExpr {
@@ -102,6 +103,20 @@ export interface ObjectExpr {
  * `...xs` in an array literal (`[id, ...cols]`) or among the arguments of a call
  * (`list.push(...more)`, a rest parameter): only these places accept it (arraySpread.ts).
  */
+/**
+ * `u?.name`: `then` reads `binding`, the value of `value` when it is set; the whole is
+ * undefined otherwise. `plain` is the same chain without this `?.` (`u.name`), for a
+ * value that is never undefined. Made from the `?.` links by optionalChain.ts.
+ */
+export interface OptionalExpr {
+  kind: "OptionalExpr";
+  value: Expr;
+  binding: string;
+  then: Expr;
+  plain: Expr;
+  pos: number;
+}
+
 export interface SpreadExpr {
   kind: "SpreadExpr";
   value: Expr;
@@ -194,6 +209,8 @@ export interface CallExpr {
   awaited?: boolean;
   /** `list.slice(n)` made for `const [first, ...rest] = list` (destructuring.ts). */
   restSlice?: boolean;
+  /** `cb?.(x)`, until optionalChain.ts lowers the chain. */
+  optional?: boolean;
   /** Populated for resolved function calls during compilation, after generic inference. */
   binding?: {
     kind: "function" | "import" | "namespace" | "local";
@@ -254,6 +271,8 @@ export interface MemberExpr {
   pos: number;
   /** `req.user!.id`: the object is an optional value, asserted to be set. */
   nonNull?: boolean;
+  /** `u?.name`, until optionalChain.ts lowers the chain. */
+  optional?: boolean;
 }
 
 // ---------- Statements ----------

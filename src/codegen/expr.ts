@@ -23,6 +23,7 @@ import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { emitMath, mathBesideLiteral, mathConstant, mathFunction, mathType } from "./math.js";
+import { emitOptionalChain, emitOptionalComparison, omittedArgument, optionalChainType } from "./optionalChain.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
@@ -132,6 +133,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (hasSpread(e)) return arraySpreadType(e, ctx);
       return ty("Vec", e.items[0] ? inferType(e.items[0].value, ctx) : UNKNOWN);
     case "SpreadExpr": return UNKNOWN; // Only arrays and calls accept it (arraySpread.ts).
+    case "OptionalExpr": return optionalChainType(e, ctx); // u?.name (optionalChain.ts)
     case "Literal":
       if (e.litKind === "string") return STRING;
       if (e.litKind === "boolean") return BOOL;
@@ -455,6 +457,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return wrap(e.object, ctx, ATOM) + "[" + index + "]";
     }
     case "SpreadExpr": return spreadError(e);
+    case "OptionalExpr": return emitOptionalChain(e, ctx, expected);
     case "ArrayExpr": {
       // [id, ...cols]: the elements of cols in place.
       if (hasSpread(e)) return emitArraySpread(e, ctx, expected);
@@ -725,6 +728,9 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   if (e.op === "??") return emitPatternDefault(e, ctx) ?? emitCoalesce(e.left, e.right, ctx);
   if (e.op === "instanceof") return emitInstanceof(e, ctx);
+  // `a?.city === "Lyon"` → `a.as_ref().is_some_and(|a| a.city == "Lyon")` (optionalChain.ts)
+  const chained = emitOptionalComparison(e, ctx);
+  if (chained) return chained;
   // `x === undefined` → `x.is_none()`
   const none = emitNoneTest(e, ctx, x => wrap(x, ctx, ATOM), x => inferType(x, ctx));
   if (none) return none;
@@ -1001,7 +1007,7 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
     const a = args[i];
     if (!a || (a.kind === "Identifier" && a.name === "undefined" && !ctx.lookup(a.name))) {
       if (!p.input && (!a || p.ty.name !== "Option")) fail("missing required argument " + p.name, a?.pos ?? pos);
-      return "None";
+      return omittedArgument(p);
     }
     if (p.input) {
       const actual = inferType(a, ctx);

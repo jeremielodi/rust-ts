@@ -1304,6 +1304,50 @@ fn loud_email(contacts: &Vec<Contact>, name: &str) -> String {
 
 Voir [optional.ts](examples/optional.ts), comparé à Node.js par `tests/optional.test.ts`.
 
+### Chaînage optionnel
+
+```ts
+// La ville d'un client, ou "unknown".
+function city(customer: Customer | undefined): string {
+  return customer?.address?.city ?? "unknown";
+}
+
+// Le premier total d'une requête : 0 quand il n'y a aucune ligne.
+function firstTotal(rows: Row[]): int {
+  return rows[0]?.total ?? 0;
+}
+
+notify?.(customer.name);
+const lyon = customer.address?.city === "Lyon";
+```
+
+Le compilateur génère :
+
+```rust
+// La ville d'un client, ou "unknown".
+fn city(customer: Option<Customer>) -> String {
+    match customer.as_ref().and_then(|customer| customer.address.as_ref().map(|address| address.city.clone())) { Some(value) => value, None => String::from("unknown") }
+}
+
+// Le premier total d'une requête : 0 quand il n'y a aucune ligne.
+fn first_total(rows: &Vec<Row>) -> i32 {
+    rows.get(0).map(|row| row.total).unwrap_or(0)
+}
+
+if let Some(notify) = notify.as_ref() { notify(&customer.name); }
+let lyon = customer.address.as_ref().is_some_and(|address| address.city == "Lyon");
+```
+
+- Chaque `?.` teste sa valeur une seule fois, puis le reste de la chaîne lit cette valeur : `map`, ou `and_then` quand la suite est elle-même optionnelle. Un champ, une méthode (`u?.name.toUpperCase()`), une longueur, un indice (`xs?.[0]`) et un appel (`cb?.(1)`) peuvent suivre.
+- Une valeur rangée (variable, champ) est empruntée avec `.as_ref()`, sans copie. Le résultat de `find` aussi : `xs.find(...)?.name` ne copie que le nom.
+- `rows[0]?.total` lit l'élément avec `rows.get(0)` : au-delà de la fin du tableau, la valeur est `undefined` comme en JavaScript, au lieu d'arrêter le programme.
+- `a?.city === "Lyon"` compare dans la chaîne (`is_some_and`) ; `!==` en est la négation, car `undefined` diffère de toute valeur.
+- Un appel optionnel en instruction (`cb?.(1);`, `logger?.info("x");`) devient `if let Some(cb) = ...`. Un callback facultatif omis s'écrit `None::<fn(i32) -> ()>`, un type que rustc sait nommer.
+- `?.` sur une valeur qui n'est jamais `undefined` (`u.name?.trim()`) lit simplement la chaîne.
+- Restent à venir : la véracité d'une valeur optionnelle dans une condition (`if (u?.active)`), l'affichage d'une valeur optionnelle (`undefined`) et les valeurs optionnelles dans `res.json`. Utilise `??` pour donner une valeur par défaut. `x ??= valeur` n'est pas encore pris en charge.
+
+Essaie `rust-ts run examples/optionalChain.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/optionalChain.ts`. `examples/http/profiles.ts` lit des clients et des adresses qui peuvent manquer dans des routes Express ; `tests/optionalChain.test.ts` compare les deux exemples à Node.js.
+
 ### Erreurs et try/catch
 
 ```ts

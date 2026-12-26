@@ -8,6 +8,7 @@ import type {
 import { CompileError } from "./diagnostics.js";
 import { SourceComments } from "./sourceComments.js";
 import { syntaxError } from "./oxcDiagnostics.js";
+import { lowerOptionalChain } from "./optionalChain.js";
 import { lowerDestructuring } from "./destructuring.js";
 
 export function parse(source: string, file = "input.ts"): Program {
@@ -792,18 +793,19 @@ class Lowering {
         return { kind: "ArrayExpr", items, pos, endComments: this.comments.take(n.end - 1, items.at(-1)) };
       }
       case "MemberExpression": {
-        if (n.optional || n.property.type === "PrivateIdentifier") return unsupported(n);
+        if (n.property.type === "PrivateIdentifier") return unsupported(n);
         // req.user!.id: the optional value is asserted to be set.
         const nonNull = n.object.type === "TSNonNullExpression" && !n.computed;
         const object = this.expr(n.object.type === "TSNonNullExpression" && !n.computed ? n.object.expression : n.object);
-        if (n.computed) return { kind: "IndexExpr", object, index: this.expr(n.property), pos };
-        return { kind: "MemberExpr", object, property: n.property.name, pos: n.property.start, ...(nonNull && { nonNull }) };
+        // u?.name: a link of an optional chain (optionalChain.ts).
+        const optional = n.optional ? { optional: true } : {};
+        if (n.computed) return { kind: "IndexExpr", object, index: this.expr(n.property), pos, ...optional };
+        return { kind: "MemberExpr", object, property: n.property.name, pos: n.property.start, ...(nonNull && { nonNull }), ...optional };
       }
       case "CallExpression": {
         if (n.typeArguments && n.callee.type !== "Identifier")
           return fail(n.typeArguments, "type arguments on a method call are not supported yet", "annotate the result instead: const users = result.rows as User[];");
-        if (n.optional) return unsupported(n);
-        if (n.callee.type === "Identifier") {
+        if (n.callee.type === "Identifier" && !n.optional) {
           if (n.callee.name === "match") return this.match(n);
           if (n.callee.name === "requires" || n.callee.name === "ensures")
             fail(n, "a contract must be at the start of the function body");
@@ -823,8 +825,10 @@ class Lowering {
         const last = args.at(-1);
         if (last?.kind === "ArrowExpr") last.after = this.comments.take(n.end - 1);
         return { kind: "CallExpr", callee, args, pos,
-          ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) };
+          ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }), ...(n.optional && { optional: true }) };
       }
+      // u?.address?.city: the value of each `?.` is tested once (optionalChain.ts).
+      case "ChainExpression": return lowerOptionalChain(this.expr(n.expression));
       case "NewExpression": {
         const callee = n.callee;
         const className = callee.type === "Identifier" ? callee.name

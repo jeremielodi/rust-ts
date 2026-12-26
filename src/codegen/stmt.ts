@@ -28,6 +28,7 @@ import { emitRateLimitStart, emitRateLimitStatics } from "./expressRateLimit.js"
 import { emitUploadStatics, uploadParams } from "./expressMulter.js";
 import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMethods.js";
 import { readPattern, unusedPattern } from "./patterns.js";
+import { isOptionalCall } from "./optionalChain.js";
 import { isQueryInterface } from "../destructuring.js";
 import { collectModuleConstants, emitConstantAliases, emitConstantDecl, emitConstantStatics, isConstantDecl, noteTopLevel, sharedForJson, withConstantReads } from "./moduleConstants.js";
 import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
@@ -1654,7 +1655,8 @@ function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keywo
 
 function emitExprStmt(e: Expr, ctx: Ctx): string {
   if (e.kind === "AssignExpr") return emitAssign(e, ctx);
-  if (e.kind === "CallExpr") {
+  // cb?.(1); a call at the end of an optional chain (optionalChain.ts).
+  if (e.kind === "CallExpr" || isOptionalCall(e)) {
     ctx.discarded = e;
     try {
       return emitExpr(e, ctx);

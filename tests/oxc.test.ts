@@ -56,7 +56,7 @@ describe("Oxc TypeScript frontend", () => {
   });
 
   it("rejects valid TypeScript outside the supported language subset", () => {
-    expect(() => parse("const x = data?.field;")).toThrow(/ChainExpression/);
+    expect(() => parse("let x = data;\nx ??= 1;")).toThrow(/AssignmentExpression/);
     expect(() => parse("async function f() {}")).toThrow(/async/);
     expect(() => parse("const x = 1 as any;")).toThrow(/TSAsExpression/);
   });
