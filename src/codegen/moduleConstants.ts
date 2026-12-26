@@ -23,7 +23,8 @@ type ImportBinding = ImportDecl["bindings"][number];
 import { fail, forEachExpr, rustName, type Ctx, type TypeInfo } from "./context.js";
 import { emitOwned, inferType, rustStringLiteral } from "./expr.js";
 import { imported, type Out } from "./stmt.js";
-import { isCopy, isKnown, isString, renderType, resolveType, type Ty } from "./types.js";
+import { isCopy, isKnown, isNumeric, isString, renderType, resolveType, type Ty } from "./types.js";
+import { isLiteralArithmetic } from "./numbers.js";
 
 export interface ModuleConstant {
   /** Its name in the source of this module (the local name of an import). */
@@ -120,11 +121,13 @@ function names(stmts: Stmt[]): Set<string> {
 }
 
 /** `export default new BookModel()` → BOOK_MODEL; otherwise the name of the constant. */
-function staticNameOf(decl: LetDecl, taken: Set<string>): string {
+function staticNameOf(decl: LetDecl, taken: Set<string>, literal = false): string {
   const init = decl.init;
   const base = decl.name !== "default" ? decl.name
     : init?.kind === "NewExpr" && !init.className.includes(".") ? init.className : "default";
   let name = rustName(base).replace(/^r#/, "").toUpperCase();
+  // const MAX_SIZE = compute(): the static cannot share the name of the reference that reads it.
+  if (!literal && name === rustName(decl.name)) name += "_STATIC";
   while (taken.has(name)) name += "_";
   taken.add(name);
   return name;
@@ -173,10 +176,12 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
     const t = decl.type ? resolveType(decl.type, ctx.types) : withConstants(ctx, () => inferType(decl.init!, ctx));
     const complete = (x: Ty): boolean => isKnown(x) && x.args.every(complete);
     if (!complete(t)) fail(`annotate the type of \`${decl.name}\`: it is a module constant`, decl.pos, `const ${decl.name}: Type = ...;`);
-    const staticName = staticNameOf(decl, taken);
     const init = decl.init.kind === "UnaryExpr" && decl.init.op === "-" ? decl.init.operand : decl.init;
     const literal = init.kind === "Literal" && (isCopy(t) && (init.litKind === "number" || init.litKind === "boolean") ||
-      init === decl.init && init.litKind === "string" && isString(t));
+      init === decl.init && init.litKind === "string" && isString(t)) ||
+      // const DAY_MS = 24 * 3600 * 1000: a Rust const too (numbers.ts).
+      (isNumeric(t) && isLiteralArithmetic(decl.init));
+    const staticName = staticNameOf(decl, taken, literal);
     constants.set(decl.name, { name: decl.name, path: staticName, staticName, ty: t, decl, ...(literal && { literal }) });
     // The importers call the methods of its class.
     if (decl.exported) {
@@ -206,8 +211,12 @@ function withConstants<T>(ctx: Ctx, emit: () => T, only?: Set<string>): T {
 function alias(c: ModuleConstant, ctx?: Ctx): string {
   if (c.shared && ctx?.express?.shared.get(c.name)?.readOnly === false)
     fail(`\`${c.name}\` is modified by the route handlers: modified module state is not supported yet in the other functions`, ctx.express.shared.get(c.name)!.decl.pos);
-  if (c.literal) return `let ${rustName(c.name)} = ${c.path};`;
-  return isCopy(c.ty) ? `let ${rustName(c.name)} = *${c.path};` : `let ${rustName(c.name)} = &*${c.path};`;
+  // const MAX = 3: the body reads the Rust const MAX itself.
+  if (c.literal && rustName(c.name) === c.path) return "";
+  // The reference keeps the name of the source (NAMES), which is not snake case.
+  const allow = /[A-Z]/.test(rustName(c.name)) ? "#[allow(non_snake_case)]\n" : "";
+  if (c.literal) return `${allow}let ${rustName(c.name)} = ${c.path};`;
+  return isCopy(c.ty) ? `${allow}let ${rustName(c.name)} = *${c.path};` : `${allow}let ${rustName(c.name)} = &*${c.path};`;
 }
 
 function declareAlias(c: ModuleConstant, ctx: Ctx): void {
@@ -230,7 +239,7 @@ export function emitConstantAliases(block: Block | Stmt[], out: Out, ctx: Ctx): 
     for (const c of constants.values()) {
       if (!c.decl || stmts.includes(c.decl) || own.has(c.name)) continue;
       if (read.has(c.name)) {
-        out.line(alias(c, ctx));
+        if (alias(c, ctx)) out.line(alias(c, ctx));
         declareAlias(c, ctx);
       } else if (!c.literal) {
         out.line(`${imported("LazyLock", "std::sync::LazyLock", ctx)}::force(&${c.path});`);
@@ -240,7 +249,7 @@ export function emitConstantAliases(block: Block | Stmt[], out: Out, ctx: Ctx): 
   for (const name of read) {
     const c = constants.get(name);
     if (!c || own.has(name) || ctx.lookup(name)) continue;
-    out.line(alias(c, ctx));
+    if (alias(c, ctx)) out.line(alias(c, ctx));
     declareAlias(c, ctx);
   }
 }
@@ -266,7 +275,7 @@ export function emitConstantDecl(s: LetDecl, out: Out, ctx: Ctx): boolean {
   const c = registry(ctx).get(s.name);
   if (!c || c.decl !== s) return false;
   if (readAfter.has(s)) {
-    out.line(alias(c, ctx));
+    if (alias(c, ctx)) out.line(alias(c, ctx));
     declareAlias(c, ctx);
   } else if (!c.literal) {
     out.line(`${imported("LazyLock", "std::sync::LazyLock", ctx)}::force(&${c.path});`);
@@ -301,7 +310,7 @@ export function emitConstantStatics(ctx: Ctx): string[] {
       continue;
     }
     lines.push(`${vis}static ${c.staticName}: ${lazy()}<${type}> = ${lazy()}::new(|| {`);
-    for (const o of others) lines.push("    " + alias(o));
+    for (const o of others) if (alias(o)) lines.push(...alias(o).split("\n").map(l => "    " + l));
     for (const l of init.split("\n")) lines.push("    " + l);
     lines.push("});");
   }
@@ -361,7 +370,7 @@ export function withConstantReads(init: Expr, ctx: Ctx, emit: () => string): str
   const used = [...registry(ctx).values()].filter(c => reads.has(c.name));
   if (!used.length) return emit();
   const code = withConstants(ctx, emit, new Set(used.map(c => c.name)));
-  return ["{", ...used.map(c => "    " + alias(c)), ...code.split("\n").map(l => "    " + l), "}"].join("\n");
+  return ["{", ...used.filter(c => alias(c)).flatMap(c => alias(c).split("\n").map(l => "    " + l)), ...code.split("\n").map(l => "    " + l), "}"].join("\n");
 }
 
 /** A declaration of a module constant: allowed beside main. */

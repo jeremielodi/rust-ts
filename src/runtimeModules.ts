@@ -14,6 +14,7 @@ import { mathRuntime } from "./codegen/math.js";
 import { optionalRuntime } from "./codegen/optionalOutput.js";
 import { promiseRuntime } from "./codegen/promises.js";
 import { timersRuntime } from "./codegen/timers.js";
+import { dateRuntime } from "./codegen/dates.js";
 import { sendRuntime } from "./codegen/expressSend.js";
 import { formRuntime } from "./codegen/expressForm.js";
 import { helmetRuntime } from "./codegen/expressHelmet.js";
@@ -44,6 +45,8 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "optional", about: "optional values printed as JavaScript prints them", code: (_, __, rust) => optionalRuntime(rust) },
   { name: "promise", about: "Promise.all, the promises run together on one task", code: (_, __, rust) => promiseRuntime(rust) },
   { name: "timers", about: "setTimeout and setInterval on Tokio tasks", code: (_, __, rust) => timersRuntime(rust) },
+  { name: "date", about: "Date: the calendar, the ISO format and the local time zone", code: (features, _, rust) =>
+    dateRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: features => features.has("postgres") ? pgRuntime : undefined },
   { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
 ];

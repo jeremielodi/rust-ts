@@ -13,6 +13,7 @@ import { isSpawn } from "./threads.js";
 import { isWs } from "./ws.js";
 import { RESPONSE_METHODS, isResponse } from "./express.js";
 import { arrayFrom } from "./expr.js";
+import { dateSetter } from "./dates.js";
 
 
 // Follow calls until mutation and ownership requirements stop changing.
@@ -244,7 +245,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             }
             // res.status(...), res.json(...) in a middleware: the reply of the request, a &mut ExpressResponse.
             const mut = fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex") ||
-              (isResponse(recvTy) && RESPONSE_METHODS.has(property));
+              (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property);
             // Joining a thread consumes its handle.
             const consumes = consumingMethods.has(property) || (property === "join" && recvTy.name === "JoinHandle") ||
               (property === "release" && recvTy.name === PG_CLIENT.name);

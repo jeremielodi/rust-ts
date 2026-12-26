@@ -529,6 +529,7 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
     const rn = rustName(name);
     const mutated = ctx.mutated.has(param);
     if (shared.readOnly) {
+      if (/[A-Z]/.test(rn)) out.line("    #[allow(non_snake_case)]");
       out.line(isCopy(param.ty) ? `    let ${rn} = *${shared.staticName};` : `    let ${rn} = &*${shared.staticName};`);
       ctx.declare(name, { rustName: rn, ty: param.ty, mutable: false, ...(!isCopy(param.ty) && { mode: "ref" as const }) });
     } else if (waits) {
@@ -613,6 +614,7 @@ function emitWsConnection(fn: FnDecl, server: WsServer, ctx: Ctx, comments?: Com
     const shared = app.shared.get(name)!;
     const rn = rustName(name);
     if (shared.readOnly) {
+      if (/[A-Z]/.test(rn)) out.line("#[allow(non_snake_case)]");
       out.line(isCopy(param.ty) ? `let ${rn} = *${shared.staticName};` : `let ${rn} = &*${shared.staticName};`);
       ctx.declare(name, { rustName: rn, ty: param.ty, mutable: false, ...(!isCopy(param.ty) && { mode: "ref" as const }) });
       continue;
@@ -742,6 +744,7 @@ function emitKeptShared(s: LetDecl, out: Out, ctx: Ctx): boolean {
   if (!shared.readOnly) fail(`\`${s.name}\` is modified, so only the route handlers can use it`, s.pos, "keep it out of main, or do not modify it");
   const t = resolveType(shared.type, ctx.types);
   const rn = rustName(s.name);
+  if (/[A-Z]/.test(rn)) out.line("#[allow(non_snake_case)]");
   out.line(isCopy(t) ? `let ${rn} = *${shared.staticName};` : `let ${rn} = &*${shared.staticName};`);
   ctx.declare(s.name, { rustName: rn, ty: t, mutable: false, ...(!isCopy(t) && { mode: "ref" as const }) });
   return true;

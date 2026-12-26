@@ -484,8 +484,8 @@ pub async fn first_page(&self) -> Vec<Book> {
 }
 ```
 
-- Les littéraux numériques, booléens et chaînes deviennent des `const` (`const SEPARATOR: &str = ", ";`). Les autres valeurs deviennent des `static LazyLock<T>`, exportés en `pub(crate)` quand le module les exporte. `export default new BookModel()` donne le static `BOOK_MODEL`.
-- Chaque fonction, méthode ou handler qui lit une constante commence par `let settings = &*SETTINGS;`. Le corps garde le nom TypeScript.
+- Les littéraux numériques, booléens et chaînes deviennent des `const` (`const SEPARATOR: &str = ", ";`), comme les calculs de littéraux (`const WINDOW_MS = 15 * 60 * 1000;`). Les autres valeurs deviennent des `static LazyLock<T>`, exportés en `pub(crate)` quand le module les exporte. `export default new BookModel()` donne le static `BOOK_MODEL`.
+- Chaque fonction, méthode ou handler qui lit une constante commence par `let settings = &*SETTINGS;`. Le corps garde le nom TypeScript. Une constante déjà écrite en majuscules se lit directement quand c'est un `const` (`MAX`), sinon son static prend le nom `NAMES_STATIC`.
 - Les constantes sont créées au démarrage, dans l'ordre où Node.js évalue les modules : chaque dépendance avant son importateur, à la position de la déclaration dans le module. Les `console.log` du chargement s'affichent donc dans le même ordre que sous Node.js.
 - Le fichier qui importe un modèle reçoit aussi les types que ses méthodes renvoient. Une application Express peut envoyer ces interfaces avec `res.json`.
 - Annote le type d'une constante quand l'inférence ne le trouve pas, par exemple `const names: string[] = [];`.
@@ -1634,6 +1634,75 @@ let rounded: i32 = crate::rust_ts_math_round(19.6) as i32;
 - `Math.random()` vient d'un petit générateur xorshift de `rust_ts/math.rs`, initialisé au démarrage, sans dépendance. Comme celui de Node.js, il ne convient pas à la cryptographie.
 
 Essaie `rust-ts run examples/math.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/math.ts`. `examples/http/quotes.ts` calcule des totaux et des pages dans des routes Express ; `tests/math.test.ts` compare les deux exemples à Node.js.
+
+### Dates
+
+```ts
+// Un jour en millisecondes : un double, comme les temps des dates.
+const DAY_MS: double = 24 * 3600 * 1000;
+
+// Le lendemain, à la même heure.
+function nextDay(d: Date): Date {
+  return new Date(d.getTime() + DAY_MS);
+}
+
+// Le texte d'un formulaire : undefined quand ce n'est pas une date.
+function readDate(text: string): Date | undefined {
+  const d = new Date(text);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return d;
+}
+
+// Le premier jour du mois suivant, à minuit, heure locale.
+function startOfNextMonth(d: Date): Date {
+  let first = new Date(d.getTime());
+  first.setDate(1);
+  first.setMonth(first.getMonth() + 1);
+  first.setHours(0, 0, 0, 0);
+  return first;
+}
+```
+
+Rust généré :
+
+```rust
+// Un jour en millisecondes : un double, comme les temps des dates.
+const DAY_MS: f64 = 24.0 * 3600.0 * 1000.0;
+
+// Le lendemain, à la même heure.
+fn next_day(d: crate::RustTsDate) -> crate::RustTsDate {
+    crate::RustTsDate::from_time(d.get_time() + DAY_MS)
+}
+
+// Le texte d'un formulaire : undefined quand ce n'est pas une date.
+fn read_date(text: &str) -> Option<crate::RustTsDate> {
+    let d = crate::RustTsDate::parse(text);
+    if d.get_time().is_nan() {
+        return None;
+    }
+    Some(d)
+}
+
+// Le premier jour du mois suivant, à minuit, heure locale.
+fn start_of_next_month(d: crate::RustTsDate) -> crate::RustTsDate {
+    let mut first = crate::RustTsDate::from_time(d.get_time());
+    first.set_date(1.0);
+    first.set_month(&[f64::from(first.get_month() + 1)]);
+    first.set_hours(&[0.0, 0.0, 0.0, 0.0]);
+    first
+}
+```
+
+- Une `Date` garde, comme en JavaScript, des millisecondes depuis 1970 dans un `double`, NaN pour une date invalide. `Date.now()`, `getTime()`, `Date.UTC(...)` et `Date.parse(...)` donnent des `double`. `getFullYear()`, `getMonth()`, `getDate()`, `getDay()`, `getHours()`... et leurs versions `getUTC...` donnent des `int` ; pour une date invalide, ils valent 0 (NaN dans Node.js). Teste donc une date avec `Number.isNaN(d.getTime())`.
+- `new Date(texte)` lit les formats ISO de JavaScript, comme Node.js : une date seule est en UTC (`2026-12-26`), une date et une heure sans décalage sont en heure locale (`2026-12-26T10:00`, `2026-12-26 10:00:00`), avec `Z` ou `+01:00` sinon. Un jour trop grand déborde sur le mois suivant (`2026-02-30` donne le 2 mars). Les autres textes donnent une date invalide ; Node.js en devine certains, comme `Dec 25, 2026`.
+- `new Date(2026, 11, 25, 18, 30)` et les setters (`setDate`, `setMonth`, `setHours(0, 0, 0, 0)`, `setUTC...`, `setTime`) suivent les règles de JavaScript : les valeurs qui débordent passent au mois ou à l'année suivante, une heure sautée au printemps se lit avec le décalage d'avant le changement, et une heure répétée en automne est la première.
+- L'heure locale est celle de la machine, comme pour Node.js : le fuseau du système sous Windows ; ailleurs, la variable `TZ` (un fichier du dossier zoneinfo ou une règle POSIX), sinon `/etc/localtime`. Tout cela est écrit dans `rust_ts/date.rs`, sans dépendance. Sous Windows, les dates anciennes suivent les plus vieilles règles que connaît Windows, si bien qu'elles peuvent différer de Node.js d'une heure.
+- `a < b` compare les temps de deux dates. `d.toISOString()` et `d.toUTCString()` donnent les textes de JavaScript. `console.log(d)` affiche le texte ISO, et `res.json` envoie les dates en texte ISO, ou `null` pour une date invalide, comme `JSON.stringify`.
+- Une date est copiée en Rust, alors qu'en JavaScript c'est un objet partagé. Un setter n'est donc accepté que sur une variable locale déclarée avec `let`, et seulement si aucune copie n'en est faite avant lui ni dans une boucle qui l'appelle (afficher la date, la comparer ou écrire `new Date(d.getTime())` n'en font pas). Un setter sur un paramètre ou un champ est refusé.
+- `24 * 3600 * 1000` à côté d'un `double` s'écrit en `double`. Un `int` reste un `int` : `d.getTime() + n` est refusé quand `n` est un `int` ; écris `(n as double)`, ou déclare la constante en `double`. `Number.isNaN`, `isNaN`, `Number.isFinite` et `isFinite` testent un `double`.
+- Sont refusés avec un message : `${d}`, `"..." + d`, `String(d)` et `d.toString()`, dont le texte nomme le fuseau dans la langue du système (utilise `d.toISOString()`), `===` entre deux dates (compare `getTime()`), et `JSON.parse` vers un champ `Date` (JSON donne un texte ; déclare un `string`, puis `new Date(texte)`). `toLocaleString`, `toLocaleDateString` et les dates des requêtes SQL viendront plus tard.
+
+Essaie `rust-ts run examples/dates.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/dates.ts`. L'application [http/agenda.ts](examples/http/agenda.ts) lit des dates dans la requête et les renvoie en JSON ; `tests/dates.test.ts` compare les deux exemples à Node.js et vérifie les fuseaux de Paris, Sydney et Kolkata.
 
 ### Chaînes Unicode
 

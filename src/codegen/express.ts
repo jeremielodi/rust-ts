@@ -352,7 +352,9 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     // A constant (a pg pool...) can also serve main, before app.listen.
     const kept = outside.has(name) && !shared.mutable;
     if (!kept) stmts.splice(stmts.indexOf(shared), 1);
-    const staticName = rustName(name).replace(/^r#/, "").toUpperCase();
+    let staticName = rustName(name).replace(/^r#/, "").toUpperCase();
+    // const DAY_MS = ...: the handlers read it by its name, which the static cannot take.
+    if (staticName === rustName(name)) staticName += "_STATIC";
     app.shared.set(name, { name, staticName, decl: shared, type, kept });
   }
   for (const route of [...app.routes, ...(app.ws ? [app.ws] : [])]) {

@@ -4,7 +4,7 @@ import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, 
 import { applyComments } from "./comments.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
-import { BYTES, ERROR, isBytes, RESPONSE } from "./types.js";
+import { BYTES, DATE, ERROR, isBytes, RESPONSE } from "./types.js";
 import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
@@ -27,6 +27,8 @@ import { emitOptionalChain, emitOptionalComparison, omittedArgument, optionalCha
 import { hasOptionalField, optionalJsonObject, shownOptional } from "./optionalOutput.js";
 import { emitPromiseCall, future, promiseSig } from "./promises.js";
 import { emitTimerCall, timerSig } from "./timers.js";
+import { dateArithmeticType, dateSig, emitDateBinary, emitDateCall, emitDateNew, isDateNew, refuseDateText } from "./dates.js";
+import { emitNumberTest, floatArithmetic, isLiteralArithmetic, numberTestSig } from "./numbers.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -173,6 +175,9 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
         const inner = innerOf(l);
         return !isKnown(inner) || (r.name === "Option" && inner.name !== "Option") ? r : inner;
       }
+      // b - a with two dates: a double (dates.ts).
+      const dated = dateArithmeticType(e.op, l, r);
+      if (dated) return dated;
       if (isFloat(l)) return l;
       if (isFloat(r)) return r;
       if (e.left.kind === "Literal" && isInt(r)) return r;
@@ -184,6 +189,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "AssignExpr":
       return UNIT;
     case "NewExpr": {
+      if (isDateNew(e, ctx)) return DATE;
       if (isPgNew(e)) return resolveType({ kind: "TypeRef", name: "pg:Pool", args: [], pos: e.pos }, ctx.types);
       if (isCollectionNew(e, ctx)) return collectionNewType(e, ctx);
       if (isMutexNew(e, ctx)) return mutexNewType(e, ctx);
@@ -288,7 +294,7 @@ export function rustStringLiteral(s: string): string {
 }
 
 /** Pieces of a format string: literal text or an expression to interpolate. */
-type Part = { text: string } | (Commented & { expr: Expr });
+type Part = { text: string } | (Commented & { expr: Expr; printed?: boolean });
 
 /** Flattens `"a" + x + "b"` into format pieces. */
 function concatParts(e: Expr, ctx: Ctx): Part[] {
@@ -343,6 +349,8 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
         part.expr.pos, t.name === "JoinHandle" ? "print its result: h.join()" : "print the value it holds: m.get()");
     }
     if (t.enum) markDisplayed(t, ctx);
+    // console.log(d) shows the ISO text; `${d}` would be the text of toString (dates.ts).
+    if (t.name === DATE.name && !part.printed) refuseDateText(part.expr);
     // An optional value shows `undefined` or the value (optionalOutput.ts).
     const shown = shownOptional(part.expr, t, ctx);
     if (shown?.inner.enum) markDisplayed(shown.inner, ctx);
@@ -541,6 +549,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (ctx.ctorLocals) fail("bare `this` cannot be used in a constructor", e.pos, "access the fields: this.x");
       return "self";
     case "BinaryExpr":
+      // 24 * 3600 * 1000 where a double is expected → 24.0 * 3600.0 * 1000.0 (numbers.ts).
+      if (expected && isFloat(expected) && isLiteralArithmetic(e)) return floatArithmetic(e, x => emitLiteral(x, expected));
       return emitBinary(e, ctx);
     case "CastExpr": {
       if (isRowsAccess(e.value, x => inferType(x, ctx))) return emitRows(e.value, resolveType(e.target, ctx.types), ctx);
@@ -576,6 +586,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "CallExpr":
       return emitCall(e, ctx, expected);
     case "NewExpr": {
+      // new Date(...): dates.ts.
+      if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
       if (isPgNew(e)) return emitPgNew(e, ctx, url => {
         if (!isString(inferType(url, ctx))) fail("the connection string must be a string", url.pos);
         return url.kind === "Literal" ? rustStringLiteral(String(url.value)) : "&" + wrap(url, ctx, UNARY);
@@ -765,6 +777,9 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   if (isStringConcat(e, ctx)) {
     if (e.op === "+") return `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
   }
+  // b - a, a < b with dates: their times (dates.ts).
+  const dated = emitDateBinary(e, ctx);
+  if (dated) return dated;
   const op = e.op === "===" ? "==" : e.op === "!==" ? "!=" : e.op;
   const p = PREC[e.op] ?? ATOM;
   const lt = inferType(e.left, ctx);
@@ -800,7 +815,7 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   if ((e.op === "&&" || e.op === "||") && ((isKnown(lt) && lt.name !== "bool") || (isKnown(rt) && rt.name !== "bool"))) {
     fail(`\`${e.op}\` applies to booleans`, e.pos, "compare explicitly, e.g. `x != 0`");
   }
-  if (isNumeric(lt) && isNumeric(rt) && lt.name !== rt.name && e.left.kind !== "Literal" && e.right.kind !== "Literal") {
+  if (isNumeric(lt) && isNumeric(rt) && lt.name !== rt.name && !isLiteralArithmetic(e.left) && !isLiteralArithmetic(e.right)) {
     fail(`operation \`${e.op}\` between \`${lt.name}\` and \`${rt.name}\``, e.pos, "Rust does not mix numeric types: use the same type on both sides");
   }
 
@@ -952,7 +967,8 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
-  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx);
+  // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts).
+  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1099,6 +1115,7 @@ function pureStage(e: CallExpr, ctx: Ctx): boolean {
 }
 
 function requireJsonType(t: Ty, ctx: Ctx, pos: number, what = "JSON.parse"): void {
+  if (t.name === DATE.name) fail(`${what} gives the text of a date, not a Date`, pos, "declare the field as a string, then convert it: new Date(text)");
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
   if (t.name === "Vec" || t.name === "Option") return requireJsonType(innerOf(t), ctx, pos, what);
   const info = ctx.types.get(t.name);
@@ -1175,6 +1192,8 @@ function serializable(e: Expr, ctx: Ctx): Ty {
 
 /** JSON.stringify of primitives, arrays, tuples and local data interfaces (derive Serialize). */
 function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void {
+  // A date is its ISO text in JSON, or null when invalid (dates.ts).
+  if (t.name === DATE.name) return;
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
   if (ctx.types.get(t.name)?.serialized) return;
   if (isBytes(t)) fail("res.json does not support Buffer values", pos, "send text with res.send(buffer.toString())");
@@ -1210,7 +1229,8 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
   }
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx);
+  // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts.
+  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);
@@ -1360,7 +1380,8 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     const parts: Part[] = [];
     e.args.forEach((a, i) => {
       if (i > 0) parts.push({ text: " " });
-      parts.push(...concatParts(a, ctx));
+      if (inferType(a, ctx).name === DATE.name) parts.push({ expr: a, printed: true });
+      else parts.push(...concatParts(a, ctx));
     });
     return `${mac}(${buildFormat(parts, ctx)})`;
   }

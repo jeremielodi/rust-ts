@@ -25,6 +25,8 @@ export const BYTES = ty("Vec", ty("u8"));
 export const RESPONSE = ty("crate::RustTsFetchResponse");
 /** The handle of setTimeout / setInterval (timers.ts): a number, Copy. */
 export const TIMER = ty("crate::RustTsTimer");
+/** A Date: milliseconds in a double, Copy (dates.ts). */
+export const DATE = ty("crate::RustTsDate");
 /** A caught error (`catch (e)`, `e as Error`): see errors.ts. */
 export const ERROR = ty("crate::RustTsError");
 export const ERROR_TYPES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"]);
@@ -91,6 +93,10 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (ERROR_TYPES.has(name) && !userTypes.has(name) && !args.length) return ERROR;
   // NodeJS.Timeout: the value of setTimeout and setInterval (timers.ts).
   if ((name === "NodeJS.Timeout" || name === "NodeJS.Timer") && !userTypes.has(name)) return TIMER;
+  if (name === "Date" && !userTypes.has(name)) {
+    if (args.length) throw new CompileError("Date takes no type arguments", pos);
+    return DATE;
+  }
   if (name === "Response" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("Response takes no type arguments", pos);
     return RESPONSE;
@@ -227,7 +233,7 @@ export function renderType(t: Ty, uses?: Set<string>): string {
 }
 
 export function isCopy(t: Ty): boolean {
-  return !!t.enum || isNumeric(t) || ["bool", "()", "_", TIMER.name].includes(t.name) ||
+  return !!t.enum || isNumeric(t) || ["bool", "()", "_", TIMER.name, DATE.name].includes(t.name) ||
     (["Option", "Result", "Tuple"].includes(t.name) && t.args.every(isCopy));
 }
 
