@@ -115,16 +115,18 @@ function emitSleep(e: CallExpr, ctx: Ctx): string {
   const [delay] = e.args;
   if (!e.awaited || !delay) fail("new Promise is only supported as a wait for now", e.pos, "await new Promise(resolve => setTimeout(resolve, ms))");
   if (!ctx.inAsync) fail("await requires an async function", e.pos);
-  const t = inferType(delay, ctx);
-  if (!isInt(t) && !isFloat(t)) fail("the delay of setTimeout is a number of milliseconds", delay.pos);
   ctx.features.add("rt");
   ctx.features.add("time");
-  // A negative delay waits as long as 0, as in Node.js.
-  const duration = isFloat(t)
-    ? `std::time::Duration::from_secs_f64(${wrap(delay, ctx, UNARY, F64)}.max(0.0) / 1000.0)`
-    : delay.kind === "Literal" ? `std::time::Duration::from_millis(${Math.max(0, Number(delay.value))})`
-    : `std::time::Duration::from_millis(${wrap(delay, ctx, UNARY)}.max(0) as u64)`;
-  return `tokio::time::sleep(${duration}).await`;
+  return `tokio::time::sleep(${delayCode(delay, ctx, 0)}).await`;
+}
+
+/** The delay of a timer in milliseconds, as a Duration of at least `minimum` ms (a negative delay waits as long as it). */
+export function delayCode(delay: Expr, ctx: Ctx, minimum: number): string {
+  const t = inferType(delay, ctx);
+  if (!isInt(t) && !isFloat(t)) fail("the delay of setTimeout is a number of milliseconds", delay.pos);
+  if (isFloat(t)) return `std::time::Duration::from_secs_f64(${wrap(delay, ctx, UNARY, F64)}.max(${minimum}.0) / 1000.0)`;
+  if (delay.kind === "Literal") return `std::time::Duration::from_millis(${Math.max(minimum, Number(delay.value))})`;
+  return `std::time::Duration::from_millis(${wrap(delay, ctx, UNARY)}.max(${minimum}) as u64)`;
 }
 
 /** Rust support code: the joins of Promise.all that the program uses (0: an array). */

@@ -14,6 +14,7 @@ import type { ImportDecl, Program } from "./ast.js";
 import { applyComments } from "./codegen/comments.js";
 import { Ctx, fail, rustName } from "./codegen/context.js";
 import { generate, prepare } from "./codegen/stmt.js";
+import { usesTimers } from "./codegen/timers.js";
 import { CompileError } from "./diagnostics.js";
 import { parse } from "./parser.js";
 
@@ -373,6 +374,8 @@ export function compileModules(source: string, file: string, program: Program, e
   initialize(root);
   const startup = calls.length ? root.ctx.freshName("rust_ts_startup", [...names, ...root.ctx.types.keys()]) : undefined;
   if (startup) for (const unit of emission) unit.ctx.startup = startup;
+  // A module schedules timers: the main of the entry waits for them (codegen/timers.ts).
+  root.ctx.timers = emission.some(unit => usesTimers(unit.program.body));
   const modules: string[] = [];
   let rust = "";
   // Dependencies precede their users. All modules must agree on collection

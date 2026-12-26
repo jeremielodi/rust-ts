@@ -26,6 +26,7 @@ import { emitMath, mathBesideLiteral, mathConstant, mathFunction, mathType } fro
 import { emitOptionalChain, emitOptionalComparison, omittedArgument, optionalChainType } from "./optionalChain.js";
 import { hasOptionalField, optionalJsonObject, shownOptional } from "./optionalOutput.js";
 import { emitPromiseCall, future, promiseSig } from "./promises.js";
+import { emitTimerCall, timerSig } from "./timers.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -951,7 +952,7 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
-  const promise = promiseSig(e, ctx);
+  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1208,7 +1209,8 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
 }`;
   }
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
-  const promise = emitPromiseCall(e, ctx);
+  // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
+  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);

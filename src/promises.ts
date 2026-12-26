@@ -21,6 +21,9 @@ const isPromiseAll = (n: O.Node): n is O.CallExpression =>
  * allows the arrow of the inner `map`, which is parsed as a call of its own (`outer`).
  */
 export function promiseArrows(n: O.CallExpression, outer: Set<O.Node> | undefined): Set<O.Node> | undefined {
+  // setTimeout(async () => ...), setInterval(async () => ...): codegen/timers.ts.
+  if (n.callee.type === "Identifier" && (n.callee.name === "setTimeout" || n.callee.name === "setInterval") && n.arguments[0])
+    return new Set([n.arguments[0]]);
   if (isPromiseAll(n)) {
     const [arg] = n.arguments;
     if (arg?.type === "CallExpression" && arg.callee.type === "MemberExpression" && !arg.callee.computed &&
@@ -39,6 +42,10 @@ export function promiseArrows(n: O.CallExpression, outer: Set<O.Node> | undefine
  */
 export function lowerPromiseAll(call: CallExpr): CallExpr {
   const c = call.callee;
+  // setTimeout(run, ms).unref?.(): a timer always has unref (codegen/timers.ts).
+  if (call.optional && c.kind === "MemberExpr" && (c.property === "unref" || c.property === "ref") && c.object.kind === "CallExpr" &&
+      c.object.callee.kind === "Identifier" && (c.object.callee.name === "setTimeout" || c.object.callee.name === "setInterval"))
+    delete call.optional;
   if (c.kind !== "MemberExpr" || c.property !== "all" || c.object.kind !== "Identifier" || c.object.name !== "Promise") return call;
   const [arg] = call.args;
   if (arg?.kind === "ArrayExpr") {

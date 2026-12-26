@@ -22,6 +22,7 @@ import { emitLayer } from "./expressLayers.js";
 import { recordResult } from "./postgres.js";
 import { absentGuard, noneTest, presentBranch } from "./optional.js";
 import { SKIP_UNDEFINED } from "./optionalOutput.js";
+import { timerVariable, usesTimers, withTimerName } from "./timers.js";
 import { emitCondition, isTruthyCondition, letElseFilter, receiver, truthyBranch, truthyGuard } from "./truthiness.js";
 import { INCOMING } from "./expressRequest.js";
 import { emitStaticLayer } from "./expressStatic.js";
@@ -78,6 +79,8 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   const ordered = options.ordered ?? ctx.iterated;
   setOrderedCollections(ordered);
   prepareDerives(program, ctx);
+  // setTimeout / setInterval: main runs in Tokio and waits for the timers (timers.ts).
+  ctx.timers ||= usesTimers(program.body);
 
   const items: string[][] = [];
   const topLevel: Stmt[] = [];
@@ -353,7 +356,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   if (fn.name === "main") {
     if (fn.params.length) fail("`main` takes no parameters", fn.pos);
     if (ret.name !== "()" && ret.name !== "i32") fail("`main` must return `void` or `int` (exit code)", fn.pos);
-    if (fn.async) {
+    if (fn.async || ctx.timers) {
       ctx.features.add("rt");
       name = ctx.freshName("rust_ts_async_main");
       out.line("#[cfg(not(test))]");
@@ -361,7 +364,10 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
       // A server spreads its requests over the cores, like a hand-written Axum program.
       const flavor = ctx.features.has("http") ? "new_multi_thread" : "new_current_thread";
       out.line(`    let runtime = tokio::runtime::Builder::${flavor}().enable_all().build().expect("Tokio runtime");`);
-      const run = `runtime.block_on(${name}())`;
+      // As Node.js, the program ends once its timers are done (timers.ts).
+      const run = !ctx.timers ? `runtime.block_on(${name}())`
+        : ret.name === "i32" ? `runtime.block_on(async {\n        let code = ${name}().await;\n        crate::rust_ts_timers_settle().await;\n        code\n    })`
+        : `runtime.block_on(async {\n        ${name}().await;\n        crate::rust_ts_timers_settle().await;\n    })`;
       out.line("    " + (ret.name === "i32" ? `std::process::exit(${run});` : run + ";"));
       out.line("}");
       out.line();
@@ -378,7 +384,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
 
   ctx.currentRet = ret;
   ctx.currentFn = fn.name;
-  ctx.inAsync = !!fn.async;
+  ctx.inAsync = !!fn.async || (fn.name === "main" && ctx.timers);
   // Its errors can reach a try/catch: it returns them (see errors.ts).
   ctx.resultMode = ctx.errors.results.has(sig);
   if (ctx.resultMode && fn.exported)
@@ -398,7 +404,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   ctx.resultMode = false;
   ctx.genericHeaders.push(() => {
     const generics = genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
-    out.lines[header] = `${vis}${fn.async ? "async " : ""}fn ${name}${generics}(${params.join(", ")})${retCode} {`;
+    out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}fn ${name}${generics}(${params.join(", ")})${retCode} {`;
   });
   out.line("}");
   out.comments(fn.after);
@@ -1683,7 +1689,8 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
     declared = F64;
   }
   if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
-  const init = s.init ? emitOwned(s.init, ctx, declared) : undefined;
+  // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
+  const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
   const t = declared ?? (s.init ? inferType(s.init, ctx) : UNKNOWN);
   if (s.init && inferType(s.init, ctx).name === "()") fail("this expression produces no value", s.init.pos);
   // `let r = None;` / `let r = Ok(1);`: Rust cannot infer the missing type.
@@ -1692,7 +1699,8 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
     fail(`cannot infer the full type of \`${s.name}\``, s.pos, `annotate it: let ${s.name}: ${example} = ...;`);
   }
 
-  const rn = rustName(s.name);
+  // A timer that only its own callback reads: `_poll` (timers.ts).
+  const rn = timerVariable(s, ctx) ?? rustName(s.name);
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
   const mut = ((s.mutable || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";

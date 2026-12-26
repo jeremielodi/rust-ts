@@ -276,6 +276,8 @@ export class Ctx {
   /** Name of the current function (for error messages). */
   currentFn = "";
   inAsync = false;
+  /** The program schedules timers: `main` runs in Tokio and waits for them (timers.ts). */
+  timers = false;
   /** Call used as a statement: its value is discarded (`m.delete(k);`). */
   discarded: Expr | undefined;
   /** For each enclosing `switch`: number of loops open when it started (a `break` there ends the case). */

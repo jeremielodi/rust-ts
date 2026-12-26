@@ -266,7 +266,62 @@ tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 - `Promise.all([f(), g()])` donne un tuple, qu'on déstructure avec `const [a, b] = ...`. `Promise.all(items.map(async (item) => ...))` donne un tableau dans l'ordre des éléments. Une fonction fléchée qui renvoie l'appel (`items.map(item => f(item))`) convient aussi. Les variables lues hors de la fonction fléchée sont prêtées à chaque future (`let started = &started;`).
 - Les jonctions `rust_ts_join2`, ..., `rust_ts_join_all` sont écrites dans `rust_ts/promise.rs`, sans dépendance.
 - `await new Promise(r => setTimeout(r, ms))` attend avec la minuterie de Tokio. Un délai négatif attend comme 0.
-- Ne sont pas encore pris en charge : les erreurs d'un appel de `Promise.all` qui atteindraient un `try` ou l'appelant (attends alors les appels un par un dans le `try`), une promesse rangée dans une variable, `Promise.allSettled` / `race`, `new Promise` hors de l'attente, et les rappels de `setTimeout` / `setInterval` (étape suivante).
+- Ne sont pas encore pris en charge : les erreurs d'un appel de `Promise.all` qui atteindraient un `try` ou l'appelant (attends alors les appels un par un dans le `try`), une promesse rangée dans une variable, `Promise.allSettled` / `race`, et `new Promise` hors de l'attente.
+
+#### setTimeout et setInterval
+
+```ts
+function startPolling(name: string): void {
+  let runs = 0;
+  // Le minuteur s'arrête lui-même au troisième tour.
+  const poll = setInterval(() => {
+    runs += 1;
+    console.log(`${name} poll ${runs}`);
+    if (runs === 3) clearInterval(poll);
+  }, 50);
+}
+
+startPolling("jobs");
+const cancelled = setTimeout(() => console.log("never"), 10);
+clearTimeout(cancelled);
+// unref : le programme n'attend pas ce minuteur.
+setInterval(() => console.log("heartbeat"), 60000).unref();
+```
+
+Rust généré :
+
+```rust
+fn start_polling(name: &str) {
+    let mut runs = 0;
+    // Le minuteur s'arrête lui-même au troisième tour.
+    let _poll = {
+        let name = name.to_string();
+        crate::RustTsTimer::new().interval(std::time::Duration::from_millis(50), move |poll| {
+            runs += 1;
+            println!("{name} poll {runs}");
+            if runs == 3 {
+                poll.clear();
+            }
+        })
+    };
+}
+
+let cancelled = crate::RustTsTimer::new().timeout(std::time::Duration::from_millis(10), move |_| {
+    println!("never");
+});
+cancelled.clear();
+// unref : le programme n'attend pas ce minuteur.
+crate::RustTsTimer::new().interval(std::time::Duration::from_millis(60000), move |_| {
+    println!("heartbeat");
+}).unref();
+```
+
+- Chaque minuteur est une tâche Tokio. Un programme qui utilise des minuteurs démarre Tokio, même s'il n'est pas async, et attend à la fin de `main` ses minuteurs en cours, comme Node.js. Les minuteurs `unref()` ne le retiennent pas ; `ref()` le retient de nouveau. Cela vaut aussi pour les minuteurs d'un module importé.
+- Le rappel reçoit une copie des constantes et des variables jamais modifiées (`let name = name.to_string();`). Il peut modifier une variable que lui seul utilise ensuite (`runs`). Les autres cas sont refusés avec un message : une variable modifiée lue après la création du minuteur ou par un autre rappel, ou un minuteur créé dans une boucle qui modifie une variable capturée. Les constantes de module ne sont pas copiées.
+- Le rappel peut arrêter son propre minuteur (`clearInterval(poll)` devient `poll.clear()`). Un minuteur gardé dans une variable `T | undefined` est arrêté par `crate::rust_ts_clear_timer(t)`.
+- Un rappel async (`setTimeout(async () => { ... }, ms)`, ou une fonction async donnée par son nom) s'exécute jusqu'au bout. Les tours d'un `setInterval` async se chevauchent, comme dans Node.js ; ils ne peuvent donc pas modifier une variable capturée.
+- Le délai vaut au moins 1 ms, comme dans Node.js. Les minuteurs sont écrits dans `rust_ts/timers.rs`.
+- Ne sont pas encore pris en charge : les arguments après le délai, `new Promise((resolve, reject) => ...)` en général, et un état partagé modifié par plusieurs rappels.
 
 Essaie `rust-ts run examples/promises.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/promises.ts`. `examples/http/dashboard.ts` charge ses chiffres ensemble dans des routes Express ; `tests/promises.test.ts` compare les deux exemples à Node.js.
 
