@@ -19,6 +19,7 @@ import { arrayFrom } from "./expr.js";
 import { dateSetter } from "./dates.js";
 import { regexCallbackTypes } from "./regex.js";
 import { regExpNewFails } from "./regexNew.js";
+import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeofOperands, typeofRewrite } from "./typeofCheck.js";
 
 
 // Follow calls until mutation and ownership requirements stop changing.
@@ -107,7 +108,22 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       if (!isCopy(p.ty)) p.mode ??= "ref";
       bind(p.name, p.ty, p, p);
     }
+    /** The variables a typeof reads (named `_x` when nothing else does). */
+    function typeofRead(e: Expr): void {
+      for (const operand of typeofOperands(e)) {
+        markTypeofField(operand, ctx);
+        const name = rootName(operand);
+        const b = name !== undefined ? bindings.get(ctx.lookup(name)!) : undefined;
+        if (b) markRead(b.decl, true);
+      }
+    }
     function visit(e: Expr, mode?: ParamInfo["mode"]): void {
+      // typeof, decided at compile time: only what runs is visited (typeofCheck.ts).
+      const decided = typeofRewrite(e, ctx);
+      if (decided) {
+        typeofRead(e);
+        return visit(decided, mode);
+      }
       if (mode === "mut") ctx.writes.add(e);
       if (checking && (mode === "mut" || e.kind === "AssignExpr"))
         fail("a contract cannot modify a value", e.pos);
@@ -140,6 +156,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (!v && ctx.fns.has(e.name) && !ctx.importedFns.has(e.name)) site(e, "value", e.pos, ctx.fns.get(e.name));
           const b = v && bindings.get(v);
           if (!b) return;
+          markRead(b.decl, false);
           // Values defined before a loop must survive the next iteration.
           if (depth > b.depth) ctx.reused.add(e);
           const spawning = spawnStack.at(-1);
@@ -342,10 +359,14 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     }
     // A statement list; a destructuring `let` remembers the statements after it.
     function each(list: Stmt[]): void {
-      list.forEach((s, i) => {
+      for (let i = 0; i < list.length; i++) {
+        // `if (typeof x === "number")`: the branch that runs takes the place of the if (typeofCheck.ts).
+        foldTypeofIf(list, i, ctx, typeofRead);
+        const s = list[i];
+        if (!s) break;
         if (s.kind === "LetDecl" || s.kind === "IfStmt") ctx.following.set(s, list.slice(i + 1));
         stmt(s);
-      });
+      }
     }
     function stmt(s: Stmt): void {
       switch (s.kind) {
@@ -447,6 +468,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         }
         case "IfStmt":
+          // `else if (typeof x === "string")` decided at compile time: the else becomes its branch.
+          for (let decided = s.else?.kind === "IfStmt" ? typeofBranch(s.else, ctx) : undefined; decided && "branch" in decided;
+            decided = s.else?.kind === "IfStmt" ? typeofBranch(s.else, ctx) : undefined) {
+            typeofRead(s.else!.kind === "IfStmt" ? s.else!.test : s.test);
+            s.else = decided.branch ?? undefined;
+          }
           visit(s.test);
           {
             const test = tagTest(s.test, ctx);

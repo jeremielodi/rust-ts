@@ -37,6 +37,7 @@ import { emitRegexStatics, regexConstant } from "./regex.js";
 import { collectModuleConstants, emitConstantAliases, emitConstantDecl, emitConstantStatics, isConstantDecl, noteTopLevel, sharedForJson, withConstantReads } from "./moduleConstants.js";
 import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
 import { emitStatementDelete } from "./records.js";
+import { typeofBranch, typeofField, typeofOnlyName } from "./typeofCheck.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
@@ -419,7 +420,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
 
 function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
   const { ty: t, mode } = param;
-  const rn = rustName(name);
+  const rn = typeofOnlyName(param, rustName(name)) ?? rustName(name);
   ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode, decl: param });
   if (param.input) {
     const mut = !param.defaultValue && ctx.mutated.has(param) ? "mut " : "";
@@ -1091,6 +1092,15 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       } else out.line(returnCode(emitReturnValue(s.value, ret, s.pos, ctx), ctx));
       return;
     case "IfStmt": {
+      // `if (typeof x === "number")`: only the branch that runs, or a presence test (typeofCheck.ts).
+      const decided = typeofBranch(s, ctx);
+      if (decided && "branch" in decided) {
+        const branch = decided.branch;
+        if (branch?.kind === "Block" && !branch.body.some(st => st.kind === "LetDecl")) branch.body.forEach(st => emitStmt(st, ret, out, ctx));
+        else if (branch) emitStmt(branch, ret, out, ctx);
+        return;
+      }
+      if (decided) s = { ...s, test: decided.test };
       // `if (x === undefined) { return; }` → `let Some(x) = x else { return; };`
       const leaves = (body: Stmt[]) => alwaysReturns(body, ctx) || body.at(-1)?.kind === "LoopControl";
       // `if (!user) { return; }` too, with the truthiness of JavaScript (truthiness.ts).
@@ -1639,6 +1649,8 @@ function writtenAfter(place: Expr, stmts: Stmt[], ctx: Ctx): boolean {
 }
 
 function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keyword: string): void {
+  const decided = typeofBranch(s, ctx);
+  if (decided && "test" in decided) s = { ...s, test: decided.test };
   const t = inferType(s.test, ctx);
   if (isKnown(t) && t.name !== "bool" && !isTruthyCondition(s.test, ctx)) {
     fail(`the condition must be a boolean, not \`${renderType(t)}\``, s.test.pos, "compare explicitly, e.g. `if (x != 0)`");
@@ -1711,7 +1723,8 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   }
 
   // A timer that only its own callback reads: `_poll` (timers.ts).
-  const rn = timerVariable(s, ctx) ?? rustName(s.name);
+  // A variable that only typeof reads: `_count` (typeofCheck.ts).
+  const rn = timerVariable(s, ctx) ?? typeofOnlyName(s, rustName(s.name)) ?? rustName(s.name);
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
   const mut = ((s.mutable || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
@@ -1802,7 +1815,8 @@ function emitStruct(
   for (const [fname, f] of info.fields) {
     const fvis = exported && !privateFields.has(fname) ? "pub " : "";
     // Optional data may be supplied even when this program never reads it.
-    if (f.optional && !fvis) out.line("#[allow(dead_code)]");
+    // A field read only by typeof (typeofCheck.ts) is not read by the Rust code.
+    if ((f.optional || typeofField(name, fname, ctx)) && !fvis) out.line("#[allow(dead_code)]");
     out.comments(fieldDecls.get(fname)?.comments, { doc: true });
     const storage = f.boxedLink ? ty("Option", ty("Box", f.ty.args[0]!)) : f.ty;
     if (rustName(fname) !== fname) renames.push([out.lines.length, fname]);

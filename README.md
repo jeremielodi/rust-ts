@@ -2073,6 +2073,59 @@ fn validate(p: &Product, limits: &crate::RustTsRecord<i32>) -> crate::RustTsReco
 
 Essaie `rust-ts run examples/records.ts`. `tests/records.test.ts` compare l'exemple à Node.js, ainsi que 3000 opérations au hasard (ajouts, suppressions, lectures) sur des clés difficiles (`"0"`, `"01"`, `"-1"`, `"4294967295"`, `""`).
 
+### typeof, connu à la compilation
+
+rust-ts connaît le type de chaque valeur : le texte de `typeof x` s'en déduit dès la compilation, comme dans [typeof.ts](examples/typeof.ts). Seule une valeur optionnelle (`T | undefined`) se teste à l'exécution :
+
+```ts
+// Seule la branche des nombres peut s'exécuter : l'autre disparaît.
+function describe(value: double): string {
+  if (typeof value === "number") {
+    return `number ${value}`;
+  }
+  return "something else";
+}
+
+// Une valeur optionnelle : typeof dit si elle est là.
+function noteOf(item: Item): string {
+  const note = item.note;
+  if (typeof note === "string") {
+    return `note: ${note.toUpperCase()}`;
+  } else if (typeof note === "undefined") {
+    return "no note";
+  }
+  return "never";
+}
+```
+
+devient :
+
+```rust
+// Seule la branche des nombres peut s'exécuter : l'autre disparaît.
+fn describe(value: f64) -> String {
+    format!("number {value}")
+}
+
+// Une valeur optionnelle : typeof dit si elle est là.
+fn note_of(item: &Item) -> String {
+    let note = item.note.clone();
+    if let Some(note) = note.as_deref() {
+        return format!("note: {}", note.to_uppercase());
+    } else if note.is_none() {
+        return String::from("no note");
+    }
+    String::from("never")
+}
+```
+
+- `typeof` donne `"number"` pour `int`, `double` et `long`, `"string"`, `"boolean"`, `"function"` pour une fonction, `"object"` pour les interfaces, classes, unions, tableaux, `Map`, `Set`, `Record`, `Date`, `RegExp` et erreurs. Un enum numérique est un `"number"`, un enum de textes un `"string"`.
+- `typeof x === "texte"` (ou `!==`, `==`, `!=`, `"texte" === typeof x`) devient `true` ou `false`, et un `if` ou un `?:` ne garde que la branche qui s'exécute. Le code d'une branche qui ne peut pas s'exécuter n'est pas compilé, comme TypeScript le voit (la valeur y est de type `never`) ; le code qui suit une branche qui quitte toujours la fonction (`return`, `throw`) disparaît aussi. Avec `&&`, `||` et `!`, ce qui reste de la condition est gardé (`typeof n === "number" && n > 0` devient `n > 0`).
+- Sur une valeur optionnelle, `typeof x === "undefined"` devient `x.is_none()` et `typeof x === "string"` (le type de la valeur) `x.is_some()` : la valeur est alors rétrécie dans la branche, comme avec `x !== undefined`. `typeof x` seul donne `"undefined"` ou le texte du type de la valeur.
+- Une variable lue seulement par `typeof` s'appelle `_nom` en Rust (le compilateur Rust ne la signale pas comme inutilisée), et un champ lu seulement par `typeof` reçoit `#[allow(dead_code)]`.
+- Sont refusés avec un message : `typeof` d'un appel (`typeof f()` : range d'abord la valeur dans une constante), d'un paramètre de type générique, `typeof` comparé à autre chose qu'un texte littéral, et la comparaison des `typeof` de deux valeurs optionnelles.
+
+Essaie `rust-ts run examples/typeof.ts`. `tests/typeof.test.ts` compare l'exemple à Node.js, ainsi que chaque texte de `typeof` sur des valeurs de tous les types, dans 160 conditions tirées au hasard.
+
 ### Chaînes Unicode
 
 Dans [conversions.ts](examples/conversions.ts), `"é🌍!".length` vaut 4 unités UTF-16 et `"é🌍!".chars().length` vaut 3 valeurs scalaires Unicode.

@@ -41,6 +41,7 @@ import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
 import { emitPatternDefault, patternDefaultType } from "./patterns.js";
+import { typeofRewrite } from "./typeofCheck.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
@@ -59,6 +60,9 @@ export const ATOM = 100;
 export const UNARY = 14;
 
 function precOf(e: Expr, ctx: Ctx): number {
+  // typeof, decided at compile time (typeofCheck.ts).
+  const decided = typeofRewrite(e, ctx);
+  if (decided) return precOf(decided, ctx);
   // (e as Error) is the caught error itself.
   if (e.kind === "CastExpr") return resolveType(e.target, ctx.types).name === ERROR.name ? ATOM : 0;
   if (e.kind === "ConditionalExpr") return 0;
@@ -167,6 +171,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "MatchExpr":
       return matchResultType(e, ctx);
     case "ConditionalExpr": {
+      const decided = typeofRewrite(e, ctx);
+      if (decided) return inferType(decided, ctx);
       // `name ? name : "x"`: `name` holds its value in the first branch (truthiness.ts).
       const a = narrowedType(e.test, e.then, ctx, () => inferType(e.then, ctx)), b = inferType(e.else, ctx);
       if (isFloat(b) && isInt(a) && e.then.kind === "Literal") return b;
@@ -200,7 +206,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     }
     case "CastExpr": return resolveType(e.target, ctx.types);
     case "UnaryExpr":
-      return e.op === "!" || e.op === "delete" ? BOOL : inferType(e.operand, ctx);
+      return e.op === "!" || e.op === "delete" ? BOOL : e.op === "typeof" ? STRING : inferType(e.operand, ctx);
     case "AssignExpr":
       return UNIT;
     case "NewExpr": {
@@ -318,9 +324,14 @@ type Part = { text: string } | (Commented & { expr: Expr; printed?: boolean });
 
 /** Flattens `"a" + x + "b"` into format pieces. */
 function concatParts(e: Expr, ctx: Ctx): Part[] {
+  // typeof decided at compile time: its text goes into the format string (typeofCheck.ts).
+  const decided = typeofRewrite(e, ctx);
+  if (decided) return concatParts(decided, ctx);
   if (e.kind === "TemplateExpr") {
     const parts: Part[] = [{ text: e.head }];
-    for (const { expr, text, comments, after } of e.spans) {
+    for (const { expr: written, text, comments, after } of e.spans) {
+      const known = typeofRewrite(written, ctx);
+      const expr = known ?? written;
       if (!comments && !after && expr.kind === "TemplateExpr") parts.push(...concatParts(expr, ctx));
       else if (!comments && !after && expr.kind === "Literal" && expr.litKind === "string") parts.push({ text: String(expr.value) });
       else parts.push({ expr, comments, after });
@@ -416,6 +427,8 @@ function checkEnumValue(e: Expr, expected: Ty, ctx: Ctx): void {
  */
 // A value context consumes its operand. Reads, receivers and formatting borrow it.
 export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
+  const decided = typeofRewrite(e, ctx);
+  if (decided) return emitOwned(decided, ctx, expected);
   if (e.kind === "ConditionalExpr") return emitExpr(e, ctx, expected);
   // process.env[name] is a new value, not a place.
   const env = expected?.name === "Option" || !expected ? emitEnvRead(e, ctx) ?? emitRecordRead(e, ctx) : undefined;
@@ -472,6 +485,9 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
 }
 
 export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
+  // `typeof x === "string"`: a constant, or a presence test for an optional value (typeofCheck.ts).
+  const decided = typeofRewrite(e, ctx);
+  if (decided) return emitExpr(decided, ctx, expected);
   switch (e.kind) {
     case "TemplateExpr": return `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
     case "ObjectExpr": return emitObject(e, ctx, expected);

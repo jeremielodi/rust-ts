@@ -862,7 +862,7 @@ class Lowering {
         if (!binary.has(n.operator) || n.left.type === "PrivateIdentifier") return unsupported(n);
         return { kind: "BinaryExpr", op: n.operator, left: this.expr(n.left), right: this.expr(n.right), pos };
       case "UnaryExpression":
-        if (!["!", "+", "-", "delete"].includes(n.operator)) return unsupported(n);
+        if (!["!", "+", "-", "delete", "typeof"].includes(n.operator)) return unsupported(n);
         return { kind: "UnaryExpr", op: n.operator, operand: this.expr(n.argument), pos };
       case "AssignmentExpression":
         if (!assignments.has(n.operator)) return unsupported(n);
