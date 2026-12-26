@@ -22,6 +22,7 @@ import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optio
 import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest.js";
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
+import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -1188,7 +1189,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
       unary: x => wrap(x, ctx, UNARY),
     });
   }
-  if (e.awaited && !target?.sig?.async) fail("await requires an async function call", e.pos);
+  if (e.awaited && !target?.sig?.async && !callsMethod(e, ctx, x => inferType(x, ctx).name)) fail("await requires an async function call", e.pos);
   if (target?.sig?.async && !e.awaited) fail("async calls must be awaited", e.pos);
   if (c.kind === "MemberExpr" && bufferStatic(c, ctx)) return emitBuffer(e, c, ctx);
   if (c.kind === "MemberExpr" && c.object.kind === "Identifier" && c.object.name === "JSON" &&
@@ -1299,7 +1300,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     const m = info?.methods.get(c.property);
     if (!info || !m) return fail(`\`${c.object.name}\` has no method \`${c.property}\``, c.pos);
     if (m.receiver !== "none") fail(`\`${c.property}\` is not a static method`, c.pos, `call it on an instance: obj.${c.property}()`);
-    return `${info.name}::${rustName(c.property)}(${emitArgs(e.args, m, `\`${info.name}.${c.property}\``, e.pos, ctx)})`;
+    return awaitMethod(`${info.name}::${rustName(c.property)}(${emitArgs(e.args, m, `\`${info.name}.${c.property}\``, e.pos, ctx)})`, e, m, info, c.property);
   }
 
   checkChaining(c, ctx);
@@ -1358,7 +1359,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     if (m.receiver === "mut" && root && !root.mutable) {
       fail(`\`${c.property}()\` modifies \`${root.name}\`, which is a constant`, c.pos, `declare it with \`let ${root.name}\` instead of \`const\``);
     }
-    return `${recv}.${rustName(c.property)}(${emitArgs(e.args, m, `\`${c.property}\``, e.pos, ctx)})`;
+    return awaitMethod(`${recv}.${rustName(c.property)}(${emitArgs(e.args, m, `\`${c.property}\``, e.pos, ctx)})`, e, info.methods.get(c.property)!, info, c.property);
   }
 
   const root = rootVar(c.object, ctx);

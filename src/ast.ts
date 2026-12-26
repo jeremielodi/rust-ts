@@ -369,7 +369,7 @@ export interface MethodDecl extends Commented {
   body: Block | undefined;
   isStatic: boolean;
   isPrivate: boolean;
-  /** `async list(req, res) { ... }`: only a route handler of a controller class can be async yet. */
+  /** `async findAll(): Promise<T> { ... }`, or a route handler of a controller class (asyncMethods.ts). */
   async?: boolean;
   pos: number;
 }

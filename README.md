@@ -143,9 +143,64 @@ async function main(): Promise<void> {
 
 Déclare explicitement `Promise<T>` et utilise `await` directement sur chaque appel asynchrone. Le compilateur produit des fonctions Rust `async fn` et des appels `.await`. Un `main` asynchrone lance un runtime Tokio sur un seul thread. Avec `Promise<int>`, la valeur retournée devient le code de sortie.
 
-Cette version prend en charge les fonctions nommées et les imports entre modules. Elle exclut les promesses stockées dans des variables, `Promise.all`, les méthodes et callbacks asynchrones et `await` au niveau du fichier. Utilise `Result` pour les erreurs récupérables. La commande `verify` reste réservée aux fonctions synchrones.
+Cette version prend en charge les fonctions nommées et les imports entre modules. Elle exclut les promesses stockées dans des variables, `Promise.all`, les callbacks asynchrones et `await` au niveau du fichier. Les méthodes asynchrones sont décrites ci-dessous. Utilise `Result` pour les erreurs récupérables. La commande `verify` reste réservée aux fonctions synchrones.
 
 Avec un `main` asynchrone, `run` et `build` utilisent un projet Cargo temporaire sans le cache des exécutables synchrones. Cargo peut télécharger Tokio lors du premier lancement. Pour conserver les artefacts de compilation, utilise `rust-ts cargo` et relance Cargo dans le dossier généré. Si tu as personnalisé ton manifeste, ajoute `tokio = { version = "1", features = ["rt"] }` sous `[dependencies]`.
+
+#### Méthodes asynchrones
+
+```ts
+class Catalog {
+  private books: Book[] = [];
+  private lookups = 0;
+
+  async byAuthor(author: string): Promise<Book[]> {
+    await query();
+    this.lookups += 1;
+    return this.books.filter(b => b.author === author);
+  }
+
+  // Une méthode async attend les autres à travers `this`.
+  async summary(author: string): Promise<string> {
+    const total = await this.count();
+    const found = await this.byAuthor(author);
+    return `${found.length} of ${total} books by ${author}, ${this.lookups} lookups`;
+  }
+
+  static async seeded(): Promise<Catalog> {
+    let catalog = new Catalog();
+    await catalog.add("Dune", "Frank Herbert", 1965);
+    return catalog;
+  }
+}
+```
+
+Rust généré (extrait) :
+
+```rust
+impl Catalog {
+    async fn by_author(&mut self, author: &str) -> Vec<Book> {
+        query().await;
+        self.lookups += 1;
+        self.books.iter().filter(|&b| b.author == author).cloned().collect::<Vec<_>>()
+    }
+
+    // Une méthode async attend les autres à travers `this`.
+    async fn summary(&mut self, author: &str) -> String {
+        let total = self.count().await;
+        let found = self.by_author(author).await;
+        format!("{} of {total} books by {author}, {} lookups", found.len() as i32, self.lookups)
+    }
+    // ...
+}
+```
+
+- Une méthode `async` d’une classe devient une `async fn` de son `impl`. Elle prend son objet comme les autres méthodes : `&self`, `&mut self` quand elle le modifie, rien pour une méthode `static`. Comme pour les fonctions, elle déclare `Promise<T>`, et chaque appel est attendu avec `await` : `await catalog.summary("...")` devient `catalog.summary("...").await`, `await Catalog.seeded()` devient `Catalog::seeded().await`.
+- Ces méthodes s’appellent depuis les fonctions async, les autres méthodes async (`await this.count()`), `main` et les handlers des routes Express. Les classes génériques peuvent en avoir.
+- Un appel non attendu, ou `await` devant une méthode qui n’est pas async, est une erreur de compilation.
+- Ne sont pas encore pris en charge : une méthode async qui implémente une méthode d’interface (les traits Rust aux méthodes async ne s’utilisent pas en `dyn`), et les erreurs lancées par une méthode qui atteindraient un `try` de l’appelant (comme pour les méthodes synchrones). Un modèle partagé au niveau du module (`export default new BookModel()`, avec un pool déclaré à côté) viendra avec les constantes de module.
+
+Voir [library.ts](examples/async/library.ts), comparé à Node.js par `tests/asyncMethods.test.ts`.
 
 ### Compilation rapide et cache
 

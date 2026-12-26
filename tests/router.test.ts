@@ -113,7 +113,7 @@ describe("Express router diagnostics", () => {
     ['function show(req: string, res: Response): void {\n  res.send("x");\n}\n', 'app.get("/", show);', /expected req: Request/],
     ['interface Params {\n  id: string;\n}\nfunction show(req: Request<Params>, res: Response): void {\n  res.send("x");\n}\n', 'app.get("/", show);', /type arguments of Request are not supported yet/],
     ['function reply(res: Response): void {\n  res.send("x");\n}\n', 'app.get("/", (req, res) => res.send("x"));', /the Express Response type can only annotate a route handler parameter/],
-    ['class C {\n  async load(): Promise<int> {\n    return 1;\n  }\n}\n', 'app.get("/", (req, res) => res.send("x"));', /async methods are not supported yet/],
+    ['interface Loader {\n  load(): int;\n}\nclass C implements Loader {\n  async load(): Promise<int> {\n    return 1;\n  }\n}\n', 'app.get("/", (req, res) => res.send("x"));', /the async method `load` implements a method of `Loader`/],
   ])("diagnoses %s", (head, body, message) => {
     expect(() => compileApp(body, head)).toThrow(message);
   });

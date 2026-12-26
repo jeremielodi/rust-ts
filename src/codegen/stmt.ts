@@ -26,6 +26,7 @@ import { emitStaticLayer } from "./expressStatic.js";
 import { emitHelmetLayer } from "./expressHelmet.js";
 import { emitRateLimitStart, emitRateLimitStatics } from "./expressRateLimit.js";
 import { emitUploadStatics, uploadParams } from "./expressMulter.js";
+import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMethods.js";
 import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
@@ -254,8 +255,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (s.kind === "ClassDecl" && s.ctor?.isPrivate) info.privateMembers.add("constructor");
       for (const m of s.methods) {
         if (info.methods.has(m.name)) fail(`method \`${m.name}\` is declared twice`, m.pos);
-        if (m.async) fail("async methods are not supported yet", m.pos, "only a route handler can be async: router.get(path, controller.method)");
-        info.methods.set(m.name, { ...sigOf(m.params, m.returnType), receiver: m.isStatic ? "none" : "ref" });
+        info.methods.set(m.name, { ...sigOf(m.params, m.returnType), receiver: m.isStatic ? "none" : "ref", ...methodAsync(m, s, ctx) });
       }
       const uses = (t: Ty, name: string): boolean => t.name === name || t.args.some(a => uses(a, name));
       for (const p of info.typeParams ?? []) {
@@ -1834,11 +1834,13 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
     ![...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name));
   const method = display ? "__rust_ts_display" :
     m.name === "default" && info.standard?.factory ? "__rust_ts_default" : rustName(m.name);
-  const head = `${vis}fn ${method}(${[...self, ...params].join(", ")})${retCode}`;
+  const head = `${vis}${asyncPrefix(mi)}fn ${method}(${[...self, ...params].join(", ")})${retCode}`;
   if (info.isTrait) out.line(head + ";");
   else {
     methodHeader(head, info, mi, out, ctx);
+    enterMethod(mi, ctx);
     emitBody(body, mi.ret, m.name, m.pos, out, ctx, mi.params);
+    leaveMethod(ctx);
     out.line("}");
   }
   out.comments(m.after);

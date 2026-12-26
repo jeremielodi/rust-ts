@@ -187,7 +187,7 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
 
 function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsync = false): { params: Param[]; returnType: TypeNode | undefined } {
   if (n.typeParameters && n.type !== "FunctionDeclaration") fail(n, "declare type parameters on a function or class");
-  // Async arrows and methods are checked by the code generator: only route handlers may be async.
+  // Async arrows and methods are checked by the code generator: only route handlers and methods may be async.
   if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration" && !allowAsync)))
     fail(n, "async methods, async callbacks and generators are not supported yet");
   const seen = new Set<string>();
