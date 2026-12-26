@@ -21,6 +21,8 @@ import { emitClosure } from "./expr.js";
 import { emitLayer } from "./expressLayers.js";
 import { recordResult } from "./postgres.js";
 import { absentGuard, noneTest, presentBranch } from "./optional.js";
+import { SKIP_UNDEFINED } from "./optionalOutput.js";
+import { emitCondition, isTruthyCondition, letElseFilter, receiver, truthyBranch, truthyGuard } from "./truthiness.js";
 import { INCOMING } from "./expressRequest.js";
 import { emitStaticLayer } from "./expressStatic.js";
 import { emitHelmetLayer } from "./expressHelmet.js";
@@ -435,7 +437,10 @@ function emitLetElse(s: LetDecl, ret: Ty, out: Out, ctx: Ctx): boolean {
     fail(`after if (!${s.name}), the block must leave: return, throw, break or continue`, guard.pos);
   const name = rustName(s.name);
   out.comments(guard.comments);
-  out.line(`let Some(${s.mutable && ctx.mutated.has(s) ? "mut " : ""}${name}) = ${declared ? emitOwned(s.init, ctx, t) : emitExpr(s.init, ctx, t)} else {`);
+  // `if (!name)` also drops the empty string, 0 and NaN (truthiness.ts).
+  const filter = letElseFilter(guard.test, t.args[0]!, name);
+  const init = declared ? emitOwned(s.init, ctx, t) : emitExpr(s.init, ctx, t);
+  out.line(`let Some(${s.mutable && ctx.mutated.has(s) ? "mut " : ""}${name}) = ${filter ? receiver(init) + filter : init} else {`);
   emitBlockBody(guard.then, ret, out, ctx);
   out.line("};");
   out.comments(guard.after);
@@ -1072,7 +1077,9 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       return;
     case "IfStmt": {
       // `if (x === undefined) { return; }` → `let Some(x) = x else { return; };`
-      const guard = absentGuard(s, ctx, body => alwaysReturns(body, ctx) || body.at(-1)?.kind === "LoopControl", e => emitExpr(e, ctx));
+      const leaves = (body: Stmt[]) => alwaysReturns(body, ctx) || body.at(-1)?.kind === "LoopControl";
+      // `if (!user) { return; }` too, with the truthiness of JavaScript (truthiness.ts).
+      const guard = absentGuard(s, ctx, leaves, e => emitExpr(e, ctx)) ?? truthyGuard(s, ctx, leaves);
       if (guard) {
         out.line(guard.head);
         emitBlockBody(s.then, ret, out, ctx);
@@ -1394,9 +1401,9 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
         out.indent();
         emitStmt(s.init, ret, out, ctx);
       }
-      if (s.test && inferType(s.test, ctx).name !== "bool") fail("the loop condition must be a boolean", s.test.pos);
+      if (s.test && inferType(s.test, ctx).name !== "bool" && !isTruthyCondition(s.test, ctx)) fail("the loop condition must be a boolean", s.test.pos);
       header = s.test && !(s.test.kind === "Literal" && s.test.value === true)
-        ? "while " + emitExpr(s.test, ctx) : "loop";
+        ? "while " + emitCondition(s.test, ctx) : "loop";
       if (s.update) update = emitExprStmt(s.update, ctx);
     }
   }
@@ -1618,12 +1625,13 @@ function writtenAfter(place: Expr, stmts: Stmt[], ctx: Ctx): boolean {
 
 function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keyword: string): void {
   const t = inferType(s.test, ctx);
-  if (isKnown(t) && t.name !== "bool") {
+  if (isKnown(t) && t.name !== "bool" && !isTruthyCondition(s.test, ctx)) {
     fail(`the condition must be a boolean, not \`${renderType(t)}\``, s.test.pos, "compare explicitly, e.g. `if (x != 0)`");
   }
   // `if (s.kind === "circle")` → `if let Shape::Circle { r, .. } = &s`: `s` is narrowed in the branch.
   const test = tagTest(s.test, ctx);
-  const present = presentBranch(s, ctx);
+  // `if (user)` where the branch reads `user`: truthiness.ts.
+  const present = presentBranch(s, ctx) ?? (test ? undefined : truthyBranch(s, ctx));
   if (test && !test.negated && test.access.object.kind === "Identifier") {
     const mutable = writesTo(test.access.object, [s.then], ctx);
     const arm = narrowArm(test.access, test.variant, [s.then], mutable, ctx);
@@ -1637,7 +1645,7 @@ function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keywo
     emitBlockBody(s.then, ret, out, ctx);
     ctx.popScope();
   } else {
-    out.line(`${keyword} ${emitExpr(s.test, ctx)} {`);
+    out.line(`${keyword} ${emitCondition(s.test, ctx)} {`);
     emitBlockBody(s.then, ret, out, ctx);
   }
   if (!s.else) {
@@ -1738,14 +1746,20 @@ function emitStruct(
   }
   const position = out.lines.length;
   const renames: [number, string][] = [];
+  const optionals: number[] = [];
   ctx.finishStructs.push(() => {
     const serde = [ctx.jsonTypes.has(name) && "serde::Deserialize", (ctx.serializeTypes.has(name) || sharedForJson(info)) && "serde::Serialize"].filter(Boolean);
     const row = ctx.rowTypes.has(name);
     if (serde.length || row) {
-      for (const [index, key] of renames.reverse()) {
-        if (row) out.lines.splice(index, 0, `    #[sqlx(rename = ${rustStringLiteral(key)})]`);
-        if (serde.length) out.lines.splice(index, 0, `    #[serde(rename = ${rustStringLiteral(key)})]`);
-      }
+      // The field attributes, from the last field up so that the line numbers stay right.
+      const attributes: [number, string[]][] = renames.map(([index, key]) => [index, [
+        ...(row ? [`    #[sqlx(rename = ${rustStringLiteral(key)})]`] : []),
+        ...(serde.length ? [`    #[serde(rename = ${rustStringLiteral(key)})]`] : []),
+      ]]);
+      // An undefined field is left out of the JSON, as JSON.stringify does (optionalOutput.ts).
+      if (serde.includes("serde::Serialize")) attributes.push(...optionals.map((index): [number, string[]] => [index, [SKIP_UNDEFINED]]));
+      attributes.sort((a, b) => b[0] - a[0]);
+      for (const [index, lines] of attributes) for (const line of lines) out.lines.splice(index, 0, line);
       out.lines.splice(position, 0, `#[derive(${[...serde, ...(row ? ["sqlx::FromRow"] : [])].join(", ")})]`);
       // Decoded from outside data: TypeScript does not report the fields this program never reads.
       if ((row || ctx.jsonTypes.has(name)) && !exported) out.lines.splice(position, 0, "#[allow(dead_code)]");
@@ -1773,6 +1787,7 @@ function emitStruct(
     out.comments(fieldDecls.get(fname)?.comments, { doc: true });
     const storage = f.boxedLink ? ty("Option", ty("Box", f.ty.args[0]!)) : f.ty;
     if (rustName(fname) !== fname) renames.push([out.lines.length, fname]);
+    if (storage.name === "Option") optionals.push(out.lines.length);
     out.line(`${fvis}${rustName(fname)}: ${renderType(storage, ctx.uses)},`);
     out.comments(fieldDecls.get(fname)?.after);
   }

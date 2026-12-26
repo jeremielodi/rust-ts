@@ -33,7 +33,7 @@ native("supports typed arguments, field updates, floats and repeated values", ()
   `);
   expect(run.rust).toContain("x: 0.0, label: Some(label.clone())");
   expect(run.rust).toContain('p.label = Some(String::from("moved"));');
-  expect(run).toMatchObject({ stdout: '1 Some("origin")\n2 Some("moved")\norigin\n', code: 0, warnings: "" });
+  expect(run).toMatchObject({ stdout: "1 origin\n2 moved\norigin\n", code: 0, warnings: "" });
 });
 
 native("propagates types through map, push and Option constructors", () => {

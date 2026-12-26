@@ -50,8 +50,8 @@ describe("Option / Result", () => {
     expect(out).toContain("Ok(d(x, 1)? + 1)");
   });
 
-  it("console.log of an Option → {:?}", () => {
-    expect(rust("function main() { const o: Option<int> = Some(1); console.log(o); }")).toContain('println!("{o:?}");');
+  it("console.log of an Option shows the value or undefined, as JavaScript", () => {
+    expect(rust("function main() { const o: Option<int> = Some(1); console.log(o); }")).toContain('println!("{}", crate::rust_ts_shown(&o));');
   });
 });
 

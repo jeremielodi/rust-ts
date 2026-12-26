@@ -109,7 +109,7 @@ describe("Express routes", () => {
 
   it("narrows an Option with `if (!x)` into let-else, also outside Express", () => {
     const p = compileProject("function first(values: int[]): int {\n  const found = values.find(v => v > 1);\n  if (!found) {\n    return -1;\n  }\n  return found * 2;\n}\nconsole.log(first([1, 5]));\n");
-    expect(p.rust).toMatch(/let Some\(found\) = values\.iter\(\)\.find\([^]*\)\.copied\(\) else \{\n        return -1;\n    \};\n    found \* 2/);
+    expect(p.rust).toMatch(/let Some\(found\) = values\.iter\(\)\.find\([^]*\)\.copied\(\)\.filter\(\|&found\| found != 0\) else \{\n        return -1;\n    \};\n    found \* 2/);
     expect(() => compileProject("function f(values: int[]): void {\n  const found = values.find(v => v > 1);\n  if (!found) {\n    console.log(1);\n  }\n}\n"))
       .toThrow(/the block must leave/);
   });

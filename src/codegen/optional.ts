@@ -54,13 +54,13 @@ export function emitOptional(e: Expr, expected: Ty | undefined, ctx: Ctx, actual
 }
 
 /** The local variable that a test narrows, with its value type. */
-interface OptionNarrowing {
+export interface OptionNarrowing {
   name: string;
   v: VarInfo;
   inner: Ty;
 }
 
-function narrowed(test: { subject: Expr } | undefined, ctx: Ctx): OptionNarrowing | undefined {
+export function narrowed(test: { subject: Expr } | undefined, ctx: Ctx): OptionNarrowing | undefined {
   const subject = test?.subject;
   if (subject?.kind !== "Identifier") return undefined;
   const v = ctx.lookup(subject.name);
@@ -69,7 +69,7 @@ function narrowed(test: { subject: Expr } | undefined, ctx: Ctx): OptionNarrowin
 }
 
 /** True when a statement list writes the variable (no narrowing then: TypeScript widens it back). */
-function writes(name: string, stmts: Stmt[], ctx: Ctx): boolean {
+export function writes(name: string, stmts: Stmt[], ctx: Ctx): boolean {
   let found = false;
   forEachExpr(stmts, e => { if (e.kind === "Identifier" && e.name === name && ctx.writes.has(e)) found = true; });
   return found;
@@ -79,7 +79,7 @@ function writes(name: string, stmts: Stmt[], ctx: Ctx): boolean {
  * The binding of the value: a copy for Copy types, a `&str` for a string, a reference
  * otherwise. `declare` gives the narrowed variable its value type in the branch.
  */
-function binding(n: OptionNarrowing, owned: boolean): { source: string; info: VarInfo } {
+export function binding(n: OptionNarrowing, owned: boolean): { source: string; info: VarInfo } {
   const name = n.v.rustName;
   const byRef = n.v.mode === "ref" || n.v.mode === "mut";
   if (isCopy(n.inner)) return { source: name, info: { rustName: name, ty: n.inner, mutable: false } };

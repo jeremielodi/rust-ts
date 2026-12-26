@@ -1344,9 +1344,73 @@ let lyon = customer.address.as_ref().is_some_and(|address| address.city == "Lyon
 - `a?.city === "Lyon"` compare dans la chaîne (`is_some_and`) ; `!==` en est la négation, car `undefined` diffère de toute valeur.
 - Un appel optionnel en instruction (`cb?.(1);`, `logger?.info("x");`) devient `if let Some(cb) = ...`. Un callback facultatif omis s'écrit `None::<fn(i32) -> ()>`, un type que rustc sait nommer.
 - `?.` sur une valeur qui n'est jamais `undefined` (`u.name?.trim()`) lit simplement la chaîne.
-- Restent à venir : la véracité d'une valeur optionnelle dans une condition (`if (u?.active)`), l'affichage d'une valeur optionnelle (`undefined`) et les valeurs optionnelles dans `res.json`. Utilise `??` pour donner une valeur par défaut. `x ??= valeur` n'est pas encore pris en charge.
+- Une valeur optionnelle se teste aussi dans une condition (`if (u?.active)`), voir la section suivante. Utilise `??` pour donner une valeur par défaut. `x ??= valeur` n'est pas encore pris en charge.
 
 Essaie `rust-ts run examples/optionalChain.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/optionalChain.ts`. `examples/http/profiles.ts` lit des clients et des adresses qui peuvent manquer dans des routes Express ; `tests/optionalChain.test.ts` compare les deux exemples à Node.js.
+
+### Valeurs optionnelles dans les conditions
+
+```ts
+// Le nom affiché : le surnom quand il n'est pas vide.
+function displayName(account: Account): string {
+  const nickname = account.nickname;
+  if (nickname) {
+    return nickname.toUpperCase();
+  }
+  return account.email;
+}
+
+function describe(id: int): string {
+  const account = findAccount(id);
+  if (!account) {
+    return `no account ${id}`;
+  }
+  const score = account.score;
+  // Un score de 0 compte comme pas de score, comme en JavaScript.
+  if (!score) {
+    return `${account.email}: no score`;
+  }
+  return `${account.email}: score ${score}`;
+}
+
+const regular = visits !== undefined && visits > 1;
+console.log("nickname:", account.nickname);
+```
+
+Le compilateur génère :
+
+```rust
+// Le nom affiché : le surnom quand il n'est pas vide.
+fn display_name(account: &Account) -> String {
+    let nickname = account.nickname.clone();
+    if let Some(nickname) = nickname.as_deref().filter(|&nickname| !nickname.is_empty()) {
+        return nickname.to_uppercase();
+    }
+    account.email.clone()
+}
+
+fn describe(id: i32) -> String {
+    let Some(account) = find_account(id) else {
+        return format!("no account {id}");
+    };
+    // Un score de 0 compte comme pas de score, comme en JavaScript.
+    let Some(score) = account.score.filter(|&score| score != 0.0 && !score.is_nan()) else {
+        return format!("{}: no score", account.email);
+    };
+    format!("{}: score {score}", account.email)
+}
+
+let regular = visits.is_some_and(|visits| visits > 1);
+println!("nickname: {}", crate::rust_ts_shown(&account.nickname));
+```
+
+- Dans une condition (`if`, `while`, ternaire, `!`, `&&`, `||`), une valeur optionnelle est vraie comme en JavaScript : un objet ou un tableau présent, une chaîne non vide, un nombre différent de 0 et de NaN, `true`. Une valeur qui n'est pas optionnelle doit rester un booléen : `if (n)` avec `n: int` est refusé, écris `if (n != 0)`.
+- La variable testée contient sa valeur là où TypeScript la rétrécit : dans la branche de `if (x)` et de `x ? a : b` (`if let Some(x) = ...`), après `if (!x) return ...;` (`let Some(x) = ... else`), et dans les opérandes qui suivent `x &&`, `x !== undefined &&`, `!x ||` ou `x === undefined ||` (`is_some_and`, `is_none_or`). Quand la branche ne lit pas la variable, le test reste simple : `u.is_some()`.
+- `console.log(x)` et `${x}` affichent la valeur ou `undefined`, comme Node.js, au lieu de `Some(...)` / `None`, même pour une `Option<T>` écrite avec `Some(1)`. L'enveloppe `rust_ts_shown` (module `rust_ts/optional.rs`) n'alloue rien.
+- `res.json` omet la clé d'une valeur `undefined`, comme `JSON.stringify` : les champs optionnels d'une interface reçoivent `#[serde(skip_serializing_if = "Option::is_none")]`, et un littéral objet ajoute la clé seulement quand la valeur est présente, dans l'ordre des clés. Dans un tableau, `undefined` devient `null`, comme en JavaScript. Une réponse entière optionnelle (`res.json(u?.name)`) reste refusée.
+- Restent à venir : le rétrécissement d'un champ (`if (req.user) { req.user.id }`) : copie-le d'abord dans une constante (`const user = req.user;`) ; `x || défaut` comme valeur.
+
+Essaie `rust-ts run examples/truthiness.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/truthiness.ts`. `examples/http/accounts.ts` teste un compte absent, une requête vide et des champs `undefined` dans des routes Express ; `tests/truthiness.test.ts` compare les deux exemples à Node.js.
 
 ### Erreurs et try/catch
 

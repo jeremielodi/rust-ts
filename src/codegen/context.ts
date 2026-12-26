@@ -1,6 +1,6 @@
 // Generator context: symbol tables (functions, classes, interfaces), scopes, Rust naming.
 
-import type { Block, CallExpr, Expr, LetDecl, Stmt, SwitchStmt, TryStmt, TypeParam } from "../ast.js";
+import type { Block, CallExpr, Expr, IfStmt, LetDecl, Stmt, SwitchStmt, TryStmt, TypeParam } from "../ast.js";
 import type { SpawnInfo } from "./threads.js";
 import { CompileError } from "../diagnostics.js";
 import type { Ty } from "./types.js";
@@ -291,7 +291,7 @@ export class Ctx {
   /** Collections the program iterates (`HashMap` / `HashSet`): rendered as insertion-ordered ones. */
   readonly iterated = new Set<string>();
   /** Statements after a destructuring `let` in its block (where its bindings live). */
-  readonly following = new WeakMap<LetDecl, Stmt[]>();
+  readonly following = new WeakMap<LetDecl | IfStmt, Stmt[]>();
   /** Statements already emitted with the declaration before them (let-else guards). */
   readonly absorbed = new WeakSet<Stmt>();
   /** Liveness of the variables captured by each `spawn` (from the ownership pass). */

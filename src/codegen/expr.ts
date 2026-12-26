@@ -24,6 +24,8 @@ import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { emitMath, mathBesideLiteral, mathConstant, mathFunction, mathType } from "./math.js";
 import { emitOptionalChain, emitOptionalComparison, omittedArgument, optionalChainType } from "./optionalChain.js";
+import { hasOptionalField, optionalJsonObject, shownOptional } from "./optionalOutput.js";
+import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
@@ -150,7 +152,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "MatchExpr":
       return matchResultType(e, ctx);
     case "ConditionalExpr": {
-      const a = inferType(e.then, ctx), b = inferType(e.else, ctx);
+      // `name ? name : "x"`: `name` holds its value in the first branch (truthiness.ts).
+      const a = narrowedType(e.test, e.then, ctx, () => inferType(e.then, ctx)), b = inferType(e.else, ctx);
       if (isFloat(b) && isInt(a) && e.then.kind === "Literal") return b;
       // `flag ? "yes" : undefined` → Option<String>.
       if (a.name === "Option" && !isKnown(innerOf(a)) && isKnown(b) && b.name !== "Option") return ty("Option", b);
@@ -338,14 +341,17 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
         part.expr.pos, t.name === "JoinHandle" ? "print its result: h.join()" : "print the value it holds: m.get()");
     }
     if (t.enum) markDisplayed(t, ctx);
-    const spec = isDisplay(t) || ctx.types.get(t.name)?.standard?.display ? "" : ":?";
-    if (spec) requireBound(t, "std::fmt::Debug", ctx);
+    // An optional value shows `undefined` or the value (optionalOutput.ts).
+    const shown = shownOptional(part.expr, t, ctx);
+    if (shown?.inner.enum) markDisplayed(shown.inner, ctx);
+    const spec = shown ? shown.spec : isDisplay(t) || ctx.types.get(t.name)?.standard?.display ? "" : ":?";
+    if (spec && !shown) requireBound(t, "std::fmt::Debug", ctx);
     const v = part.expr.kind === "Identifier" ? ctx.lookup(part.expr.name) : undefined;
-    if (v && !part.comments && !part.after && /^[a-z_][a-z0-9_]*$/.test(v.rustName)) {
+    if (v && !shown && !part.comments && !part.after && /^[a-z_][a-z0-9_]*$/.test(v.rustName)) {
       fmt += `{${v.rustName}${spec}}`;
     } else {
       fmt += `{${spec}}`;
-      const code = emitExpr(part.expr, ctx);
+      const code = shown ? shown.code : emitExpr(part.expr, ctx);
       if (part.comments || part.after) {
         const lines: string[] = [];
         applyComments(lines, part.comments);
@@ -508,7 +514,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return emitMatch(e, ctx, expected, false);
     case "ConditionalExpr": {
       const condition = inferType(e.test, ctx);
-      if (isKnown(condition) && condition.name !== "bool") fail("a ternary condition must be boolean", e.test.pos);
+      // `user ? user.name : "anonymous"`: an optional value tested as in JavaScript (truthiness.ts).
+      if (isKnown(condition) && condition.name !== "bool" && !isTruthyCondition(e.test, ctx)) fail("a ternary condition must be boolean", e.test.pos);
       const t = expected && isKnown(expected) ? expected : inferType(e, ctx);
       const branch = (v: Expr) => {
         // A value where an Option is expected: Some(value).
@@ -516,7 +523,16 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         if (isKnown(t) && v.kind !== "ConditionalExpr") checkFieldValue(v, vt, "ternary branch", ctx);
         return emitOwned(v, ctx, t);
       };
-      return `if ${emitExpr(e.test, ctx)} { ${branch(e.then)} } else { ${branch(e.else)} }`;
+      const present = truthyTernary(e.test, e.then, ctx);
+      if (present) {
+        const head = present.head;
+        ctx.pushScope();
+        present.declare();
+        const then = branch(e.then);
+        ctx.popScope();
+        return `if ${head} { ${then} } else { ${branch(e.else)} }`;
+      }
+      return `if ${emitCondition(e.test, ctx)} { ${branch(e.then)} } else { ${branch(e.else)} }`;
     }
     case "ThisExpr":
       if (!ctx.currentClass) fail("`this` only exists inside class methods", e.pos);
@@ -538,6 +554,9 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     }
     case "UnaryExpr": {
       if (e.op === "+") return emitExpr(e.operand, ctx, expected);
+      // `!user` → `user.is_none()` (truthiness.ts).
+      const negated = emitNegatedCondition(e, ctx);
+      if (negated) return negated;
       const t = inferType(e.operand, ctx);
       if (e.op === "!" && isKnown(t) && t.name !== "bool") {
         fail(`\`!\` applies to a boolean, not to \`${renderType(t)}\``, e.pos, "compare explicitly, e.g. `x == 0`");
@@ -773,6 +792,9 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   if (COMPARISON.has(e.op) && lt.name === rt.name) {
     requireBound(lt, ["==", "!="].includes(op) ? "PartialEq" : "PartialOrd", ctx);
   }
+  // `x !== undefined && x > 1`: the value after the test (truthiness.ts).
+  const chain = narrowedChain(e, ctx);
+  if (chain) return chain;
   if ((e.op === "&&" || e.op === "||") && ((isKnown(lt) && lt.name !== "bool") || (isKnown(rt) && rt.name !== "bool"))) {
     fail(`\`${e.op}\` applies to booleans`, e.pos, "compare explicitly, e.g. `x != 0`");
   }
@@ -1116,6 +1138,8 @@ function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
     const value = jsonObjectSpread(arg, ctx, x => jsonLiteral(x, ctx));
     return `${recv}.json(&${value.literal ? "serde_json::json!(" + value.literal + ")" : value.block})`;
   }
+  // An optional value in the object: the JSON value is built key by key (optionalOutput.ts).
+  if (arg.kind === "ObjectExpr" && hasOptionalField(arg, ctx)) return `${recv}.json(&${optionalJsonObject(arg, ctx, x => jsonLiteral(x, ctx))})`;
   return `${recv}.json(&${arg.kind === "ObjectExpr" || arg.kind === "ArrayExpr"
     ? "serde_json::json!(" + jsonLiteral(arg, ctx) + ")" : wrap(arg, ctx, UNARY, serializable(arg, ctx))})`;
 }
@@ -1124,6 +1148,8 @@ function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
 function jsonLiteral(e: Expr, ctx: Ctx): string {
   if (e.kind === "ObjectExpr") {
     if (!e.fields.length) return "{}";
+    // `{ id, nickname }` with an optional nickname: the key is left out when undefined.
+    if (hasOptionalField(e, ctx)) return `(${optionalJsonObject(e, ctx, x => jsonLiteral(x, ctx))})`;
     return "{ " + e.fields.map(f => `${rustStringLiteral(f.name)}: ${jsonLiteral(f.value, ctx)}`).join(", ") + " }";
   }
   if (e.kind === "ArrayExpr") return "[" + e.items.map(item => jsonLiteral(item.value, ctx)).join(", ") + "]";
@@ -1143,20 +1169,24 @@ function serializable(e: Expr, ctx: Ctx): Ty {
 }
 
 /** JSON.stringify of primitives, arrays, tuples and local data interfaces (derive Serialize). */
-function requireSerializable(t: Ty, ctx: Ctx, pos: number): void {
+function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void {
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
   if (ctx.types.get(t.name)?.serialized) return;
   if (isBytes(t)) fail("res.json does not support Buffer values", pos, "send text with res.send(buffer.toString())");
-  if (t.name === "Vec") return requireSerializable(innerOf(t), ctx, pos);
-  if (t.name === "Tuple") return t.args.forEach(arg => requireSerializable(arg, ctx, pos));
-  if (t.name === "Option") fail("res.json does not support optional values yet", pos);
+  if (t.name === "Vec") return requireSerializable(innerOf(t), ctx, pos, true);
+  if (t.name === "Tuple") return t.args.forEach(arg => requireSerializable(arg, ctx, pos, true));
+  // An optional field or element: its key is left out, or it is null in an array (optionalOutput.ts).
+  if (t.name === "Option") {
+    if (!nested) fail("res.json does not support optional values yet", pos);
+    return requireSerializable(innerOf(t), ctx, pos, true);
+  }
   if (isCollection(t)) fail("JSON.stringify turns a Map or a Set into {}", pos, "convert it to an array or an object literal first");
   const info = ctx.types.get(t.name);
   if (!isKnown(t) || !info || info.isClass || info.isTrait || !info.fields.size || (ctx.importedTypes.has(t.name) && !sharedForJson(info)) || info.tags?.size)
     fail("res.json expects primitives, arrays, object literals or local data interfaces", pos);
   if (ctx.serializeTypes.has(t.name)) return;
   ctx.serializeTypes.add(t.name);
-  for (const field of info.fields.values()) requireSerializable(field.ty, ctx, pos);
+  for (const field of info.fields.values()) requireSerializable(field.ty, ctx, pos, true);
 }
 
 function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
