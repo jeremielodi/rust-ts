@@ -16,6 +16,9 @@ import { incomingParam, lowerRequestReads } from "./expressRequest.js";
 import { lowerSendFile, staticUse, type StaticFiles } from "./expressStatic.js";
 import { CATCH_ALL, checkCatchAll, isCatchAll } from "./expressCatchAll.js";
 import { urlencodedUse } from "./expressForm.js";
+import { helmetUse, type HelmetHeaders } from "./expressHelmet.js";
+import { declareRateLimits, refuseRateLimitUses } from "./expressRateLimit.js";
+import { declareUploads, finishUpload, lowerUploadReads, refuseUploadLayer, refuseUploadUses, uploadOf } from "./expressMulter.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
@@ -33,19 +36,27 @@ export interface ExpressImports {
   types?: Partial<Record<"Request" | "Response" | "NextFunction", string>>;
   cors?: string;
   morgan?: string;
+  /** `import helmet from "helmet"`: its local name. */
+  helmet?: string;
+  /** `import rateLimit from "express-rate-limit"`: its local name. */
+  rateLimit?: string;
+  /** `import multer from "multer"`: its local name. */
+  multer?: string;
   /** `import { WebSocketServer, WebSocket } from "ws"`: their local names. */
   ws?: { server?: string; socket?: string; pos: number };
   pos: number;
 }
 
 export interface Middleware {
-  kind: "json" | "cors" | "morgan" | "layer" | "static" | "urlencoded";
+  kind: "json" | "cors" | "morgan" | "layer" | "static" | "urlencoded" | "helmet";
   /** morgan("dev"), express.urlencoded({ extended: true }). */
   format?: "dev" | "tiny" | "extended" | "simple";
   /** `app.use(authenticate)`: the layer function (expressMiddleware.ts). */
   layer?: string;
   /** `app.use(express.static(root))` (expressStatic.ts). */
   files?: StaticFiles;
+  /** `app.use(helmet({ ... }))`: its headers (expressHelmet.ts). */
+  helmet?: HelmetHeaders;
   comments?: import("../ast.js").Comment[];
 }
 
@@ -207,15 +218,22 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   const used = entry.used;
   const modules = new ExpressModules(reader, app);
   modules.scopes.set(path, entry);
+  // const apiLimiter = rateLimit({ ... }): a static (expressRateLimit.ts).
+  declareRateLimits(entry, ctx);
+  // const upload = multer({ ... }): a static (expressMulter.ts).
+  declareUploads(entry, ctx);
 
   collectRouterRoutes(stmts, routers, allowed, removed);
 
   const addRoute: AddRoute = (method, path, pathPos, handler, s, group, owner = entry, chain = [], base) => {
     const target = at(owner, () => handlerOf(handler, owner));
     const holder = target.scope as ExpressScope;
+    // upload.single("avatar"): the files of the handler (expressMulter.ts).
+    at(owner, () => uploadOf(chain, owner, holder, app));
     const route = at(holder, () => lowerRoute(method, path, pathPos, target.arrow, app, holder, target.name, group, check => at(owner, check)));
     if (base && base !== "/") route.base = base;
     const before = at(owner, () => lowerChain(chain, route, target.arrow.params[0]?.name, owner, holder, app));
+    finishUpload(route);
     for (const name of route.shared) holder.used.set(name, [...(holder.used.get(name) ?? []), route]);
     route.fn.comments = [...target.comments ?? [], ...s.comments ?? []];
     if (!route.fn.comments.length) route.fn.comments = undefined;
@@ -246,6 +264,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
       app.middleware.push({ kind: "layer", layer: fns.at(-1)!.name, ...(s.comments && { comments: s.comments }) });
       s.comments = undefined;
     };
+    // app.use(upload.single("avatar")): multer gives its middleware to the routes (expressMulter.ts).
+    if (member.property === "use") refuseUploadLayer(call.args, app);
     // app.use(express.static("public")): a layer in its place among the middleware.
     const files = member.property === "use" ? staticUse(call, imports.express, allowed, app.routes, parsePath) : undefined;
     if (files) {
@@ -341,7 +361,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   }
 
   // Every other use of the application, of an import or of a shared variable is unsupported.
-  const names = new Set([imports.cors, imports.morgan, imports.router].filter((n): n is string => !!n));
+  const names = new Set([imports.cors, imports.morgan, imports.helmet, imports.rateLimit, imports.router].filter((n): n is string => !!n));
   forEachExpr(main.body, e => {
     if (e.kind !== "Identifier" || allowed.has(e)) return;
     if (e.name === app.app) fail(`\`${app.app}\` can only declare middleware and routes, then listen`, e.pos, SUPPORTED);
@@ -353,6 +373,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     if (app.shared.has(e.name) && !app.shared.get(e.name)!.kept)
       fail(`\`${e.name}\` is shared by the route handlers: only they can use it`, e.pos, "initialize it in its declaration, or declare it with const");
   });
+  refuseRateLimitUses([main, ...handlers], app);
+  refuseUploadUses([main, ...handlers, ...program.body.filter((s): s is FnDecl => s.kind === "FnDecl" && s !== main && !app.handlers.has(s))], app);
   for (const s of program.body) {
     if (s !== main && s.kind === "FnDecl" && !app.handlers.has(s)) forEachExpr(s.body, e => {
       if (e.kind === "Identifier" && (e.name === express || names.has(e.name)))
@@ -370,16 +392,19 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   ctx.express = app;
 }
 
-/** `app.use(authenticate)`: not express.json(), cors() or morgan() alone. */
+/** `app.use(authenticate)`: not express.json(), cors(), morgan() or helmet() alone. */
 function isLayer(call: CallExpr, imports: ExpressImports): boolean {
   const [only] = call.args;
-  return call.args.length !== 1 || only?.kind === "Identifier" || only?.kind === "ArrowExpr" || only?.kind === "Literal" ||
-    (only?.kind === "CallExpr" && only.callee.kind === "Identifier" && only.callee.name !== imports.cors && only.callee.name !== imports.morgan);
+  return call.args.length !== 1 || (only?.kind === "Identifier" && only.name !== imports.helmet) || only?.kind === "ArrowExpr" || only?.kind === "Literal" ||
+    (only?.kind === "CallExpr" && only.callee.kind === "Identifier" && only.callee.name !== imports.cors && only.callee.name !== imports.morgan &&
+      only.callee.name !== imports.helmet);
 }
 
 function middleware(arg: Expr, imports: ExpressImports, allowed: Set<Expr>): Middleware {
   const form = urlencodedUse(arg, imports, allowed);
   if (form) return form;
+  const security = helmetUse(arg, imports, allowed);
+  if (security) return security;
   if (arg.kind === "CallExpr" && !arg.awaited && !arg.typeArgs) {
     const c = arg.callee;
     if (c.kind === "MemberExpr" && c.property === "json" && c.object.kind === "Identifier" && c.object.name === imports.express) {
@@ -460,7 +485,9 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
       readsBody = true;
     }
   });
-  if (readsBody && !app.middleware.some(m => m.kind === "json" || m.kind === "urlencoded"))
+  // req.file, req.files: the files of the route's multer middleware, which also fills req.body.
+  const uploads = lowerUploadReads(body, req, fresh, readsBody);
+  if (readsBody && !uploads && !app.middleware.some(m => m.kind === "json" || m.kind === "urlencoded"))
     fail("req.body needs app.use(express.json()) before the routes", pos);
 
   // req.query.search, req.get("X-Id"), req.path: reads of the incoming request.
@@ -1341,7 +1368,8 @@ pub async fn express_serve(app: axum::Router, port: i32, ready: impl FnOnce()) {
         std::process::exit(1)
     });
     ready();
-    if let Err(error) = axum::serve(listener, app).await {
+    // The address of the client: req.ip, the key of the rate limiters.
+    if let Err(error) = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
         eprintln!("error: {error}");
         std::process::exit(1);
     }

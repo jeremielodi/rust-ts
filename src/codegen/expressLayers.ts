@@ -22,10 +22,12 @@ import { rustStringLiteral } from "./expr.js";
 import { Out, emitBody, imported } from "./stmt.js";
 import { ty, UNIT } from "./types.js";
 import { INCOMING } from "./expressRequest.js";
+import { emitRateLimitStatics } from "./expressRateLimit.js";
 
 export function emitLayer(fn: FnDecl, layer: Layer, ctx: Ctx, comments?: Comment[]): string[] {
   const out = new Out();
   const app = ctx.express!;
+  emitRateLimitStatics(app, out, ctx);
   out.comments(comments, { doc: true });
   const request = imported("Request", "axum::extract::Request", ctx);
   const next = imported("Next", "axum::middleware::Next", ctx);
@@ -67,7 +69,8 @@ export function emitLayer(fn: FnDecl, layer: Layer, ctx: Ctx, comments?: Comment
     ctx.popScope();
   }
   if (req) out.line(`    request.extensions_mut().insert(${req});`);
-  out.line("    next.run(request).await");
+  // The headers that its middleware set (res.set, the rate limiters), on the reply.
+  out.line(layer.carry ? `    express_carry(${res}, next.run(request).await)` : "    next.run(request).await");
   out.line("}");
   return out.lines;
 }

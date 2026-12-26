@@ -2,6 +2,7 @@
 
 import type { TypeNode } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
+import { INDEX_TYPE } from "../parser.js";
 
 /** Structured Rust type: `i32`, `String`, `Vec<i32>`, `Option<String>`, `Point`, `()`, `_` (unknown). */
 export interface Ty {
@@ -103,6 +104,13 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "express.Response" && !userTypes.has(name)) return ty("crate::ExpressResponse");
   // The request read by handlers and middleware (req.query, req.path...: see expressRequest.ts).
   if (name === "express.Incoming" && !userTypes.has(name)) return ty("ExpressIncoming");
+  // multer: the files (req.file), the body that the route reads, and req.body (see expressMulter.ts).
+  if (name === "Express.Multer.File" && !userTypes.has(name)) return ty("ExpressFile");
+  if (name === "express.Multipart" && !userTypes.has(name)) return ty("ExpressMultipart");
+  if (name === "express.Body" && !userTypes.has(name)) return ty("ExpressBody");
+  // { [fieldname: string]: T } outside the cast of req.files (expressMulter.ts reads it there).
+  if (name === INDEX_TYPE)
+    throw new CompileError("an object type must be declared with a name", pos, "declare an interface, or a union: type Shape = { ... } | { ... };");
   // Request, Response and NextFunction imported from express (renamed by express.ts).
   if (name.startsWith("express:"))
     throw new CompileError(`the Express ${name.slice(8)} type can only annotate a route handler parameter`, pos,

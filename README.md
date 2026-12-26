@@ -88,7 +88,7 @@ Le fichier généré ne contient que la traduction de ton programme. Le code de 
 | --- | --- |
 | `rust_ts/collections.rs` | un `Map` ou un `Set` parcouru (ordre d'insertion de JavaScript) |
 | `rust_ts/fetch.rs` | `fetch` |
-| `rust_ts/express.rs` | Express, `express.json()`, `cors` et `morgan` |
+| `rust_ts/express.rs` | Express et ses middleware : `express.json()`, `cors`, `morgan`, `helmet`, `express-rate-limit`, `multer`... |
 | `rust_ts/postgres.rs` | `pg` |
 | `rust_ts/ws.rs` | `ws` (`WebSocketServer` attaché au serveur Express) |
 
@@ -802,6 +802,174 @@ app.post("/contact", (req, res) => {
 - La seule option prise en charge est `extended`.
 
 Voir [forms.ts](examples/http/forms.ts), comparé à Node.js par `tests/forms.test.ts`.
+
+#### En-têtes de sécurité avec helmet
+
+```ts
+import helmet from "helmet";
+
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        "img-src": ["'self'", "data:", "blob:"],
+      },
+    },
+    strictTransportSecurity: { maxAge: 31536000, preload: true },
+    xFrameOptions: { action: "deny" },
+  }),
+);
+```
+
+Rust généré (extrait) :
+
+```rust
+    let app = Router::new()
+        .route("/api/status", express_route(get(get_api_status), "GET,HEAD"))
+        .fallback(express_not_found)
+        .layer(from_fn_with_state(
+            ExpressHelmet::new(&[
+                ("content-security-policy", "img-src 'self' data: blob:;default-src 'self';base-uri 'self';font-src 'self' https: data:;form-action 'self';frame-ancestors 'self';object-src 'none';script-src 'self';script-src-attr 'none';style-src 'self' https: 'unsafe-inline';upgrade-insecure-requests"),
+                ("cross-origin-opener-policy", "same-origin"),
+                ("cross-origin-resource-policy", "same-origin"),
+                ("origin-agent-cluster", "?1"),
+                ("referrer-policy", "no-referrer"),
+                ("strict-transport-security", "max-age=31536000; includeSubDomains; preload"),
+                ("x-content-type-options", "nosniff"),
+                ("x-dns-prefetch-control", "off"),
+                ("x-download-options", "noopen"),
+                ("x-frame-options", "DENY"),
+                ("x-permitted-cross-domain-policies", "none"),
+                ("x-xss-protection", "0"),
+            ]),
+            express_helmet,
+        ));
+```
+
+- `helmet()` pose les en-têtes de helmet 7 (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options`...) et retire `X-Powered-By`, sur toutes les réponses qui passent par la couche : routes, middleware, `express.static` et pages d’erreur.
+- Le compilateur lit les options comme `helmet()` les lit. Chaque en-tête se désactive avec `false` (`crossOriginEmbedderPolicy: true` active celui qui est désactivé par défaut) et prend ses options (`policy`, `maxAge`, `action`...). Les anciens noms (`hsts`, `frameguard`, `noSniff`...) restent acceptés. Les directives de CSP s’ajoutent à celles par défaut : `useDefaults: false` part de zéro, `reportOnly: true` donne `Content-Security-Policy-Report-Only`. Une option que helmet refuse est une erreur de compilation, avec le message de helmet. Ses avertissements (une valeur `self` sans apostrophes...) s’affichent au démarrage du serveur, comme sous Node.js.
+- Comme dans Express, un en-tête posé par le handler (`res.set("X-Frame-Options", "SAMEORIGIN")`) remplace celui de helmet, et les pages d’erreur gardent leur `Content-Security-Policy: default-src 'none'`.
+- Les options sont des littéraux écrits en place, calculs sur les nombres compris (`maxAge: 365 * 24 * 60 * 60`) : les variables (`process.env`) et les fonctions (nonces) ne sont pas encore prises en charge. `...helmet.contentSecurityPolicy.getDefaultDirectives()` est refusé, et inutile puisque helmet ajoute déjà ces directives. Comme `null` n’existe pas en rust-ts, une directive par défaut se retire avec `useDefaults: false` et la liste des directives voulues. Les middleware seuls (`helmet.frameguard()`), helmet dans une route ou sous un chemin (`app.use("/api", helmet())`) et les caractères non ASCII dans les directives ne sont pas encore pris en charge.
+
+Voir [security.ts](examples/http/security.ts), comparé à Node.js par `tests/helmet.test.ts`.
+
+#### Limites de débit avec express-rate-limit
+
+```ts
+import rateLimit from "express-rate-limit";
+
+// 100 requêtes par quart d’heure sur l’API, annoncées par les en-têtes RateLimit.
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+app.use("/api", apiLimiter);
+
+app.get("/search", rateLimit({ max: 3, message: "Slow down" }), (req, res) => {
+  res.send("results");
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+static API_LIMITER: LazyLock<ExpressRateLimit> = LazyLock::new(|| {
+    ExpressRateLimit::new()
+        .window_ms(900000)
+        .max(100)
+        .legacy_headers(false)
+        .standard_headers("draft-6")
+});
+
+async fn api_limiter_layer(request: Request, next: Next) -> Response {
+    if !express_under(request.uri().path(), "/api") {
+        return next.run(request).await;
+    }
+    let incoming = ExpressIncoming::new(&request, "/api");
+    let mut res = ExpressResponse::new();
+    if !API_LIMITER.check(&incoming, &mut res) {
+        return res.into_response();
+    }
+    express_carry(res, next.run(request).await)
+}
+```
+
+- Un limiteur compte en mémoire les requêtes de chaque adresse IP cliente, comme le `MemoryStore` d’express-rate-limit 6 : une fenêtre de `windowMs` commune à tous les clients, la première commençant au démarrage du serveur. Au-delà de `max`, il répond `statusCode` (429) avec `message` : du HTML pour une chaîne, du JSON pour un objet. `max: 0` ne limite rien. La clé est l’adresse de la connexion (`trust proxy` n’est pas pris en charge).
+- Il se donne à `app.use(...)`, à `app.use("/api", limiter, router)`, à `router.use(...)` ou à une route, déclaré (`const apiLimiter = rateLimit({ ... })`) ou écrit en place. Un limiteur utilisé à plusieurs endroits garde un seul compte, comme sous Node.js.
+- Les en-têtes sont ceux de la bibliothèque : `X-RateLimit-Limit`, `-Remaining` et `-Reset` (`legacyHeaders`, ou son ancien nom `headers`), `RateLimit-Policy`, `RateLimit-Limit`, `-Remaining` et `-Reset` (`standardHeaders: true` ou `"draft-6"`), `RateLimit` (`"draft-7"`), et `Retry-After` au-delà de la limite. Ses avertissements et erreurs (`X-Forwarded-For` sans `trust proxy`, `max: 0`, `draft_polli_ratelimit_headers`) s’affichent comme sous Node.js, sans la pile JavaScript ; `validate: false` les coupe.
+- Les en-têtes qu’un middleware de `app.use` pose avant `next()` (un limiteur, ou `res.set("X-Api-Version", "2")`) restent sur la réponse des handlers qui suivent, sauf s’ils posent les leurs, comme dans Express.
+- Les options sont des littéraux, calculs sur les nombres compris (`15 * 60 * 1000`). Ne sont pas encore pris en charge : les fonctions (`keyGenerator`, `skip`, `handler`, `max(req)`), les autres stores (Redis, PostgreSQL...), `skipFailedRequests` et `skipSuccessfulRequests`, les limiteurs déclarés dans un module importé, et un limiteur dans une route dont le handler vient d’un autre module (il se donne alors à `app.use("/api", limiter, router)`).
+
+Voir [limits.ts](examples/http/limits.ts), comparé à Node.js par `tests/rateLimit.test.ts`.
+
+#### Envoi de fichiers avec multer
+
+```ts
+import multer from "multer";
+
+// Des fichiers de 1 Mo au plus, gardés en mémoire.
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 1024 * 1024 } });
+
+// Un fichier : req.file, undefined quand le formulaire n’en a pas.
+app.post("/avatar", requireKey, upload.single("avatar"), (req, res) => {
+  const file = req.file;
+  if (file === undefined) {
+    res.status(400).json({ error: "Choose a file" });
+    return;
+  }
+  res.json({ name: file.originalname, type: file.mimetype, size: file.size });
+});
+
+// Plusieurs champs : les fichiers de chacun, par son nom.
+app.post("/application", upload.fields([{ name: "resume", maxCount: 1 }, { name: "letters", maxCount: 3 }]), (req, res) => {
+  const files = req.files as { [fieldname: string]: Express.Multer.File[] } | undefined;
+  if (files === undefined) {
+    res.status(400).send("Send the form as multipart/form-data");
+    return;
+  }
+  const resume = files["resume"] ?? [];
+  const letters = files.letters ?? [];
+  res.json({ resume: resume.length, letters: letters.length });
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+// Des fichiers de 1 Mo au plus, gardés en mémoire.
+static UPLOAD: ExpressMulter = ExpressMulter::new().file_size(1048576);
+
+// Un fichier : req.file, undefined quand le formulaire n’en a pas.
+async fn post_avatar(incoming: ExpressIncoming, multipart: ExpressMultipart) -> ExpressResponse {
+    let mut res = ExpressResponse::new();
+    let mut req_file: Option<ExpressFile> = None;
+    if !require_key(&incoming, &mut res) {
+        return res;
+    }
+    if !UPLOAD.single("avatar").run(multipart, &mut req_file, &mut res).await {
+        return res;
+    }
+    let Some(file) = req_file else {
+        res.status(400).json(&serde_json::json!({ "error": "Choose a file" }));
+        return res;
+    };
+    res.json(&serde_json::json!({ "name": file.originalname, "type": file.mimetype, "size": file.size }));
+    res
+}
+```
+
+- `multer()` ou `multer({ storage: multer.memoryStorage(), ... })` garde les fichiers en mémoire, comme le `memoryStorage` de multer 2 ; l’instance devient une `static`. Ses middleware `upload.single(name)`, `upload.array(name, maxCount)` et `upload.fields([{ name, maxCount }])` se donnent aux routes de l’application ou d’un routeur, avec d’autres middleware, dans l’ordre d’Express. Le corps `multipart/form-data` est lu au fil de son arrivée, comme busboy le lit ; un corps d’un autre type n’est pas lu.
+- `upload.single` remplit `req.file`, un `Express.Multer.File` ou `undefined` (une `Option`), avec `fieldname`, `originalname`, `encoding`, `mimetype`, `size` et `buffer` (le contenu, un `Buffer`). `upload.array` et `upload.fields` remplissent `req.files`, qui se lit avec un cast gardant `undefined`, sa valeur quand la requête n’est pas en multipart : `req.files as Express.Multer.File[] | undefined`, ou `req.files as { [fieldname: string]: Express.Multer.File[] } | undefined`, dont chaque champ se lit avec `files["resume"] ?? []` ou `files.letters ?? []`. Un fichier passé à `res.json` donne le JSON de Node.js (`"buffer": { "type": "Buffer", "data": [...] }`).
+- Les champs texte du formulaire remplissent `req.body`, lu avec une interface comme pour `express.json()` (`const note: Note = req.body`). Les noms à crochets (`address[city]`, `tags[]`, `lines[0]`) donnent des objets et des tableaux, comme append-field. Une valeur qui n’a pas la forme du type répond 400, là où Node.js la passe au handler.
+- Les options sont des littéraux, calculs sur les nombres compris (`1024 * 1024`), et le compilateur les lit comme multer : les limites (`fileSize`, `files`, `fields`, `fieldSize`, `fieldNameSize`, `parts`, `fieldNestingDepth`, `fieldArrayIndexLimit`, `Infinity` compris), `preservePath` (sans lui, un nom de fichier est réduit à son dernier segment : `docs/cv.pdf` devient `cv.pdf`) et `defParamCharset`. Celui-ci vaut `latin1` par défaut, comme dans multer : un nom de fichier UTF-8 envoyé sans `filename*` arrive mal décodé, en natif comme sous Node.js. `utf8`, `latin1`, `utf16le` et `base64` sont pris en charge. Une limite que multer refuse est une erreur de compilation, avec le message de multer.
+- Au-delà d’une limite, pour un fichier d’un champ que le middleware n’attend pas (`Unexpected file field`) ou pour un corps mal formé, la requête reçoit la page 500 d’Express une fois le corps lu en entier, et l’erreur s’affiche sur la sortie d’erreur (`MulterError: File too large`, `Error: Unexpected end of form`), comme sous Node.js en production. Les erreurs de multer et de busboy sont vérifiées dans le même ordre : la première l’emporte.
+- Ne sont pas encore pris en charge : `fileFilter`, `dest` et `diskStorage`, `upload.none()` et `upload.any()`, le rappel d’erreur (`upload.single("avatar")(req, res, (err) => ...)`), multer dans un module importé ou dans une route dont le handler vient d’un autre module, `req.file` lu par un middleware, `req.file?.size`, `Object.entries(files)` et les autres charsets. Un middleware de multer donné à `app.use` est refusé : il se donne aux routes qui reçoivent les fichiers.
+- Différences avec Node.js : un indice de tableau au-delà de 100 000 dans un nom de champ (`lines[200000]`) donne l’erreur `Field name array index too large`, là où JavaScript crée un tableau à trous. Dans un nom de fichier décodé en `utf16le`, une moitié isolée de paire de substitution devient U+FFFD, là où les chaînes de JavaScript la gardent.
+
+Voir [uploads.ts](examples/http/uploads.ts), comparé à Node.js par `tests/multer.test.ts`.
 
 ### WebSockets avec ws
 

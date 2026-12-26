@@ -23,6 +23,9 @@ import { recordResult } from "./postgres.js";
 import { absentGuard, noneTest, presentBranch } from "./optional.js";
 import { INCOMING } from "./expressRequest.js";
 import { emitStaticLayer } from "./expressStatic.js";
+import { emitHelmetLayer } from "./expressHelmet.js";
+import { emitRateLimitStart, emitRateLimitStatics } from "./expressRateLimit.js";
+import { emitUploadStatics, uploadParams } from "./expressMulter.js";
 import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
@@ -479,6 +482,8 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
     app.bodyVar = ctx.freshName("body", [...route.shared.map(rustName), ...(route.res ? [rustName(route.res)] : [])]);
     args.push(`${app.bodyVar}: ExpressBody`);
   }
+  // The body that multer reads, last, and the req.body that it fills (expressMulter.ts).
+  uploadParams(route, args, ctx, app.bodyVar);
   // In an imported module, the router of the entry file calls it: products::list.
   if (app.module) {
     ctx.uses.add("use crate::rust_ts::express::ExpressResponse;");
@@ -661,6 +666,8 @@ function emitWsConnection(fn: FnDecl, server: WsServer, ctx: Ctx, comments?: Com
 
 /** `const users: User[] = [];` used by handlers → `static USERS: LazyLock<Mutex<Vec<User>>>`. */
 function emitSharedStatics(app: ExpressApp, out: Out, ctx: Ctx): void {
+  emitRateLimitStatics(app, out, ctx);
+  emitUploadStatics(app, out);
   if (!app.shared.size) return;
   // Without a Mutex when no handler modifies it (a pg pool, settings...).
   const ws = app.ws;
@@ -822,6 +829,7 @@ function lockShared(s: Stmt, out: Out, ctx: Ctx): void {
 
 /** `const app = express();` → the Axum router: every route of the file, then the middleware. */
 function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
+  emitRateLimitStart(app, out, ctx);
   out.comments(app.decl.comments);
   const router = imported("Router", "axum::Router", ctx);
   const name = rustName(app.app);
@@ -848,7 +856,8 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
   if (layers.length) {
     layers.forEach((m, i) => {
       const handler = m.layer ? rustName(m.layer) : m.format ? `express_${m.kind}_${m.format}` : "express_" + m.kind;
-      const layer = m.files ? emitStaticLayer(m.files, ctx) : `${imported("from_fn", "axum::middleware::from_fn", ctx)}(${handler})`;
+      const layer = m.files ? emitStaticLayer(m.files, ctx) : m.helmet ? emitHelmetLayer(m.helmet, ctx)
+        : `${imported("from_fn", "axum::middleware::from_fn", ctx)}(${handler})`;
       out.indent();
       out.comments(m.comments);
       out.dedent();

@@ -83,6 +83,9 @@ function typeNode(n: O.TSType): TypeNode {
       // `pg.Pool`: a type of a default import, resolved by the package's adapter.
       const name = n.typeName.type === "Identifier" ? n.typeName.name
         : n.typeName.type === "TSQualifiedName" && n.typeName.left.type === "Identifier" ? n.typeName.left.name + "." + n.typeName.right.name
+        // Express.Multer.File: the files of multer (expressMulter.ts).
+        : n.typeName.type === "TSQualifiedName" && n.typeName.left.type === "TSQualifiedName" && n.typeName.left.left.type === "Identifier" &&
+          n.typeName.left.left.name === "Express" ? "Express." + n.typeName.left.right.name + "." + n.typeName.right.name
         : undefined;
       if (!name) return unsupported(n.typeName);
       return { kind: "TypeRef", name, args: n.typeArguments?.params.map(typeNode) ?? [], pos };
@@ -115,11 +118,20 @@ function typeNode(n: O.TSType): TypeNode {
         return fail(n, "`null` and `undefined` are not allowed in rust-ts", "for a missing value, use Option<T>");
       if (primitiveUnion(n)) return fail(n, "unions of primitive types are not supported yet", "use an enum, or a union of object types with a tag field");
       return fail(n, "a union type must be declared with a name", 'type Shape = { kind: "circle"; r: double } | { kind: "rect"; w: double };');
-    case "TSTypeLiteral":
+    case "TSTypeLiteral": {
+      // { [fieldname: string]: Express.Multer.File[] }: the files of upload.fields (expressMulter.ts).
+      const [index] = n.members;
+      const key = index?.type === "TSIndexSignature" && index.parameters.length === 1 ? index.parameters[0]!.typeAnnotation?.typeAnnotation : undefined;
+      if (n.members.length === 1 && index?.type === "TSIndexSignature" && key?.type === "TSStringKeyword" && !index.readonly)
+        return { kind: "TypeRef", name: INDEX_TYPE, args: [{ kind: "TypeRef", name: "string", args: [], pos }, typeNode(index.typeAnnotation.typeAnnotation)], pos };
       return fail(n, "an object type must be declared with a name", "declare an interface, or a union: type Shape = { ... } | { ... };");
+    }
     default: return unsupported(n);
   }
 }
+
+/** The name of an index signature type, { [key: string]: T }: its arguments are string and T. */
+export const INDEX_TYPE = "{ [key: string]: T }";
 
 const PRIMITIVES = new Set(["number", "int", "long", "short", "byte", "float", "double", "boolean", "bool", "char", "string"]);
 
@@ -239,7 +251,7 @@ class Lowering {
         const bindings = s.specifiers.map(b => {
           // import express from "express", import routes from "./routes": a default export.
           if (b.type === "ImportDefaultSpecifier" && s.importKind !== "type" &&
-              (["express", "cors", "morgan", "pg"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
+              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
@@ -608,6 +620,11 @@ class Lowering {
     const fields: ObjectExpr["fields"] = [];
     const seen = new Set<string>();
     for (const f of n.properties) {
+      // ...helmet.contentSecurityPolicy.getDefaultDirectives(): helmet adds them itself.
+      if (f.type === "SpreadElement" && f.argument.type === "CallExpression" && f.argument.callee.type === "MemberExpression" &&
+          !f.argument.callee.computed && f.argument.callee.property.type === "Identifier" &&
+          f.argument.callee.property.name === "getDefaultDirectives")
+        fail(f, "the spread of getDefaultDirectives() is not supported yet", "helmet adds its default directives itself (useDefaults: true): remove this line");
       if (f.type === "SpreadElement") fail(f, "object spread is not supported yet", "list the fields");
       if (f.method || f.computed || f.kind !== "init") return unsupported(f);
       const name = named(f.key);

@@ -1107,6 +1107,7 @@ function serializable(e: Expr, ctx: Ctx): Ty {
 /** JSON.stringify of primitives, arrays, tuples and local data interfaces (derive Serialize). */
 function requireSerializable(t: Ty, ctx: Ctx, pos: number): void {
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
+  if (ctx.types.get(t.name)?.serialized) return;
   if (isBytes(t)) fail("res.json does not support Buffer values", pos, "send text with res.send(buffer.toString())");
   if (t.name === "Vec") return requireSerializable(innerOf(t), ctx, pos);
   if (t.name === "Tuple") return t.args.forEach(arg => requireSerializable(arg, ctx, pos));

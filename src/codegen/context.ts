@@ -54,6 +54,8 @@ export interface TypeInfo {
   unionInfo?: UnionInfo;
   /** Fields of an interface with a string literal type (`kind: "circle"`): constant, absent from the Rust struct. */
   tags?: Map<string, string>;
+  /** A type of the runtime that serializes itself as JSON.stringify does (the files of multer). */
+  serialized?: boolean;
 }
 
 export interface UnionInfo {

@@ -1,6 +1,6 @@
 # rust-ts — Next steps
 
-As of 2026-12-22, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The v0.5 database item is complete: `pg` pools, parameterized queries, transactions and typed rows compile to SQLx. Runtime helpers are emitted as separate modules in `rust_ts/`. Async Express handlers can await pg queries. try/catch/finally catches thrown errors and the errors of JSON.parse, readFile, fetch and pg. WebSocket servers of the `ws` package, attached to the Express server, compile to Axum WebSockets. P1a is done: Express routers mounted with `app.use`, handlers given by reference (functions, controller methods), and routers and controllers in other modules. P1b is done: route, application and router middleware, `next()` and `req.user`, also in imported modules. P1c is done: `T | undefined` is an Option, and handlers and middleware read the query string, headers, path and method. P1d is done: response headers and raw bodies, static files (`express.static`, `res.sendFile`), the catch-all route and form bodies (`express.urlencoded`). The last test run passed 928 Vitest tests across 49 files (verify was rerun alone, as it fails when the machine is short of memory). **Next: the [priority gaps](#priority-gaps-found-in-a-real-nodejs-backend) found in a real Node.js backend, before anything else.**
+As of 2026-12-23, **steps 1–13, steps 15–27 and the Oxc migration are complete** (step 14 is deferred). v0.3 is complete: it reads typed UTF-8 JSON and binary files and fetches HTTP resources (text and typed JSON). v0.4 is complete: Express applications (routes, JSON bodies, cors, morgan, shared state) compile to Axum and answer like Node.js. The v0.5 database item is complete: `pg` pools, parameterized queries, transactions and typed rows compile to SQLx. Runtime helpers are emitted as separate modules in `rust_ts/`. Async Express handlers can await pg queries. try/catch/finally catches thrown errors and the errors of JSON.parse, readFile, fetch and pg. WebSocket servers of the `ws` package, attached to the Express server, compile to Axum WebSockets. P1a is done: Express routers mounted with `app.use`, handlers given by reference (functions, controller methods), and routers and controllers in other modules. P1b is done: route, application and router middleware, `next()` and `req.user`, also in imported modules. P1c is done: `T | undefined` is an Option, and handlers and middleware read the query string, headers, path and method. P1d is done: response headers and raw bodies, static files (`express.static`, `res.sendFile`), the catch-all route and form bodies (`express.urlencoded`). P1e is done: `helmet`, `express-rate-limit` (memory store) and `multer` (memory storage). The last test run passed 1005 Vitest tests across 52 files (headers was rerun alone: its worker exited during the full run, when the machine was short of memory). **Next: P2 of the [priority gaps](#priority-gaps-found-in-a-real-nodejs-backend) found in a real Node.js backend, before anything else.**
 
 Local modules now support explicit TypeScript namespaces containing functions, including named exports and import aliases. Files without namespaces keep automatic module names. See [the mixed example](examples/modules/namespaces.ts).
 
@@ -33,7 +33,12 @@ Decisions (2026-12-22, by the user): `req.user` is typed with the standard Expre
 - [x] P1d-3: `app.use(express.urlencoded())`, `({ extended: true })` and `({ extended: false })`: form bodies read like body-parser 1.20 (UTF-8 only, 100kb, 1000 parameters, 413 / 415), decoded like qs or querystring, into the req.body that express.json() also fills (one route takes both). Fields are strings: a repeated key (array), a bracket key (object) or a missing required field answer 400 (`src/codegen/expressForm.ts`, `examples/http/forms.ts`, `tests/forms.test.ts`, compared with Node.js in both modes).
 - [ ] Follow-ups of P1d-3: the other options (`limit`, `parameterLimit`, `type`...); gzip and deflate bodies (415 natively, also for express.json); the errors of the body parsers are not logged natively (Node.js logs them); number fields read from forms (`Number(req.body.qty)`, with P2 conversions).
 - [ ] Pre-existing, seen in P1d: Express gives res.json and res.send replies (and OPTIONS) a weak ETag of their body (SHA-1) and answers 304 when it matches; the native server sends none. Routing is case-sensitive and strict about the trailing slash natively (`/data.json/` reaches the catch-all, not `/data.json`).
-- [ ] Common middleware packages: `helmet`, `express-rate-limit`, `multer` (uploads). Decide which ones are supported natively.
+- [x] P1e-1 (2026-12-22, decisions by the user: order helmet, rate limit, multer; the versions of the real backend, installed as devDependencies: helmet 7, express-rate-limit 6, multer 2): `app.use(helmet())` and `app.use(helmet({ ... }))`. The compiler reads the options as helmet 7.2 reads them (defaults, each header on or off, policies, legacy names, CSP directives with `useDefaults`, `reportOnly` and `dangerouslyDisableDefaultSrc`), with helmet's errors as compile errors and its warnings printed when the server starts. The layer sets the headers that the reply lacks, after the handler (the handler's headers and the CSP of the error pages win, as in Express), and removes X-Powered-By (`src/codegen/expressHelmet.ts`, `examples/http/security.ts`, `tests/helmet.test.ts`: headers, errors and warnings compared with helmet itself for 40 option sets, and the server compared with Node.js).
+- [ ] Follow-ups of P1e-1: options computed at runtime (a boolean from `process.env`, as the real backend does for HTTPS) and `null` to drop a default directive (rust-ts has no null; `useDefaults: false` with the wanted directives works); nonce functions in directives; the spread of `getDefaultDirectives()` (refused with a hint: helmet adds them anyway); `helmet.frameguard()` and the other middleware alone; helmet in a route or under a path; non-ASCII directive values (Node.js sends them as Latin-1).
+- [x] P1e-2 (2026-12-23, decision by the user: memory store keyed by client IP, literal options; functions and stores later): `const limiter = rateLimit({ ... })` and `rateLimit({ ... })` written in place, given to `app.use(...)`, `app.use("/api", limiter, router)`, `router.use(...)` and the routes. Each limiter is a static started with the server, as express-rate-limit 6.11 creates its MemoryStore: one fixed window for every client, the hits of each client IP address, the legacy, draft-6 and draft-7 headers, `Retry-After`, `statusCode` and a text or JSON `message` past `max`, `max: 0` that only counts. The options are read as rateLimit() reads them (`headers` alias, `standardHeaders: true`, `validate`, the deprecated `draft_polli_ratelimit_headers`), and its first-request checks (X-Forwarded-For without trust proxy, `max: 0`) print its messages. Also: option literals can compute numbers and join strings (`15 * 60 * 1000`, shared with helmet in `src/codegen/literalOptions.ts`); `ExpressIncoming` carries the client address (`express_serve` gives the connection info); the headers that an `app.use` middleware sets before `next()` stay on the reply (`express_carry`, `src/codegen/expressCarry.ts`, a gap of P1b); the layers runtime no longer emits `ExpressLocals` for layers that only check their path (rustc warned) (`src/codegen/expressRateLimit.ts`, `examples/http/limits.ts`, `tests/rateLimit.test.ts`: options compared with what rateLimit() resolves for 16 option sets, 26 refused ones, and the server compared with Node.js: counts, headers, replies, window reset and messages).
+- [ ] Follow-ups of P1e-2: the functions of the real backend (`keyGenerator`, `max(req)`, `skip`, `handler`), other stores (its PostgreSQL store), `skipFailedRequests` / `skipSuccessfulRequests`, limiters declared in an imported module, a limiter in a route whose handler is in another module, `trust proxy` and `req.ip`.
+- [x] P1e-3 (2026-12-23, decisions by the user: `memoryStorage`, `.single` / `.array` / `.fields`, `req.file` / `req.files` with `fieldname`, `originalname`, `mimetype`, `size`, `buffer`, text fields in `req.body`, `limits`; `fileFilter` and the error-callback wrapper later, no `diskStorage`): `const upload = multer({ storage: multer.memoryStorage(), limits, preservePath, defParamCharset })` (or `multer()`, also written in a route) becomes a static `ExpressMulter`, and `upload.single(name)`, `upload.array(name, maxCount?)` and `upload.fields([{ name, maxCount? }])` a step of the routes that take them (application and router routes, with other middleware, in Express order). The step reads the multipart/form-data body as it arrives (the `ExpressMultipart` extractor, the last parameter of the handler) with a port of multer 2.5 and busboy 1.6: the multipart check of type-is, the Content-Type and Content-Disposition parsers (quoted strings and their escapes, `filename*` and its charset, `defParamCharset` defaulting to `latin1`), the part-header parser (16 KB, 2000 pairs, folded lines), the boundary search over pieces of any size, the limits of busboy and multer (sizes of field names and values, nesting depth, array index) checked in the same order, append-field's paths into `req.body`, `Unexpected file field` and `maxCount`, the first error winning, the body drained before Express's production 500 page and the error printed on stderr (`MulterError: File too large`). `req.file` is an `Option<ExpressFile>` (`Express.Multer.File`); `req.files` is read with a cast that keeps `undefined` (`Express.Multer.File[] | undefined`, or `{ [fieldname: string]: Express.Multer.File[] } | undefined`, whose fields are read with `files["x"] ?? []` or `files.x ?? []`); the text fields fill the typed `req.body`; a file serializes as JSON.stringify does (`buffer: { type: "Buffer", data }`). Also: the parser reads `Express.X.Y` type references and a single index signature (`{ [k: string]: T }`) for the cast; a multer middleware given to `app.use` is refused with a hint (`src/codegen/expressMulter.ts`, `src/codegen/expressMulterRuntime.ts`, `examples/http/uploads.ts`, `tests/multer.test.ts`: options and refused uses, the generated code, and the server compared with Node.js for about 75 requests: files, names, charsets, malformed forms, append-field paths, every limit and the order of the errors).
+- [ ] Follow-ups of P1e-3: `fileFilter` and the error callback (`upload.single("x")(req, res, (err) => ...)`); `dest` and `diskStorage`; `upload.none()` and `upload.any()`; multer instances declared in an imported module, and multer in a route whose handler is in another module; `req.file` / `req.files` read by middleware; `Object.entries(files)` and the other uses of the object of `upload.fields`; busboy's other charsets; `req.file?.size` (with P2 optional chaining). `files["x"]` copies the files of the field (`.cloned()`, as Map `get` does for values that are not Copy): a borrow would avoid copying their buffers. Known differences: an array index above 100,000 in a field name answers `Field name array index too large` (JavaScript makes a sparse array); lone UTF-16 surrogates in names decoded as `utf16le` become U+FFFD; the integer-like keys of objects in `req.body` keep the order of the form, where JavaScript puts them first (invisible until dynamic JSON values exist, P3).
 
 ### P2 — Language features used everywhere
 
@@ -128,7 +133,7 @@ Development builds keep Rust as the target and retain its borrow checking. The r
 | loops | 1132 ms | 356 ms | 4043 ms | 300 ms |
 | inventory | 1285 ms | 297 ms | 4306 ms | 399 ms |
 
-- [ ] To explore: precompile the runtime support (`OrderedMap`, `OrderedSet`, later helpers) as an `.rlib` linked to every program; Cranelift as the `--dev` backend once it is available on stable Rust.
+- [ ] Follow up in [rust-ts 2.0](#rust-ts-20--faster-native-compilation) on incremental compilation, runtime reuse and Cranelift. The timings above measure rust-ts only. A fresh output path does not guarantee a clean dependency build.
 - Reminder: rust-ts sources are valid TypeScript, so `node --experimental-strip-types app.ts` already runs them instantly for quick checks, with known differences (int overflow, panics, integer division).
 
 ### Step 26 — Threads and Mutex ✅
@@ -427,6 +432,69 @@ The goal is to compile supported Node.js applications into native executables th
 
 - [ ] Publish a compatibility matrix for TypeScript features, Node.js APIs, package versions and platforms. Document differences in number semantics, object identity and async execution order.
 - [ ] Run the Node.js and native fixtures in CI on each supported platform. Include negative tests for unsupported programs and keep the existing rust-ts test suite passing.
+
+## rust-ts 2.0 — Faster native compilation
+
+**Deferred by request on 2026-12-23.** Keep the current roadmap and CLI defaults unchanged. Start this project separately when scheduled. Step 14 remains deferred.
+
+**Goal.** Make the time from saving a TypeScript edit to receiving a correct native executable shorter than the equivalent Rust development build. Measure clean builds, rebuilds after real edits and unchanged builds separately. Keep release execution time within 5% of idiomatic hand-written Rust. These are targets to validate.
+
+### Proposed compiler architecture
+
+```text
+TypeScript files and package graph
+              |
+Native Rust CLI or optional resident compiler
+              |
+Oxc Rust parser and lexical binding resolution
+              |
+Typed rust-ts intermediate representation (IR)
+Types, ownership, effects, dependencies and TypeScript source spans
+              |
+Incremental analysis and scheduling by dependency
+              |
+Rust emission in memory or reusable Cargo compilation units
+              |
+rustc type checking, borrow checking and MIR
+              |
+       +------+-------------------+
+       |                          |
+Development                      Release
+Cranelift trial or LLVM opt 0     rustc + LLVM, optimized
+       |                          |
+       +-------- linker ----------+
+                    |
+Native binary plus reusable build artifacts
+```
+
+Both paths keep rustc's safety checks. Evaluate Cranelift as a rustc codegen backend on supported toolchains. A direct IR-to-Cranelift translator would bypass those checks and needs a separate safety design. Keep the existing Rust emitter as the reference for differential tests. A rustc fork is a later research option only if profiling demonstrates a bottleneck that public interfaces cannot address.
+
+### Implementation order
+
+1. [ ] **Establish a baseline before rewriting.** Extend `scripts/measure-build.mjs` to time startup, parsing, resolution, type and ownership analysis, Rust emission, dependency builds, code generation and linking. Record total wall time independently so overlapping phases are not double-counted.
+2. [ ] **Reuse work in the current compiler.** Keep stable Cargo project paths, lockfiles and incremental artifacts per project, target and profile. Stop touching unchanged generated files. Extend executable verification to Cargo builds. Reuse compiled runtime crates for helpers such as ordered collections, Tokio, Serde and HTTP. Measure the cost of generic instantiation and linking that remains.
+3. [ ] **Track dependencies precisely.** Fingerprint source content, exported signatures, inferred passing modes, generic bodies, runtime features, manifests, lockfiles, compiler versions, target, flags and relevant environment settings. Recheck affected dependents when public facts change. Test edits, deletes, renames, corrupt entries, concurrent builds and failed compilation. Publish artifacts atomically and never run stale output.
+4. [ ] **Add fast feedback.** Provide `rust-ts check` without linking and `rust-ts watch` with a resident process per workspace. Retain parsed modules and analysis results, coalesce rapid edits, discard superseded results and recover after errors. Schedule independent work in parallel with bounded workers. Compare memory use and startup cost against one-shot commands.
+5. [ ] **Prototype the native Rust frontend.** Port one vertical slice at a time using Oxc's Rust crates. Start with `hello.ts`, then arithmetic, functions, imports, ownership, generics and async. Preserve TypeScript diagnostics and the inspectable Rust output. Demonstrate `rust-ts build hello.ts` without Node.js or a user-visible intermediate `.rs` by feeding generated Rust to rustc through stdin. Measure the effect of this choice on incremental reuse.
+6. [ ] **Compare development backends.** Run identical programs through LLVM at opt-level 0 and an optional Cranelift backend. Validate targets, dependency compatibility, diagnostics, debug assertions, overflow checks and test behavior. Fall back to the normal rustc backend where needed. Keep LLVM for release and measure LTO separately.
+7. [ ] **Decide on rollout.** Retain `run --dev`, `build --dev`, release defaults and `--native` during experiments. Evaluate a development-first `run` and explicit `build --release` only after measuring benefits and documenting changes to contract and overflow behavior.
+
+### Benchmarks and acceptance criteria
+
+Use paired rust-ts and hand-written Rust fixtures for a small CLI, a multi-module program, JSON file processing and an HTTP service. Also time rustc or Cargo on the generated Rust alone to isolate frontend overhead. Use the same machine, toolchain, dependency versions, parallelism, target, safety checks and comparable optimization settings. Keep downloads outside timed runs.
+
+| Scenario | Rust baseline | Proposed target for small programs |
+| --- | --- | --- |
+| Warm verification after an edit | `cargo check` | Under 50 ms |
+| Unchanged build, verified executable | Warm `cargo build` | Under 50 ms |
+| One function body edited | Incremental `cargo build` | Under 200 ms |
+| Application rebuilt with dependencies cached | `cargo build` with the same cache state | Under 500 ms |
+| Fully clean build and public API change | Equivalent clean or invalidated Rust build | Report each ratio separately |
+| Release execution | Hand-written Rust with matching release flags | At most 1.05× Rust execution time |
+
+- [ ] For each scenario, record at least 20 paired runs, median, p95, peak memory, cache state, compiler versions and fixture revision in `bench/RESULTS.md`. Report resident and one-shot timings separately. Exclude application execution from build timing.
+- [ ] Compare stdout, stderr, exit status and diagnostics. Check edited outputs against a clean rebuild, including an intentionally broken edit followed by a fix.
+- [ ] Claim a compilation win only for measured scenarios where the rust-ts median is below the matching Rust median and the improvement repeats across runs. Report regressions and absolute target misses. An unchanged cache hit cannot establish faster compilation after an edit.
 
 ## Other work deferred to v0.2+
 

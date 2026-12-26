@@ -16,6 +16,10 @@ import { at, type ExpressScope, type ModuleReader } from "./expressModules.js";
 import { callable, findAugmentation } from "./expressImports.js";
 import { CompileError } from "../diagnostics.js";
 import { incomingParam, lowerRequestReads } from "./expressRequest.js";
+import { refuseHelmetChain } from "./expressHelmet.js";
+import { isRateLimitStep, rateLimitStep } from "./expressRateLimit.js";
+import { uploadStep } from "./expressMulter.js";
+import { setsHeaders } from "./expressCarry.js";
 
 const SHAPES = "a function (req, res, next), an arrow written in place, or a factory called with literal arguments: requireRole(\"admin\")";
 const AUGMENTATION = "declare global { namespace Express { interface Request { user?: User } } }";
@@ -103,6 +107,8 @@ export interface Layer {
   /** The incoming request, when its middleware read it (`req.path`, `req.get(...)`). */
   incoming?: string;
   res?: string;
+  /** Its middleware set headers before next(): the reply keeps them (expressCarry.ts). */
+  carry?: boolean;
 }
 
 /** The handler prologue `let req: ExpressRequest = {};` of each route, for finishLayers. */
@@ -121,6 +127,13 @@ function lowerSteps(chain: Expr[], owner: ExpressScope, holder: ExpressScope, ap
   let cache = lowered.get(app);
   if (!cache) lowered.set(app, cache = new Map());
   return chain.map((m, i) => {
+    refuseHelmetChain(m, owner.imports);
+    // apiLimiter, rateLimit({ ... }): a step of the runtime (expressRateLimit.ts).
+    const limiter = rateLimitStep(m, owner, holder, app);
+    if (limiter) return { lowered: { fn: limiter.fn, req: false, res: true, incoming: true, scope: owner }, args: [], pos: m.pos, callee: limiter.callee };
+    // upload.single("avatar"): the step fills the files of the handler (expressMulter.ts).
+    const upload = uploadStep(m, app);
+    if (upload) return { lowered: { fn: upload.fn, req: false, res: true, incoming: false, scope: owner }, args: upload.args, pos: m.pos, callee: upload.callee };
     const { source, args, scope, local } = resolve(m, owner, cache!);
     let found = cache!.get(source);
     if (!found) {
@@ -249,6 +262,7 @@ export function lowerUse(path: string, chain: Expr[], pos: number, owner: Expres
     layer.res = "res";
     params.push({ name: "res", type: typeRef("express.Response", pos), pos });
   }
+  if (steps.some(s => s.lowered.res && (isRateLimitStep(s.lowered.fn) || setsHeaders(s.lowered.fn)))) layer.carry = true;
   const body: Stmt[] = [];
   const async = callSteps(steps, layer.incoming, layer.req, layer.res, body);
   const fn: FnDecl = { kind: "FnDecl", name, params, returnType: undefined, body: { kind: "Block", body, pos }, exported: false, pos,
@@ -488,8 +502,7 @@ function typeRef(name: string, pos: number): TypeNode {
 
 /** Runtime of the layers (rust_ts/express.rs), for the programs that use them. */
 export function layersRuntime(rust: string): string {
-  if (!/\b(ExpressLocals|express_under)\b/.test(rust)) return "";
-  return `
+  const locals = /\bExpressLocals\b/.test(rust) ? `
 
 /// The request filled by the layers of app.use, taken by a route handler (empty without them).
 pub struct ExpressLocals<T>(pub T);
@@ -500,14 +513,17 @@ impl<T: Default + Clone + Send + Sync + 'static, S: Send + Sync> axum::extract::
     async fn from_request_parts(parts: &mut axum::http::request::Parts, _state: &S) -> Result<Self, Self::Rejection> {
         Ok(Self(parts.extensions.remove::<T>().unwrap_or_default()))
     }
-}
+}` : "";
+  // A layer of app.use("/api", limiter) checks its path without filling the request.
+  const under = /\bexpress_under\b/.test(rust) ? `
 
 /// Express mount paths: \`/api\` covers \`/api\`, \`/api/\` and \`/api/...\`, whatever the case.
 pub fn express_under(path: &str, mount: &str) -> bool {
     path.len() >= mount.len()
         && path.as_bytes()[..mount.len()].eq_ignore_ascii_case(mount.as_bytes())
         && matches!(path.as_bytes().get(mount.len()), None | Some(b'/'))
-}`;
+}` : "";
+  return locals + under;
 }
 
 /**

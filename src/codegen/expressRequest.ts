@@ -140,13 +140,16 @@ pub struct ExpressIncoming {
     headers: axum::http::HeaderMap,
     /// The length of the mount path of the router or the middleware, removed from req.path.
     mount: usize,
+    /// The address of the client (req.ip): the key of the rate limiters.
+    ip: Option<std::net::IpAddr>,
 }
 
 #[allow(dead_code)]
 impl ExpressIncoming {
     /// The request seen by a middleware of app.use("/api", ...).
     pub fn new(request: &axum::extract::Request, mount: &str) -> Self {
-        Self { method: request.method().clone(), uri: request.uri().clone(), headers: request.headers().clone(), mount: 0 }.under(mount)
+        Self { method: request.method().clone(), uri: request.uri().clone(), headers: request.headers().clone(), mount: 0,
+            ip: express_client(request.extensions()) }.under(mount)
     }
 
     /// The request seen by the routes of a router mounted on \`mount\` (matched without case, as Express).
@@ -156,6 +159,11 @@ impl ExpressIncoming {
             self.mount = mount.len();
         }
         self
+    }
+
+    /// The address of the client, without its port.
+    pub fn ip(&self) -> Option<std::net::IpAddr> {
+        self.ip
     }
 
     /// req.method
@@ -217,8 +225,14 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ExpressIncoming {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut axum::http::request::Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self { method: parts.method.clone(), uri: parts.uri.clone(), headers: parts.headers.clone(), mount: 0 })
+        Ok(Self { method: parts.method.clone(), uri: parts.uri.clone(), headers: parts.headers.clone(), mount: 0,
+            ip: express_client(&parts.extensions) })
     }
+}
+
+/// The address that express_serve gives each connection.
+fn express_client(extensions: &axum::http::Extensions) -> Option<std::net::IpAddr> {
+    extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip())
 }
 
 /// decodeURIComponent after \`+\` → space, as the qs parser of Express: the text as is when

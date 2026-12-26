@@ -202,7 +202,9 @@ export function at<T>(scope: ExpressScope, check: () => T): T {
 function moduleImports(program: Program): ExpressImports {
   const imports: ExpressImports = { express: "", pos: 0 };
   for (const imp of program.imports ?? []) {
-    if (imp.source === "cors" || imp.source === "morgan") fail(`declare ${imp.source} in the entry file, with app.use(...)`, imp.pos);
+    if (imp.source === "cors" || imp.source === "morgan" || imp.source === "helmet" || imp.source === "express-rate-limit") fail(`declare ${imp.source} in the entry file, with app.use(...)`, imp.pos);
+    // multer: its middleware are given to the routes of the entry file (expressMulter.ts).
+    if (imp.source === "multer") fail("multer is not supported yet in a module: declare it in the entry file, with its routes", imp.pos);
     if (imp.source !== "express") continue;
     imports.pos = imp.pos;
     for (const b of imp.bindings) {
