@@ -37,7 +37,7 @@ export interface RuntimeFile {
 const MODULES: { name: string; about: string; code: (features: Features, ordered: ReadonlySet<string>, rust: string) => string | undefined }[] = [
   { name: "collections", about: "Map and Set that iterate in insertion order, like JavaScript", code: (_, ordered) => runtimeCode(ordered) },
   // fetch and pg have Result forms for try blocks; ws reports its errors with them.
-  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || features.has("fetch") || features.has("postgres") || features.has("ws")
+  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsRegExp::parse\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws")
     ? errorRuntime(features.has("json"), features.has("fs")) : undefined },
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? expressRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },

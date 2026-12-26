@@ -26,6 +26,7 @@ import { imported, type Out } from "./stmt.js";
 import { isCopy, isKnown, isNumeric, isString, renderType, resolveType, type Ty } from "./types.js";
 import { isLiteralArithmetic } from "./numbers.js";
 import { regexConstant } from "./regex.js";
+import { readAtCompileTime } from "./constantText.js";
 
 export interface ModuleConstant {
   /** Its name in the source of this module (the local name of an import). */
@@ -300,6 +301,8 @@ export function emitConstantStatics(ctx: Ctx): string[] {
     const vis = decl.exported ? "pub(crate) " : "";
     const type = renderType(c.ty, ctx.uses);
     if (c.literal && isString(c.ty) && decl.init!.kind === "Literal") {
+      // new RegExp(`^(${UUID})$`) compiled once: only the compiler read UUID (constantText.ts).
+      if (readAtCompileTime(decl)) lines.push("#[allow(dead_code)]");
       lines.push(`${vis}const ${c.staticName}: &str = ${rustStringLiteral(String(decl.init!.value))};`);
       continue;
     }

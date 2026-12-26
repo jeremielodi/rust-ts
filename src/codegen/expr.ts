@@ -29,7 +29,8 @@ import { emitPromiseCall, future, promiseSig } from "./promises.js";
 import { emitTimerCall, timerSig } from "./timers.js";
 import { dateArithmeticType, dateSig, emitDateBinary, emitDateCall, emitDateNew, isDateNew, refuseDateText } from "./dates.js";
 import { emitNumberTest, floatArithmetic, isLiteralArithmetic, numberTestSig } from "./numbers.js";
-import { emitRegexCall, emitRegexValue, regexSig, regexStatic } from "./regex.js";
+import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js";
+import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -192,6 +193,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return UNIT;
     case "NewExpr": {
       if (isDateNew(e, ctx)) return DATE;
+      if (isRegExpNew(e, ctx)) return REGEXP;
       if (isPgNew(e)) return resolveType({ kind: "TypeRef", name: "pg:Pool", args: [], pos: e.pos }, ctx.types);
       if (isCollectionNew(e, ctx)) return collectionNewType(e, ctx);
       if (isMutexNew(e, ctx)) return mutexNewType(e, ctx);
@@ -591,6 +593,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "NewExpr": {
       // new Date(...): dates.ts.
       if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
+      if (isRegExpNew(e, ctx)) return emitRegExpNew(e, ctx);
       if (isPgNew(e)) return emitPgNew(e, ctx, url => {
         if (!isString(inferType(url, ctx))) fail("the connection string must be a string", url.pos);
         return url.kind === "Literal" ? rustStringLiteral(String(url.value)) : "&" + wrap(url, ctx, UNARY);
@@ -1082,7 +1085,8 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
     if (!p.genericRef && p.mode === "ref" && isString(p.ty) && a.kind === "Literal" && a.litKind === "string")
       return rustStringLiteral(String(a.value));
     // count(/a/g, s): a reference to the static of the literal (regex.ts).
-    if (!p.genericRef && p.mode === "ref" && a.kind === "RegexExpr") return "&" + regexStatic(a, ctx);
+    const regex = !p.genericRef && p.mode === "ref" ? regexBorrow(a, ctx) : undefined;
+    if (regex) return regex;
     if (p.mode === "mut" && root && !root.mutable)
       fail("cannot modify a constant: " + root.name, a.pos, "declare it with let");
     if (root && a.kind === "Identifier") {

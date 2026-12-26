@@ -15,6 +15,7 @@ import { RESPONSE_METHODS, isResponse } from "./express.js";
 import { arrayFrom } from "./expr.js";
 import { dateSetter } from "./dates.js";
 import { regexCallbackTypes } from "./regex.js";
+import { regExpNewFails } from "./regexNew.js";
 
 
 // Follow calls until mutation and ownership requirements stop changing.
@@ -223,6 +224,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           // Recorded after the arguments: the error happens once they are evaluated.
           let failing: [ErrorSite["kind"], FnSig?] | undefined;
           if (e.kind === "NewExpr" && fn) failing = ["method", fn];
+          // new RegExp(text): a SyntaxError when the pattern is translated at run time (regexNew.ts).
+          if (e.kind === "NewExpr" && regExpNewFails(e, ctx)) failing = ["builtin"];
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && !ctx.lookup(e.callee.name)) {
             const name = e.callee.name;
             const imported = ctx.importedFns.get(name);

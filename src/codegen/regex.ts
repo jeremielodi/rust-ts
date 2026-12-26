@@ -15,6 +15,7 @@ import { applyComments } from "./comments.js";
 import { fail, forEachExpr, rustName, type Ctx, type FnSig } from "./context.js";
 import { ATOM, UNARY, callbackScope, callbackType, emitExpr, emitOwned, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { moduleConstants } from "./moduleConstants.js";
+import { foldedRegExp, regExpNewConstant, regexParseRuntime } from "./regexNew.js";
 import { RegexError, rawString, translateRegex, type Translated } from "./regexSyntax.js";
 import { imported } from "./stmt.js";
 import { I32, REGEXP, STRING, isString, ty, type Ty } from "./types.js";
@@ -85,6 +86,12 @@ export function regexStatic(e: RegexExpr, ctx: Ctx): string {
   return staticOf(e, ctx);
 }
 
+/** count(/a/g, s), count(new RegExp("a"), s): a reference to the static, when there is one. */
+export function regexBorrow(e: Expr, ctx: Ctx): string | undefined {
+  const literal = e.kind === "RegexExpr" ? e : foldedRegExp(e, ctx);
+  return literal && "&" + staticOf(literal, ctx);
+}
+
 /** A literal as a value (`const re = /x/`): a handle on its static. */
 export function emitRegexValue(e: RegexExpr, ctx: Ctx): string {
   return `${staticOf(e, ctx)}.clone()`;
@@ -92,7 +99,8 @@ export function emitRegexValue(e: RegexExpr, ctx: Ctx): string {
 
 /** `const SLUG = /[^a-z0-9]+/g` at the top of a module: the constant is the compiled pattern. */
 export function regexConstant(init: Expr, ctx: Ctx): string | undefined {
-  return init.kind === "RegexExpr" ? construct(init, ctx) : undefined;
+  // const ROUTE = new RegExp(`^/users/(${UUID})$`): the same, when the texts are known.
+  return init.kind === "RegexExpr" ? construct(init, ctx) : regExpNewConstant(init, ctx);
 }
 
 /** The literal that a regular expression comes from, when it is known: its flags tell what match and replace do. */
@@ -101,7 +109,8 @@ function knownRegex(e: Expr, ctx: Ctx): RegexExpr | undefined {
   if (e.kind !== "Identifier") return undefined;
   const v = ctx.lookup(e.name);
   const decl = (v?.decl ?? (v?.decl === undefined ? moduleConstants(ctx).get(e.name)?.decl : undefined)) as LetDecl | undefined;
-  return decl?.kind === "LetDecl" && !decl.mutable && decl.init?.kind === "RegexExpr" ? decl.init : undefined;
+  if (decl?.kind !== "LetDecl" || decl.mutable || !decl.init) return undefined;
+  return decl.init.kind === "RegexExpr" ? decl.init : foldedRegExp(decl.init, ctx);
 }
 
 type Call = { method: string; regex: Expr; text: Expr; rest: Expr[] };
@@ -139,6 +148,11 @@ export function regexCallbackTypes(e: CallExpr, ctx: Ctx): Ty[] | undefined {
   return arrow?.kind === "ArrowExpr" ? arrow.params.map(() => STRING) : undefined;
 }
 
+/** A text argument as a &str (regexNew.ts reads its pattern and flags so). */
+export function regexText(x: Expr, ctx: Ctx): string {
+  return text(x, ctx);
+}
+
 function text(x: Expr, ctx: Ctx): string {
   if (x.kind === "Literal" && x.litKind === "string") return rustStringLiteral(String(x.value));
   if (!isString(inferType(x, ctx))) fail("expected a string", x.pos);
@@ -159,7 +173,10 @@ export function emitRegexCall(e: CallExpr, ctx: Ctx): string | undefined {
   const known = knownRegex(call.regex, ctx);
   const flags = known && translation(known);
   // In the order of the source, which numbers the statics.
-  const regex = () => call.regex.kind === "RegexExpr" ? staticOf(call.regex, ctx) : wrap(call.regex, ctx, ATOM);
+  const regex = () => {
+    const literal = call.regex.kind === "RegexExpr" ? call.regex : foldedRegExp(call.regex, ctx);
+    return literal ? staticOf(literal, ctx) : wrap(call.regex, ctx, ATOM);
+  };
   const first = call.text.pos < call.regex.pos ? text(call.text, ctx) : undefined;
   const re = regex();
   const s = first ?? text(call.text, ctx);
@@ -229,7 +246,7 @@ function replacer(arrow: ArrowExpr, groups: number | undefined, ctx: Ctx): strin
 
 /** rust_ts/regex.rs, when the program uses a regular expression. */
 export function regexRuntime(rust: string): string | undefined {
-  return /\bRustTsRegExp\b/.test(rust) ? REGEX_RUNTIME : undefined;
+  return /\bRustTsRegExp\b/.test(rust) ? REGEX_RUNTIME + regexParseRuntime(rust) : undefined;
 }
 
 const REGEX_RUNTIME = String.raw`/// A regular expression: a pattern of the regex crate, translated from JavaScript by

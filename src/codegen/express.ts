@@ -562,7 +562,7 @@ function typeRef(name: string, pos: number): TypeNode {
 export function literalType(e: Expr): TypeNode | undefined {
   if (e.kind === "NewExpr" && e.className === "pg:Pool") return typeRef("pg:Pool", e.pos);
   // const ID = /^\d+$/: a RegExp (regex.ts).
-  if (e.kind === "RegexExpr") return typeRef("RegExp", e.pos);
+  if (e.kind === "RegexExpr" || (e.kind === "NewExpr" && e.className === "RegExp")) return typeRef("RegExp", e.pos);
   const value = e.kind === "UnaryExpr" && e.op === "-" ? e.operand : e;
   if (value.kind !== "Literal") return;
   if (value.litKind === "string") return typeRef("string", e.pos);

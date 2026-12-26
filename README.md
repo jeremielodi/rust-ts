@@ -1839,10 +1839,74 @@ fn settings(text: &str) -> Vec<String> {
 - Sont pris en charge : `re.test(s)`, `re.exec(s)`, `s.match(re)`, `s.replace(re, texte)`, `s.replace(re, (m, g1, g2) => ...)`, `s.replaceAll(re, ...)` (le drapeau `g` est requis, comme en JavaScript), `s.split(re)` et `s.search(re)`, qui donne un index en unités UTF-16 comme les autres index de chaînes.
 - `match` et `exec` donnent un `string[] | undefined`, soit un `Option<Vec<String>>` : sans `g`, la correspondance puis ses groupes ; avec `g`, toutes les correspondances. Un groupe qui n'a pas participé vaut `""` (`undefined` en JavaScript), dans le tableau comme dans le callback de `replace`. Le texte de remplacement comprend `$&`, `$1`, `$<nom>`, `` $` ``, `$'` et `$$`. Les correspondances vides sont trouvées comme en JavaScript (`"aaa".match(/a*/g)` donne `["aaa", ""]`), et `split` place les groupes du séparateur entre les morceaux (`"x1y".split(/(\d)/)` donne `["x", "1", "y"]`).
 - Les motifs reconnaissent les mêmes textes qu'en JavaScript : `\d`, `\w` et `\b` sont ASCII, `\s` couvre les espaces de JavaScript, `.` s'arrête aux quatre fins de ligne de JavaScript (sauf avec le drapeau `s`), et les drapeaux `i`, `m`, `s`, `u` et `g` sont acceptés. Trois écarts restent : avec `m`, `\r\n` compte pour un seul saut de ligne (JavaScript voit aussi une position de ligne entre `\r` et `\n`, et coupe aux séparateurs U+2028 et U+2029) ; avec `i` sans `u`, la casse suit Unicode, si bien que `ſ` et le signe kelvin correspondent à `s` et `k` ; sans `u`, JavaScript compare des unités UTF-16, alors que Rust compare des caractères entiers (`.` prend un emoji entier).
-- La crate regex garantit un temps linéaire et n'a pas de retour arrière. Sont donc refusés avec un message : les assertions `(?=...)`, `(?!...)`, `(?<=...)` et `(?<!...)`, les références arrière `\1` et `\k<nom>`, les drapeaux `y`, `d` et `v`, les modificateurs `(?i:...)` et les échappements octaux. Sont refusés aussi `test` et `exec` avec le drapeau `g`, qui dépendent de `lastIndex`, l'état de l'objet en JavaScript, ainsi que `matchAll`, la limite de `split`, et un callback de `replace` qui demande la position ou le texte entier. `new RegExp(texte)` viendra dans une étape suivante.
+- La crate regex garantit un temps linéaire et n'a pas de retour arrière. Sont donc refusés avec un message : les assertions `(?=...)`, `(?!...)`, `(?<=...)` et `(?<!...)`, les références arrière `\1` et `\k<nom>`, les drapeaux `y`, `d` et `v`, les modificateurs `(?i:...)` et les échappements octaux. Sont refusés aussi `test` et `exec` avec le drapeau `g`, qui dépendent de `lastIndex`, l'état de l'objet en JavaScript, ainsi que `matchAll`, la limite de `split`, et un callback de `replace` qui demande la position ou le texte entier. `new RegExp(texte)` est décrit plus bas.
 - Le code produit est aussi rapide que la crate regex utilisée à la main : `test`, `replace` et `split` font les mêmes recherches.
 
 Essaie `rust-ts run examples/regex.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/regex.ts`. L'application [http/articles.ts](examples/http/articles.ts) vérifie les identifiants des routes et nettoie la recherche ; `tests/regex.test.ts` compare les deux exemples à Node.js, ainsi qu'un programme qui applique une soixantaine de motifs à des textes difficiles (CRLF, espaces insécables, BOM, accents, emoji).
+
+#### Motifs construits : `new RegExp`
+
+`new RegExp(motif, drapeaux)` construit un motif à partir d'un texte, comme dans [patterns.ts](examples/patterns.ts) :
+
+```ts
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
+// Des textes connus : le motif est compilé une seule fois.
+const USER_PATH = new RegExp(`^/users/(${UUID})(/|$)`, "i");
+
+// Un terme de recherche se cherche lui-même : ses caractères spéciaux sont échappés.
+function search(names: string[], term: string): string[] {
+  const re = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  return names.filter(name => re.test(name));
+}
+
+// Un motif saisi : une erreur de syntaxe se rattrape.
+function tryPattern(pattern: string): string {
+  try {
+    return "x1y".replace(new RegExp(pattern), "#");
+  } catch (e) {
+    return `${e}`;
+  }
+}
+```
+
+devient :
+
+```rust
+#[allow(dead_code)]
+const UUID: &str = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+// Des textes connus : le motif est compilé une seule fois.
+static USER_PATH_STATIC: LazyLock<crate::RustTsRegExp> = LazyLock::new(|| {
+    crate::RustTsRegExp::new(r"(?i)^/users/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/|$)", false)
+});
+
+// Un terme de recherche se cherche lui-même : ses caractères spéciaux sont échappés.
+fn search(names: &Vec<String>, term: &str) -> Vec<String> {
+    let re = crate::RustTsRegExp::parse(&REGEX_1.replace(term, "\\$&"), "i").unwrap_or_else(|error| error.uncaught());
+    names.iter().filter(|&name| {
+        let name = name.as_str();
+        re.test(name)
+    }).cloned().collect::<Vec<_>>()
+}
+
+// Un motif saisi : une erreur de syntaxe se rattrape.
+fn try_pattern(pattern: &str) -> String {
+    let e = 'try_1: {
+        return match crate::RustTsRegExp::parse(pattern, "") {
+            Ok(value) => value,
+            Err(error) => break 'try_1 error,
+        }.replace("x1y", "#");
+    };
+    return format!("{e}");
+}
+```
+
+- Quand le motif et les drapeaux sont connus à la compilation (des littéraux, un gabarit, une concaténation avec `+`, des constantes de module de type texte), `new RegExp` est traité comme un littéral `/.../` : le motif est traduit et vérifié à la compilation, puis compilé une seule fois dans un `static`.
+- Sinon le motif est traduit au moment de l'exécution par le même traducteur, écrit en Rust dans `rust_ts/regex.rs`. Les motifs déjà construits sont gardés dans un cache (par fil d'exécution, 256 au plus) : une boucle qui construit toujours les mêmes motifs ne les recompile pas.
+- Un motif invalide lève une `SyntaxError` avec le message de V8, par exemple `SyntaxError: Invalid regular expression: /(/: Unterminated group`. Elle se rattrape avec `try`/`catch` ; sans `try`, le programme s'arrête comme sur une exception non rattrapée. Les constructions refusées pour un littéral (assertions, références arrière, drapeaux `y`, `d` et `v`) lèvent aussi une `SyntaxError`, dont le message dit que rust-ts ne les prend pas en charge.
+- Le motif et les drapeaux doivent être des textes ; `new RegExp(re)` à partir d'une autre `RegExp` n'est pas encore pris en charge.
+
+`tests/regexNew.test.ts` compare l'exemple à Node.js, ainsi qu'un programme qui construit à l'exécution les motifs du test des littéraux et une vingtaine de motifs invalides, dont les messages doivent être ceux de V8.
 
 ### Chaînes Unicode
 
