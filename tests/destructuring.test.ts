@@ -30,10 +30,16 @@ describe("destructuring: frontend", () => {
     expect(copy).toMatchObject({ init: { kind: "CallExpr", callee: { kind: "MemberExpr", object: { name: "Array" }, property: "from" } } });
   });
 
+  // Default values and nested patterns are lowered by destructuring.ts (destructuringPatterns.test.ts).
+  it("lowers default values and nested patterns into plain declarations", () => {
+    const [first, nested] = parse("const [a = 1] = xs;\nconst [[b]] = ys;").body;
+    expect(first).toMatchObject({ kind: "LetDecl", name: "a", init: { kind: "BinaryExpr", op: "??", patternDefault: true,
+      left: { kind: "IndexExpr", object: { name: "xs" } }, right: { value: 1 } } });
+    expect(nested).toMatchObject({ kind: "LetDecl", pattern: { kind: "ArrayPattern", elems: [{ name: "pair" }] } });
+  });
+
   it.each([
-    ["const [a = 1] = xs;", /default values/],
     ["const [a, ...rest] = xs;", /rest elements/],
-    ["const [[a]] = xs;", /nested|one level/],
     ["let t: [int, string?] = [1];", /optional/],
   ])("rejects %s", (source, error) => {
     expect(() => parse(source)).toThrow(error);

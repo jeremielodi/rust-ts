@@ -59,6 +59,8 @@ export interface LiteralType {
 export interface Param {
   optional?: boolean;
   defaultValue?: Expr;
+  /** `({ id, name }: Row)`: a destructured parameter, named and destructured by destructuring.ts. */
+  pattern?: BindingPattern;
   name: string;
   type: TypeNode | undefined;
   pos: number;
@@ -155,6 +157,8 @@ export interface BinaryExpr {
   left: Expr;
   right: Expr;
   pos: number;
+  /** `const { page = 1 } = o` → `o.page ?? 1`: the default only applies when the value can be missing. */
+  patternDefault?: boolean;
 }
 
 export interface UnaryExpr {
@@ -345,6 +349,10 @@ export interface FnDecl extends Commented {
 export interface Binding {
   name: string;
   pos: number;
+  /** `{ page = 1 }`: until destructuring.ts turns it into `o.page ?? 1`. */
+  default?: Expr;
+  /** `{ row: { id } }`: a nested pattern (`name` is empty), until destructuring.ts names its value. */
+  pattern?: BindingPattern;
 }
 
 /** `[a, , b]` (tuple or array) or `{ x, y: other }` (struct fields). */

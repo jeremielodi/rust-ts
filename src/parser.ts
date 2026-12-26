@@ -8,6 +8,7 @@ import type {
 import { CompileError } from "./diagnostics.js";
 import { SourceComments } from "./sourceComments.js";
 import { syntaxError } from "./oxcDiagnostics.js";
+import { lowerDestructuring } from "./destructuring.js";
 
 export function parse(source: string, file = "input.ts"): Program {
   const result = parseSync(file, source, {
@@ -16,7 +17,7 @@ export function parse(source: string, file = "input.ts"): Program {
   });
   const error = result.errors[0];
   if (error) throw syntaxError(source, error);
-  return new Lowering(source, result.comments).program(result.program);
+  return lowerDestructuring(new Lowering(source, result.comments).program(result.program));
 }
 
 type Statement = O.Statement | O.Directive;
@@ -141,12 +142,17 @@ function primitiveUnion(n: O.TSUnionType): boolean {
     (t.type === "TSTypeReference" && t.typeName.type === "Identifier" && PRIMITIVES.has(t.typeName.name)));
 }
 
-/** `[a, , b]` or `{ x, y: other }`: one level, plain names, no default values nor rest. */
-function bindingPattern(p: O.BindingPattern): BindingPattern {
+/** `[a, , b]` or `{ x, y: other, page = 1, row: { id } }`: no rest (destructuring.ts lowers the rest). */
+function bindingPattern(p: O.BindingPattern, lower: (e: O.Expression) => Expr): BindingPattern {
   const name = (b: O.BindingPattern | null): Binding | undefined => {
     if (!b) return undefined;
-    if (b.type === "AssignmentPattern") return fail(b, "default values in destructuring are not supported", "check the value after destructuring");
-    if (b.type !== "Identifier") return fail(b, "nested destructuring is not supported", "destructure in two steps");
+    if (b.type === "AssignmentPattern") {
+      const inner = name(b.left)!;
+      if (inner.pattern) return fail(b, "a default value for a nested pattern is not supported yet", "destructure in two steps");
+      return { ...inner, default: lower(b.right) };
+    }
+    if (b.type === "ObjectPattern" || b.type === "ArrayPattern") return { name: "", pos: b.start, pattern: bindingPattern(b, lower) };
+    if (b.type !== "Identifier") return fail(b, "unsupported destructuring pattern");
     return { name: b.name, pos: b.start };
   };
   if (p.type === "ArrayPattern") {
@@ -185,7 +191,8 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
   return { typeParams };
 }
 
-function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsync = false): { params: Param[]; returnType: TypeNode | undefined } {
+function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsync = false,
+  patterns?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
   if (n.typeParameters && n.type !== "FunctionDeclaration") fail(n, "declare type parameters on a function or class");
   // Async arrows and methods are checked by the code generator: only route handlers and methods may be async.
   if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration" && !allowAsync)))
@@ -194,6 +201,12 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
   let optional = false;
   const params = n.params.map(param => {
     const p = param.type === "AssignmentPattern" ? param.left : param;
+    // ({ id, name }: Row) => ...: destructuring.ts names the parameter.
+    if ((p.type === "ObjectPattern" || p.type === "ArrayPattern") && (lower ?? patterns)) {
+      if (param.type === "AssignmentPattern" && !lower) fail(p, "optional and default parameters require a function or method declaration");
+      return { name: "", pattern: bindingPattern(p, (lower ?? patterns)!), type: annotation(p.typeAnnotation), pos: p.start,
+        ...(param.type === "AssignmentPattern" && { defaultValue: lower!(param.right) }) };
+    }
     if (p.type !== "Identifier" || p.decorators?.length)
       return fail(p, "unsupported parameter", "use a plain parameter: name: type");
     if (!lower && (p.optional || param.type === "AssignmentPattern"))
@@ -331,7 +344,7 @@ class Lowering {
     const v = s.declarations[0];
     if (!v || s.declarations.length !== 1) fail(s, "one variable per declaration");
     if (v.definite) return unsupported(v);
-    const pattern = v.id.type === "Identifier" ? undefined : bindingPattern(v.id);
+    const pattern = v.id.type === "Identifier" ? undefined : bindingPattern(v.id, e => this.expr(e));
     return { kind: "LetDecl", name: v.id.type === "Identifier" ? v.id.name : "", pattern, type: annotation(v.id.typeAnnotation),
       mutable: s.kind !== "const", init: v.init ? this.expr(v.init) : undefined, pos: s.start };
   }
@@ -647,7 +660,7 @@ class Lowering {
       fail(n, "async callbacks are not supported yet", "only route handlers can be async: app.get(path, async (req, res) => { ... })");
     this.routeHandlers = undefined;
     const comments = this.comments.take(n.start);
-    const sig = signature(n, undefined, true);
+    const sig = signature(n, undefined, true, e => this.expr(e));
     const body = n.body.type === "BlockStatement" ? this.block(n.body) : this.expr(n.body);
     return { kind: "ArrowExpr", ...(n.async && { async: true }), ...sig, body, comments, pos: n.start };
   }

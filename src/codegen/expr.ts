@@ -14,7 +14,7 @@ import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
 } from "./collections.js";
 import { checkImplementation } from "./traits.js";
-import { iterSource } from "./iteration.js";
+import { iterSource, patternTypes } from "./iteration.js";
 import { emitJoin, emitMutexCall, emitMutexNew, emitSpawn, isMutexNew, isSpawn, isThreadType, mutexNewType, spawnSig, threadMethodSig } from "./threads.js";
 import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, unionVariantOf, varOf } from "./unions.js";
 import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
@@ -25,6 +25,7 @@ import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
+import { emitPatternDefault, patternDefaultType } from "./patterns.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -155,6 +156,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       const l = inferType(e.left, ctx);
       const r = inferType(e.right, ctx);
       if (e.op === "??") {
+        const kept = patternDefaultType(e, ctx);
+        if (kept) return kept;
         const inner = innerOf(l);
         return !isKnown(inner) || (r.name === "Option" && inner.name !== "Option") ? r : inner;
       }
@@ -709,7 +712,7 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 }
 
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
-  if (e.op === "??") return emitCoalesce(e.left, e.right, ctx);
+  if (e.op === "??") return emitPatternDefault(e, ctx) ?? emitCoalesce(e.left, e.right, ctx);
   if (e.op === "instanceof") return emitInstanceof(e, ctx);
   // `x === undefined` → `x.is_none()`
   const none = emitNoneTest(e, ctx, x => wrap(x, ctx, ATOM), x => inferType(x, ctx));
@@ -1508,7 +1511,9 @@ export function callbackType(arrow: ArrowExpr, types: Ty[], ctx: Ctx, allowVoid 
       for (const s of arrow.body.body) {
         if (s.kind !== "LetDecl") continue;
         const t = s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
-        ctx.declare(s.name, { rustName: rustName(s.name), ty: t, mutable: s.mutable });
+        // `({ customer }) => customer.name`: the bindings of the destructured parameter (destructuring.ts).
+        if (s.pattern) for (const [b, bt] of patternTypes(s.pattern, t, ctx)) ctx.declare(b.name, { rustName: rustName(b.name), ty: bt, mutable: s.mutable });
+        else ctx.declare(s.name, { rustName: rustName(s.name), ty: t, mutable: s.mutable });
       }
       value = tail.value;
     } else value = arrow.body;

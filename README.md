@@ -805,7 +805,8 @@ async fn get_api_products(ExpressLocals(req): ExpressLocals<ExpressRequest>, inc
 - `req.query.nom` (ou `req.query["nom"]`) se lit avec un cast, comme l’exige TypeScript : `req.query.page as string | undefined` donne une `Option<String>`, à compléter par `?? "1"`. Sans cast, seule la comparaison à une chaîne est acceptée (`req.query.format === "csv"`). La valeur est décodée comme Express (`+` devient une espace, `%C3%A9` devient `é`, un `%` invalide laisse le texte tel quel). Quand une clé est répétée (`?a=1&a=2`), Node.js donne un tableau que le cast cache ; le serveur natif prend la première valeur. Les clés à crochets (`a[b]=1`) ne sont pas décodées en objets.
 - `req.headers.authorization`, `req.headers["x-tenant"]`, `req.get("User-Agent")` et `req.header(...)` donnent une `Option<String>`, sans distinction de casse. Les valeurs répétées sont jointes comme Node.js (`, `, `; ` pour `cookie`, la première pour les en-têtes qui ne se répètent pas comme `authorization`), et `req.get` confond `referer` et `referrer`.
 - `req.path`, `req.url`, `req.originalUrl` et `req.method` sont des chaînes. Comme dans Express, `req.path` et `req.url` sont relatifs au chemin de montage du router ou du middleware (`/api`), et `req.originalUrl` reste l’URL reçue.
-- Le handler reçoit ces données avec l’extracteur `ExpressIncoming`, les couches de `app.use` le construisent, et les middleware qui les lisent l’empruntent (`&ExpressIncoming`). Les autres propriétés (`req.ip`, `req.cookies`, `req.baseUrl`) et la déstructuration `const { page } = req.query` ne sont pas encore prises en charge.
+- Le handler reçoit ces données avec l’extracteur `ExpressIncoming`, les couches de `app.use` le construisent, et les middleware qui les lisent l’empruntent (`&ExpressIncoming`). Les autres propriétés (`req.ip`, `req.cookies`, `req.baseUrl`) ne sont pas encore prises en charge.
+- `const { id, author: name } = req.params;` lit les paramètres du chemin. `const { q, page = "1" } = req.query as BookQuery;` lit la query string. L'interface du cast n'a que des champs `string` facultatifs, et chaque valeur devient `incoming.query("q")`, complétée par sa valeur par défaut. Sans cast, la déstructuration de `req.query` est refusée. Voir [search.ts](examples/http/search.ts), comparé à Node.js par `tests/destructuringPatterns.test.ts`.
 
 Voir [request.ts](examples/http/request.ts), comparé à Node.js par `tests/request.test.ts`.
 
@@ -1639,6 +1640,57 @@ const names = Array.from(sold.keys());
 Un type tuple `[int, string]` devient `(i32, String)`. `t[0]` devient `t.0` (l'indice doit être une constante) et `t.length` devient une constante. `const [a, b] = pair` et `const { x, y } = p` deviennent des motifs Rust (`let (a, b) = pair;`, `let Point { x, y, .. } = p;`). Une valeur encore utilisée ensuite n'est pas déplacée : ses parties copiables sont copiées et les autres empruntées (`ref`). Si la suite du bloc modifie la valeur, chaque partie est copiée à part. Sur un tableau, `const [a, b] = xs` lit `xs[0]` et `xs[1]`, et le programme s'arrête (panic) si le tableau est trop court. Les motifs fonctionnent aussi dans `for...of`.
 
 `for...of` parcourt un `Set`, `m.keys()`, `m.values()` et les paires `[clé, valeur]` d'une `Map`. `new Map([["a", 1]])` et `new Set([1, 2])` acceptent des valeurs initiales. `Array.from(x)` et `[...x]` copient les éléments dans un tableau. Comme en JavaScript, une Map ou un Set parcouru garde l'ordre d'insertion : le programme utilise alors une petite table ordonnée générée à la fin du fichier `.rs` (`OrderedMap`, `OrderedSet`). Un programme qui ne parcourt pas ses collections garde `HashMap` et `HashSet`. Modifier une collection pendant qu'on la parcourt est refusé, avec une suggestion. Voir [inventory.ts](examples/inventory.ts).
+
+### Valeurs par défaut, motifs imbriqués et paramètres
+
+```ts
+interface Options {
+  page?: int;
+  size?: int;
+}
+
+function describe(options: Options): string {
+  // Les valeurs par défaut remplacent les options absentes.
+  const { page = 1, size = 20 } = options;
+  return `page ${page}, ${size} par page`;
+}
+
+// Un paramètre déstructuré : les champs dont la fonction a besoin.
+function label({ id, customer }: Order): string {
+  return `#${id} pour ${customer.name}`;
+}
+
+const { customer: { city } } = order;
+const names = orders.map(({ customer }) => customer.name);
+const [best = 0] = scores;
+```
+
+Le compilateur génère :
+
+```rust
+fn describe(options: &Options) -> String {
+    // Les valeurs par défaut remplacent les options absentes.
+    let page = options.page.unwrap_or(1);
+    let size = options.size.unwrap_or(20);
+    format!("page {page}, {size} par page")
+}
+
+// Un paramètre déstructuré : les champs dont la fonction a besoin.
+fn label(order: &Order) -> String {
+    let &Order { id, ref customer, .. } = order;
+    format!("#{id} pour {}", customer.name)
+}
+```
+
+- Une valeur par défaut s'applique à un champ facultatif (`unwrap_or`, ou `unwrap_or_else` quand la valeur doit être calculée). Sur un champ toujours présent, elle est ignorée, comme en JavaScript. Sur un tableau, `const [best = 0] = scores` donne `scores.get(0).copied().unwrap_or(0)` : un élément au-delà de la fin prend la valeur par défaut au lieu d'arrêter le programme.
+- Un motif imbriqué (`{ customer: { city } }`, `[[item, quantity]]`) lit d'abord le champ sous le nom de sa clé, puis le déstructure.
+- La valeur d'un appel (`const { page = 1 } = load()`) est d'abord rangée dans une variable.
+- Un paramètre déstructuré prend le nom de son type (`order` pour `Order`), ou `item` et `pair` dans un callback sans type. Le corps commence par le `let` du motif. Un paramètre déstructuré peut avoir une valeur par défaut (`{ x, y }: Point = { x: 0, y: 0 }`).
+- `for (const { id, quantity = 1 } of lines)` déstructure chaque élément au début de la boucle.
+- Les liaisons que le reste du bloc ne lit jamais sont retirées du motif : `let &(_, quantity) = pair;`.
+- Restent hors périmètre : le reste (`const { a, ...rest } = obj`, `const [first, ...rest] = list`), une valeur par défaut sur un motif imbriqué, et ces motifs dans l'initialisation d'une boucle `for (...; ...; ...)`.
+
+Essaie `rust-ts run examples/destructuring.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/destructuring.ts`. `tests/destructuringPatterns.test.ts` le compare à Node.js.
 
 ## Threads et Mutex
 

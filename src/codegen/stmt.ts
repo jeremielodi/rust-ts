@@ -27,6 +27,8 @@ import { emitHelmetLayer } from "./expressHelmet.js";
 import { emitRateLimitStart, emitRateLimitStatics } from "./expressRateLimit.js";
 import { emitUploadStatics, uploadParams } from "./expressMulter.js";
 import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMethods.js";
+import { readPattern, unusedPattern } from "./patterns.js";
+import { isQueryInterface } from "../destructuring.js";
 import { collectModuleConstants, emitConstantAliases, emitConstantDecl, emitConstantStatics, isConstantDecl, noteTopLevel, sharedForJson, withConstantReads } from "./moduleConstants.js";
 import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
@@ -1029,7 +1031,8 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       else if (emitKeptShared(s, out, ctx)) return;
       else if (emitConstantDecl(s, out, ctx)) return;
       else if (!emitLetElse(s, ret, out, ctx)) {
-        out.line(emitLet(s, ctx));
+        const code = emitLet(s, ctx);
+        if (code) out.line(code);
         if (!s.pattern) recordResult(ctx.lookup(s.name), s.init);
       }
       return;
@@ -1524,6 +1527,10 @@ function entriesHeader(s: ForOfStmt, source: IterSource, recv: string, mutableSo
 function emitLetPattern(s: LetDecl, pattern: BindingPattern, ctx: Ctx): string {
   const init = s.init;
   if (!init) fail("a destructuring declaration needs a value", s.pos);
+  // The bindings that nothing reads are left out (TypeScript does not report them, rustc would).
+  const read = readPattern(s, pattern, ctx);
+  if (!read) return unusedPattern(init, ctx);
+  pattern = read;
   const declared = s.type ? resolveType(s.type, ctx.types) : undefined;
   if (declared) checkFieldValue(init, declared, "this declaration", ctx);
   const t = declared ?? inferType(init, ctx);
@@ -1733,6 +1740,8 @@ function emitStruct(
       // Decoded from outside data: TypeScript does not report the fields this program never reads.
       if ((row || ctx.jsonTypes.has(name)) && !exported) out.lines.splice(position, 0, "#[allow(dead_code)]");
     }
+    // `req.query as BookQuery`: the values are read one by one, the struct documents them.
+    if (isQueryInterface(decls) && !exported) out.lines.splice(position, 0, "#[allow(dead_code)]");
     const required = ctx.derives.get(name);
     const traits = STRUCT_TRAITS.filter(b => required?.has(b) && !(b === "PartialEq" && info.standard?.equality));
     // The ExpressRequest of the layers of app.use starts empty (expressLayers.ts).
