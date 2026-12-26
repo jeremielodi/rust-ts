@@ -209,7 +209,7 @@ it.each([
   ['import * as x from "./lib";', "", /named imports/],
   ['import {x} from "./lib";', "function x():int{return 1;}", /does not export/],
   ['import {x} from "./lib";', 'import {y} from "./main";', /cyclic/],
-  ['import {x} from "./lib";', 'const state = 1;', /only contain declarations/],
+  ['import {x} from "./lib";', 'const { state } = { state: 1 };', /only contain declarations/],
   ['import type {X} from "./lib"; const x = new X();', "export class X {}", /type only/],
 ])("diagnoses %s", (entry, dep, error) => {
   project({ "lib.ts": dep, "main.ts": entry }, file => {

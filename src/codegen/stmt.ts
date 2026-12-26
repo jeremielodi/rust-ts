@@ -27,6 +27,7 @@ import { emitHelmetLayer } from "./expressHelmet.js";
 import { emitRateLimitStart, emitRateLimitStatics } from "./expressRateLimit.js";
 import { emitUploadStatics, uploadParams } from "./expressMulter.js";
 import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMethods.js";
+import { collectModuleConstants, emitConstantAliases, emitConstantDecl, emitConstantStatics, isConstantDecl, noteTopLevel, sharedForJson, withConstantReads } from "./moduleConstants.js";
 import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
@@ -127,13 +128,17 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   }
   const endComments = giveTrailing(program.endComments);
 
-  const first = topLevel[0];
+  const first = userMain ? topLevel.find(s => !isConstantDecl(s, ctx)) : topLevel[0];
   if (userMain && first) {
     fail("statement outside a function while `main` exists", first.pos, "move it into main()");
   }
   const entry = options.library ? ctx.initializer : "main";
+  noteTopLevel(topLevel, ctx);
   if (!userMain && entry) items.push(emitFunction({ kind: "FnDecl", name: entry, params: [],
     returnType: undefined, body: { kind: "Block", body: topLevel, pos: 0 }, exported: false, pos: 0 }, ctx));
+
+  const statics = emitConstantStatics(ctx);
+  if (statics.length) items.unshift(statics);
 
   // Known only once all code is generated: unused variants, and whether values are printed.
   for (const { decl, lines } of classes)
@@ -271,6 +276,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   }
   markRecursiveLinks(program, ctx);
   checkTraits(program, ctx);
+  collectModuleConstants(program, ctx);
   analyzeOwnership(program, ctx);
 }
 
@@ -684,7 +690,7 @@ function emitSharedStatics(app: ExpressApp, out: Out, ctx: Ctx): void {
   for (const shared of app.shared.values()) {
     const t = resolveType(shared.type, ctx.types);
     ctx.pushScope();
-    const init = emitOwned(shared.decl.init!, ctx, t);
+    const init = withConstantReads(shared.decl.init!, ctx, () => emitOwned(shared.decl.init!, ctx, t));
     ctx.popScope();
     if (!shared.kept) out.comments(shared.decl.comments);
     const type = renderType(t, ctx.uses);
@@ -925,6 +931,7 @@ export function emitBody(block: Block, ret: Ty, fnName: string, pos: number, out
   }
   out.indent();
   emitDefaults(params, out, ctx);
+  emitConstantAliases(block, out, ctx);
   for (const c of block.contracts ?? []) {
     if (c.kind === "requires") emitContract(c, out, ctx, ret);
   }
@@ -1020,6 +1027,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
     case "LetDecl":
       if (ctx.express?.decl === s) emitRouter(ctx.express, out, ctx);
       else if (emitKeptShared(s, out, ctx)) return;
+      else if (emitConstantDecl(s, out, ctx)) return;
       else if (!emitLetElse(s, ret, out, ctx)) {
         out.line(emitLet(s, ctx));
         if (!s.pattern) recordResult(ctx.lookup(s.name), s.init);
@@ -1714,7 +1722,7 @@ function emitStruct(
   const position = out.lines.length;
   const renames: [number, string][] = [];
   ctx.finishStructs.push(() => {
-    const serde = [ctx.jsonTypes.has(name) && "serde::Deserialize", ctx.serializeTypes.has(name) && "serde::Serialize"].filter(Boolean);
+    const serde = [ctx.jsonTypes.has(name) && "serde::Deserialize", (ctx.serializeTypes.has(name) || sharedForJson(info)) && "serde::Serialize"].filter(Boolean);
     const row = ctx.rowTypes.has(name);
     if (serde.length || row) {
       for (const [index, key] of renames.reverse()) {
@@ -1865,6 +1873,7 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
   methodHeader(`${vis}fn new(${params.join(", ")}) -> Self`, info, sig, out, ctx);
   out.indent();
   emitDefaults(sig.params, out, ctx);
+  emitConstantAliases(body, out, ctx);
   for (const c of ctor?.body?.contracts ?? []) {
     forEachExpr([{ kind: "ExprStmt", expr: c.condition, pos: c.pos }], e => {
       if (e.kind === "ThisExpr") fail("this is not initialized at the start of the constructor", e.pos);

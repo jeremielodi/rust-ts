@@ -125,8 +125,9 @@ describe("Express module diagnostics", () => {
   it("refuses an exported value that the application does not use", () => {
     expect(errorOf({ "main.ts": main('import routes from "./routes";', 'app.get("/", (req, res) => res.send("x"));\nconsole.log(routes);'), "routes.ts": routes, "users.ts": controller }).message)
       .toMatch(/this module declares Express routes, but the application does not use them/);
-    expect(errorOf({ "main.ts": 'import { n } from "./n";\nconsole.log(n);\n', "n.ts": "export const n = 1;\n" }).message)
-      .toMatch(/exported variables can only hold Express routers and controllers yet/);
+    // Other exported values are module constants (moduleConstants.test.ts).
+    expect(compileFiles({ "main.ts": 'import { n } from "./n";\nconsole.log(n);\n', "n.ts": "export const n = 1;\n" }).rust)
+      .toContain("pub(crate) const N: i32 = 1;");
   });
 });
 

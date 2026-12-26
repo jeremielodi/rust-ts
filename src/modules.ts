@@ -6,6 +6,7 @@ import { EXPRESS_APP, collectNames, lowerExpress, type ExpressApp, type ExpressI
 import type { ModuleReader } from "./codegen/expressModules.js";
 import { bindRequestTypes } from "./codegen/expressImports.js";
 import { lowerPg } from "./codegen/postgres.js";
+import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./codegen/moduleConstants.js";
 import { STRING } from "./codegen/types.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -60,7 +61,7 @@ function resolveImport(file: string, imp: ImportDecl, resolver: ResolverFactory)
   return fail("cannot find module " + spec, imp.pos, "looked for " + candidates.join(" and "));
 }
 
-function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>): void {
+function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>, http: boolean): void {
   const lines: string[] = [];
   applyComments(lines, imp.comments);
   for (const b of imp.bindings) {
@@ -75,9 +76,10 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
     if (!decl && b.name === "default") fail(`${imp.source} has no default export`, b.pos, "export default router; or export default new UsersController();");
     if (!decl) fail(`${imp.source} does not export ${b.name}`, b.pos, "add export to its declaration");
     // Routers and controllers given to the application are resolved by express.ts.
-    if (decl.kind === "LetDecl")
-      fail(`\`${b.local}\` is an exported value: only Express routers and controllers can be imported yet`, b.pos,
-        `app.use("/api", ${b.local}) or router.get("/", ${b.local}.list)`);
+    if (decl.kind === "LetDecl") {
+      bindConstant(ctx, dep, b, http);
+      continue;
+    }
     let name = b.name;
     let local = b.local;
     if (decl.kind === "FnDecl") {
@@ -91,6 +93,7 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
     } else {
       if (local !== name) fail("type aliases in imports are not supported", b.pos, "import " + name + " under its original name");
       ctx.types.set(local, dep.ctx.types.get(name)!);
+      if (http) shareForJson(dep.ctx.types.get(name));
       ctx.importedTypes.add(local);
       if (b.typeOnly) ctx.typeOnly.add(local);
     }
@@ -156,10 +159,8 @@ export function compileModules(source: string, file: string, program: Program, e
           fail("this module declares Express routes, but the application does not use them", routes.pos,
             'export default router; then app.use("/api", routes) in the entry file');
         for (const stmt of unit.program.body) {
-          if (stmt.kind === "LetDecl" && stmt.exported)
-            fail(stmt.name === "default" ? "export default can only hold an Express router or controller yet"
-              : "exported variables can only hold Express routers and controllers yet", stmt.pos,
-              "export default router; export default new UsersController(); then use it in the application");
+          // Its constants are statics, created when the module is evaluated (moduleConstants.ts).
+          if (stmt.kind === "LetDecl" && !stmt.pattern) continue;
           if ((!("exported" in stmt) || stmt.kind === "LetDecl") && stmt.kind !== "ExprStmt")
             fail("an imported module can only contain declarations and expression statements", stmt.pos,
               "move local variables and control flow into a function");
@@ -286,7 +287,7 @@ export function compileModules(source: string, file: string, program: Program, e
         const target = resolveImport(path, imp, resolver);
         if (active.has(target)) fail("cyclic import: " + [...active, target].map(p => basename(p)).join(" -> "), imp.pos);
         const dep = units.get(target) ?? visit(target, readFileSync(target, "utf8"));
-        bindImports(unit.ctx, dep, imp, reserved);
+        bindImports(unit.ctx, dep, imp, reserved, !!application);
         unit.deps.push(dep);
         if (!imp.bindings.length || imp.bindings.some(b => !b.typeOnly))
           (unit.runtimeDeps ??= []).push(dep);
@@ -331,6 +332,7 @@ export function compileModules(source: string, file: string, program: Program, e
       }
       if (!entry && unit.program.body.length) unit.name = moduleName(path);
       testCount += unit.program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
+      if (!entry) markLibrary(unit.ctx);
       prepare(unit.program, unit.ctx);
       for (const kind of unit.ctx.iterated) ordered.add(kind);
     });
@@ -350,7 +352,7 @@ export function compileModules(source: string, file: string, program: Program, e
     if (seen.has(unit)) return;
     seen.add(unit);
     for (const dep of unit.runtimeDeps ?? []) initialize(dep);
-    if (unit !== root && unit.program.body.some(s => s.kind === "ExprStmt")) {
+    if (unit !== root && (unit.program.body.some(s => s.kind === "ExprStmt") || declaresConstants(unit.ctx))) {
       unit.ctx.initializer = unit.ctx.freshName("rust_ts_init", unit.ctx.types.keys());
       calls.push(`crate::${unit.name}::${unit.ctx.initializer}();`);
     }

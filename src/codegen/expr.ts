@@ -23,6 +23,7 @@ import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
+import { sharedForJson } from "./moduleConstants.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -1115,7 +1116,7 @@ function requireSerializable(t: Ty, ctx: Ctx, pos: number): void {
   if (t.name === "Option") fail("res.json does not support optional values yet", pos);
   if (isCollection(t)) fail("JSON.stringify turns a Map or a Set into {}", pos, "convert it to an array or an object literal first");
   const info = ctx.types.get(t.name);
-  if (!isKnown(t) || !info || info.isClass || info.isTrait || !info.fields.size || ctx.importedTypes.has(t.name) || info.tags?.size)
+  if (!isKnown(t) || !info || info.isClass || info.isTrait || !info.fields.size || (ctx.importedTypes.has(t.name) && !sharedForJson(info)) || info.tags?.size)
     fail("res.json expects primitives, arrays, object literals or local data interfaces", pos);
   if (ctx.serializeTypes.has(t.name)) return;
   ctx.serializeTypes.add(t.name);

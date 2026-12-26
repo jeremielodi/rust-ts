@@ -282,8 +282,8 @@ L’exemple [modules/main.ts](examples/modules/main.ts) importe une fonction sou
 
 - Les chemins commencent par `./` ou `../`. Un chemin sans extension cherche d’abord `nom.ts`, puis `nom/index.ts`. Un chemin en `.js` correspond au source `.ts`.
 - Les imports nommés couvrent les fonctions, namespaces, classes, interfaces, enums et unions exportées. Les alias sont disponibles pour les fonctions et les namespaces. Les types conservent leur nom d’origine.
-- Réserve `main` au fichier d’entrée. Les dépendances peuvent déclarer des fonctions et des types privés et exécuter des expressions au chargement. Place les variables et les structures de contrôle dans des fonctions.
-- Le compilateur signale les cycles, les symboles non exportés et les fichiers manquants. `import * as` et les réexportations restent hors périmètre. Les imports par défaut et `export const` ne servent qu'aux routers et contrôleurs Express (voir [Express en plusieurs fichiers](#express-en-plusieurs-fichiers)).
+- Réserve `main` au fichier d’entrée. Les dépendances peuvent déclarer des fonctions et des types privés et exécuter des expressions au chargement. Place les variables modifiées et les structures de contrôle dans des fonctions. Les constantes de niveau supérieur sont permises (voir [Constantes de module](#constantes-de-module)).
+- Le compilateur signale les cycles, les symboles non exportés et les fichiers manquants. `import * as` et les réexportations restent hors périmètre. Les imports par défaut et `export const` servent aux routers et contrôleurs Express (voir [Express en plusieurs fichiers](#express-en-plusieurs-fichiers)) et aux [constantes de module](#constantes-de-module).
 - `--ast` affiche les imports du fichier demandé. La vérification formelle avec `verify` reste limitée aux programmes autonomes dans un seul fichier.
 
 ### Packages TypeScript et initialisation
@@ -300,6 +300,75 @@ console.log("Total", withShipping(subtotal(12, 2)));
 Les deux modules exécutent `import "./setup"`. Le programme affiche une seule fois `Cart ready`, puis `Total 29`. Chaque dépendance s’initialise avant son importateur, dans l’ordre des imports, une fois par processus. Les imports exclusivement typés (`import type`) ne déclenchent aucune initialisation.
 
 Pour un package installé dans `node_modules`, `oxc-resolver` suit les entrées publiques de `exports` (conditions `node`, `import` et repli `default`), ou cherche `main` puis `index.ts` en l’absence de `exports`. L’entrée doit être un fichier `.ts` compatible avec le langage. Les fichiers JavaScript, les déclarations `.d.ts` et les modules intégrés comme `node:fs` restent hors périmètre.
+
+### Constantes de module
+
+Une constante de niveau supérieur que lisent des fonctions, des méthodes ou d'autres modules devient un `static` Rust. C'est le cas des réglages d'un module de configuration ou d'un modèle exporté en une seule instance, comme dans un backend Node.js :
+
+**config.ts**
+
+```ts
+export interface Settings {
+  name: string;
+  pageSize: int;
+}
+
+console.log("config: loaded");
+
+// Créée à l'évaluation du module, avant les modules qui l'importent.
+export const settings: Settings = { name: "library", pageSize: 2 };
+```
+
+**models/books.ts**
+
+```ts
+import { settings } from "../config";
+
+export interface Book {
+  title: string;
+  year: int;
+}
+
+// Les années avant celle-ci sont des classiques.
+const classicBefore = 1980;
+
+class BookModel {
+  private books: Book[] = [{ title: "Dune", year: 1965 }, { title: "Neuromancer", year: 1984 }];
+
+  async firstPage(): Promise<Book[]> {
+    return this.books.slice(0, settings.pageSize);
+  }
+
+  async classics(): Promise<Book[]> {
+    return this.books.filter(b => b.year < classicBefore);
+  }
+}
+
+// Une seule instance pour tout le programme (module.exports = new BookModel()).
+export default new BookModel();
+```
+
+Le fichier qui importe `books` appelle ses méthodes : `await books.firstPage()`. Le compilateur génère :
+
+```rust
+// Les années avant celle-ci sont des classiques.
+const CLASSIC_BEFORE: i32 = 1980;
+pub(crate) static BOOK_MODEL: LazyLock<BookModel> = LazyLock::new(|| BookModel::new());
+
+pub async fn first_page(&self) -> Vec<Book> {
+    let settings = &*crate::config::SETTINGS;
+    // ...
+}
+```
+
+- Les littéraux numériques, booléens et chaînes deviennent des `const` (`const SEPARATOR: &str = ", ";`). Les autres valeurs deviennent des `static LazyLock<T>`, exportés en `pub(crate)` quand le module les exporte. `export default new BookModel()` donne le static `BOOK_MODEL`.
+- Chaque fonction, méthode ou handler qui lit une constante commence par `let settings = &*SETTINGS;`. Le corps garde le nom TypeScript.
+- Les constantes sont créées au démarrage, dans l'ordre où Node.js évalue les modules : chaque dépendance avant son importateur, à la position de la déclaration dans le module. Les `console.log` du chargement s'affichent donc dans le même ordre que sous Node.js.
+- Le fichier qui importe un modèle reçoit aussi les types que ses méthodes renvoient. Une application Express peut envoyer ces interfaces avec `res.json`.
+- Annote le type d'une constante quand l'inférence ne le trouve pas, par exemple `const names: string[] = [];`.
+- Les variables modifiées (`let` de niveau supérieur lu par une fonction, tableau partagé que modifie un handler et que lit une autre fonction) restent refusées. Les variables que seul le code de niveau supérieur lit restent des variables locales de `main`.
+
+Essaie `rust-ts run examples/constants/main.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/constants/main.ts`. Les deux affichent `config: loaded`, `books: loaded`, `library: 3 books`, `Dune, Neuromancer`, puis `classics: 1`. L'application [http/library/server.ts](examples/http/library/server.ts) partage le même genre de modèle entre ses contrôleurs et une fonction du fichier d'entrée. `tests/moduleConstants.test.ts` compare les deux exemples à Node.js.
 
 ### Arguments et chemins Node.js
 
@@ -522,9 +591,9 @@ Le fichier d'entrée écrit `import routes from "./routes";` puis `app.use("/api
 
 - Un module exporte un router (`export default router;` ou `export const router = express.Router();`), un contrôleur (`export default new ProductsController();` ou `export const products = new ProductsController();`), une classe pour ses méthodes statiques, ou des fonctions handlers (`export function health(req, res) { ... }`). Le fichier qui les utilise les importe par défaut ou par leur nom.
 - Chaque handler reste dans le module Rust de son fichier : `mod products { pub(crate) async fn list() ... }`, appelé par le routeur de `main` sous la forme `products::list`. Les commentaires restent avec lui.
-- Une variable de niveau supérieur d'un module, utilisée par ses handlers, devient un `static` de ce module, avec les mêmes règles que dans le fichier d'entrée (verrou seulement si un handler la modifie). Seuls ses handlers peuvent l'utiliser.
+- Une variable de niveau supérieur d'un module, utilisée par ses handlers, devient un `static` de ce module, avec les mêmes règles que dans le fichier d'entrée (verrou seulement si un handler la modifie). Seuls ses handlers peuvent l'utiliser, sauf une constante, que ses fonctions et ses méthodes peuvent aussi lire (voir [Constantes de module](#constantes-de-module)).
 - Un router, un contrôleur ou un handler importé ne sert qu'à l'application. Les erreurs pointent dans le fichier qui les contient.
-- Une interface sérialisée par `res.json` ou décodée depuis `req.body` doit être déclarée dans le module du handler, comme pour `JSON.parse`.
+- Une interface sérialisée par `res.json` ou décodée depuis `req.body` doit être déclarée dans le module du handler, comme pour `JSON.parse`. Exception : `res.json` accepte aussi une interface importée d'un modèle (voir [Constantes de module](#constantes-de-module)).
 
 Voir [shop/server.ts](examples/http/shop/server.ts), comparé à Node.js par `tests/expressModules.test.ts`.
 
