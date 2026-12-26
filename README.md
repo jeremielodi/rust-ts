@@ -168,7 +168,7 @@ async function main(): Promise<void> {
 
 Déclare explicitement `Promise<T>` et utilise `await` directement sur chaque appel asynchrone. Le compilateur produit des fonctions Rust `async fn` et des appels `.await`. Un `main` asynchrone lance un runtime Tokio sur un seul thread. Avec `Promise<int>`, la valeur retournée devient le code de sortie.
 
-Cette version prend en charge les fonctions nommées et les imports entre modules. Elle exclut les promesses stockées dans des variables, `Promise.all`, les callbacks asynchrones et `await` au niveau du fichier. Les méthodes asynchrones sont décrites ci-dessous. Utilise `Result` pour les erreurs récupérables. La commande `verify` reste réservée aux fonctions synchrones.
+Cette version prend en charge les fonctions nommées et les imports entre modules. Elle exclut les promesses stockées dans des variables, les callbacks asynchrones (sauf dans `Promise.all`, ci-dessous) et `await` au niveau du fichier. Les méthodes asynchrones sont décrites ci-dessous. Utilise `Result` pour les erreurs récupérables. La commande `verify` reste réservée aux fonctions synchrones.
 
 Avec un `main` asynchrone, `run` et `build` utilisent un projet Cargo temporaire sans le cache des exécutables synchrones. Cargo peut télécharger Tokio lors du premier lancement. Pour conserver les artefacts de compilation, utilise `rust-ts cargo` et relance Cargo dans le dossier généré. Si tu as personnalisé ton manifeste, ajoute `tokio = { version = "1", features = ["rt"] }` sous `[dependencies]`.
 
@@ -226,6 +226,49 @@ impl Catalog {
 - Ne sont pas encore pris en charge : une méthode async qui implémente une méthode d’interface (les traits Rust aux méthodes async ne s’utilisent pas en `dyn`), et les erreurs lancées par une méthode qui atteindraient un `try` de l’appelant (comme pour les méthodes synchrones). Un modèle partagé au niveau du module (`export default new BookModel()`, avec un pool déclaré à côté) viendra avec les constantes de module.
 
 Voir [library.ts](examples/async/library.ts), comparé à Node.js par `tests/asyncMethods.test.ts`.
+
+#### Promise.all et attentes
+
+```ts
+// Les deux appels s'exécutent ensemble : la page est prête avant le total.
+const [total, page] = await Promise.all([countItems(), pageOfItems(2)]);
+
+// Une promesse par élément ; les résultats gardent l'ordre des éléments.
+const stocks = await Promise.all(items.map(async (item) => {
+  const stock = await stockOf(item);
+  return `${item.name}: ${stock} (${started})`;
+}));
+
+// Une pause avant de réessayer.
+await new Promise(r => setTimeout(r, 10));
+```
+
+Rust généré :
+
+```rust
+// Les deux appels s'exécutent ensemble : la page est prête avant le total.
+let (total, page) = crate::rust_ts_join2(count_items(), page_of_items(2)).await;
+
+// Une promesse par élément ; les résultats gardent l'ordre des éléments.
+let stocks = {
+    let started = &started;
+    crate::rust_ts_join_all(items.iter().map(|item| async move {
+        let stock = stock_of(item).await;
+        format!("{}: {stock} ({started})", item.name)
+    }).collect::<Vec<_>>()).await
+};
+
+// Une pause avant de réessayer.
+tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+```
+
+- Les promesses de `Promise.all` s'exécutent ensemble sur la tâche courante, comme sur la boucle d'événements de Node.js : leurs attentes (une requête, un fetch, une minuterie) se chevauchent, sur un seul thread. Il n'y a donc ni copie des valeurs, ni contrainte `Send`.
+- `Promise.all([f(), g()])` donne un tuple, qu'on déstructure avec `const [a, b] = ...`. `Promise.all(items.map(async (item) => ...))` donne un tableau dans l'ordre des éléments. Une fonction fléchée qui renvoie l'appel (`items.map(item => f(item))`) convient aussi. Les variables lues hors de la fonction fléchée sont prêtées à chaque future (`let started = &started;`).
+- Les jonctions `rust_ts_join2`, ..., `rust_ts_join_all` sont écrites dans `rust_ts/promise.rs`, sans dépendance.
+- `await new Promise(r => setTimeout(r, ms))` attend avec la minuterie de Tokio. Un délai négatif attend comme 0.
+- Ne sont pas encore pris en charge : les erreurs d'un appel de `Promise.all` qui atteindraient un `try` ou l'appelant (attends alors les appels un par un dans le `try`), une promesse rangée dans une variable, `Promise.allSettled` / `race`, `new Promise` hors de l'attente, et les rappels de `setTimeout` / `setInterval` (étape suivante).
+
+Essaie `rust-ts run examples/promises.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/promises.ts`. `examples/http/dashboard.ts` charge ses chiffres ensemble dans des routes Express ; `tests/promises.test.ts` compare les deux exemples à Node.js.
 
 ### Compilation rapide et cache
 

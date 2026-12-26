@@ -25,6 +25,7 @@ import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { emitMath, mathBesideLiteral, mathConstant, mathFunction, mathType } from "./math.js";
 import { emitOptionalChain, emitOptionalComparison, omittedArgument, optionalChainType } from "./optionalChain.js";
 import { hasOptionalField, optionalJsonObject, shownOptional } from "./optionalOutput.js";
+import { emitPromiseCall, future, promiseSig } from "./promises.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -949,6 +950,9 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 }
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
+  // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
+  const promise = promiseSig(e, ctx);
+  if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
   if (target) return target.sig && instantiate(target.sig, target.sig.typeParams, e, ctx, inferType).sig;
@@ -1203,6 +1207,9 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     None => return ExpressResponse::error(400),
 }`;
   }
+  // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
+  const promise = emitPromiseCall(e, ctx);
+  if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);
   if (c.kind === "Identifier" && c.name === "fetch" && ctx.unbound(c.name)) {
@@ -1787,7 +1794,10 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
   });
   lines.push(body);
   applyComments(lines, arg.after);
-  const code = lines.length === 1 && !arg.after && arg.body.kind !== "Block" ? body : "{\n" + indent(lines.join("\n")) + "\n}";
+  const block = lines.length === 1 && !arg.after && arg.body.kind !== "Block" ? body : "{\n" + indent(lines.join("\n")) + "\n}";
+  // Promise.all(items.map(async (item) => ...)): each item gives a future (promises.ts).
+  const code = !arg.async ? block : lines.length === 1 && !arg.after && arg.body.kind !== "Block" && future(body) !== "async { " + body + " }"
+    ? future(body) : "async move " + (block.startsWith("{\n") ? block : "{ " + block + " }");
   // At the last use of an owned vector, filter can move retained values.
   const source = c.object;
   const mode = source.kind === "Identifier" ? ctx.lookup(source.name)?.mode : undefined;

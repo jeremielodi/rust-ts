@@ -9,6 +9,7 @@ import { CompileError } from "./diagnostics.js";
 import { SourceComments } from "./sourceComments.js";
 import { syntaxError } from "./oxcDiagnostics.js";
 import { lowerOptionalChain } from "./optionalChain.js";
+import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
 
 export function parse(source: string, file = "input.ts"): Program {
@@ -744,6 +745,9 @@ class Lowering {
     const pos = n.start;
     switch (n.type) {
       case "AwaitExpression": {
+        // await new Promise(r => setTimeout(r, ms)): a wait (promises.ts).
+        const delay = n.argument.type === "NewExpression" ? sleepDelay(n.argument) : undefined;
+        if (delay) return { kind: "CallExpr", callee: { kind: "Identifier", name: SLEEP, pos }, args: [this.expr(delay)], awaited: true, pos };
         if (n.argument.type !== "CallExpression") fail(n, "await requires a direct async function call");
         const call = this.expr(n.argument);
         if (call.kind !== "CallExpr") fail(n, "await requires a direct async function call");
@@ -819,13 +823,15 @@ class Lowering {
         const route = property !== undefined && ["get", "post", "put", "patch", "delete"].includes(property) && n.arguments.length >= 2 &&
           path?.type === "Literal" && typeof path.value === "string";
         const outer = this.routeHandlers;
-        this.routeHandlers = route ? new Set(handlers) : property === "use" ? new Set(n.arguments) : undefined;
+        // Promise.all(items.map(async (item) => ...)): promises.ts.
+        this.routeHandlers = route ? new Set(handlers) : property === "use" ? new Set(n.arguments) : promiseArrows(n, outer);
         const args = this.arguments(n.arguments);
         this.routeHandlers = outer;
         const last = args.at(-1);
         if (last?.kind === "ArrowExpr") last.after = this.comments.take(n.end - 1);
-        return { kind: "CallExpr", callee, args, pos,
-          ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }), ...(n.optional && { optional: true }) };
+        // Promise.all([f(), g()]): the calls are awaited together (promises.ts).
+        return lowerPromiseAll({ kind: "CallExpr", callee, args, pos,
+          ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }), ...(n.optional && { optional: true }) });
       }
       // u?.address?.city: the value of each `?.` is tested once (optionalChain.ts).
       case "ChainExpression": return lowerOptionalChain(this.expr(n.expression));
@@ -835,6 +841,9 @@ class Lowering {
           : callee.type === "MemberExpression" && !callee.computed && callee.object.type === "Identifier" &&
             callee.property.type === "Identifier" ? callee.object.name + "." + callee.property.name : undefined;
         if (!className) return unsupported(n);
+        // new Promise(r => setTimeout(r, ms)) without await (promises.ts).
+        if (className === "Promise" && sleepDelay(n))
+          fail(n, "a wait must be awaited", "await new Promise(resolve => setTimeout(resolve, ms)); in an async function");
         return { kind: "NewExpr", className, args: this.arguments(n.arguments), pos,
           ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) };
       }
