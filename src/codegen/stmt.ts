@@ -36,6 +36,7 @@ import { isQueryInterface } from "../destructuring.js";
 import { emitRegexStatics, regexConstant } from "./regex.js";
 import { collectModuleConstants, emitConstantAliases, emitConstantDecl, emitConstantStatics, isConstantDecl, noteTopLevel, sharedForJson, withConstantReads } from "./moduleConstants.js";
 import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
+import { emitStatementDelete } from "./records.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
@@ -1686,6 +1687,8 @@ function emitExprStmt(e: Expr, ctx: Ctx): string {
       ctx.discarded = undefined;
     }
   }
+  // delete r[key]; (records.ts)
+  if (e.kind === "UnaryExpr" && e.op === "delete") return emitStatementDelete(e, ctx);
   return fail("this expression has no effect", e.pos, "use its value: let x = ...; or remove it");
 }
 

@@ -2013,6 +2013,66 @@ pub fn main() {
 
 Essaie `rust-ts run examples/env/settings.ts` depuis la racine du dépôt. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/env/settings.ts`. `tests/processEnv.test.ts` compare l'exemple à Node.js, ainsi que plus de 400 fichiers `.env` difficiles (guillemets non fermés, `export`, `:`, commentaires, CRLF, BOM, espaces insécables) lus par rust-ts et par le paquet dotenv.
 
+### Dictionnaires : Record et Object.keys
+
+Un objet rempli clé par clé s'écrit `Record<string, T>` (ou `{ [key: string]: T }`), comme dans [records.ts](examples/records.ts) :
+
+```ts
+// Les produits de chaque catégorie : un Record rempli clé par clé.
+function byCategory(products: Product[]): Record<string, string[]> {
+  let groups: Record<string, string[]> = {};
+  for (const p of products) {
+    let names = groups[p.category] ?? [];
+    names.push(p.name);
+    groups[p.category] = names;
+  }
+  return groups;
+}
+
+// Les erreurs d'un formulaire, par champ : un Record vide veut dire un formulaire valide.
+function validate(p: Product, limits: Record<string, int>): Record<string, string> {
+  let errors: Record<string, string> = {};
+  if (p.name.length > (limits.name ?? 20)) errors.name = "tooLong";
+  if (p.id <= 0) errors.id = "invalid";
+  return errors;
+}
+```
+
+devient :
+
+```rust
+// Les produits de chaque catégorie : un Record rempli clé par clé.
+fn by_category(products: &Vec<Product>) -> crate::RustTsRecord<Vec<String>> {
+    let mut groups: crate::RustTsRecord<Vec<String>> = crate::RustTsRecord::new();
+    for p in products.iter() {
+        let mut names = match groups.get(&p.category).cloned() { Some(value) => value, None => vec![] };
+        names.push(p.name.clone());
+        groups.set(p.category.clone(), names);
+    }
+    groups
+}
+
+// Les erreurs d'un formulaire, par champ : un Record vide veut dire un formulaire valide.
+fn validate(p: &Product, limits: &crate::RustTsRecord<i32>) -> crate::RustTsRecord<String> {
+    let mut errors: crate::RustTsRecord<String> = crate::RustTsRecord::new();
+    if (p.name.encode_utf16().count() as i32) > limits.get("name").copied().unwrap_or(20) {
+        errors.set(String::from("name"), String::from("tooLong"));
+    }
+    if p.id <= 0 {
+        errors.set(String::from("id"), String::from("invalid"));
+    }
+    errors
+}
+```
+
+- `r[clé]` et `r.clé` donnent un `T | undefined`, comme JavaScript les lit : `?? défaut`, `|| défaut`, `if (r[k])` et `r[k] === undefined` s'écrivent comme en TypeScript. `r[clé] = valeur` ajoute ou remplace une clé, `clé in r` la teste, `delete r[clé]` l'enlève. Un Record modifié se déclare avec `let`, comme un tableau.
+- Les clés sont parcourues dans l'ordre de JavaScript : les clés entières (`"0"`, `"2"`, `"10"`) d'abord, en ordre croissant, puis les autres dans leur ordre d'ajout. `"01"`, `"-1"` et `"1.5"` ne sont pas des clés entières.
+- `Object.keys(r)`, `Object.values(r)` et `Object.entries(r)` donnent des tableaux ; `Object.keys(r).length` ne construit pas de tableau (`r.len()`). Un Record se lit avec `JSON.parse` et s'écrit avec `res.json`, ses clés dans l'ordre de JavaScript. Le code d'appui est dans `rust_ts/record.rs`.
+- Sur une interface, `Object.keys(u)` donne les noms des champs présents (un champ optionnel absent n'en fait pas partie), et `Object.values` / `Object.entries` demandent des champs d'un même type. `"champ" in u` teste un champ optionnel, `delete u.champ` le vide, et `Object.assign(u, { a, b })` copie les champs donnés. Écart connu : les champs d'une interface suivent leur ordre de déclaration, alors qu'en JavaScript un champ ajouté plus tard (par `Object.assign`, ou dans l'ordre d'un JSON lu) vient à la fin ; un champ `undefined` écrit explicitement compte pour JavaScript dans `in` et `Object.keys`, pas pour rust-ts.
+- Sont refusés avec un message : des clés qui ne sont pas des textes (`Record<int, T>`, `r[1]` : écris `` r[`${n}`] ``), `+=` sur une clé, le résultat de `Object.assign`, `Object.assign({}, ...)` (écris `{ ...a, ...b }`), les autres fonctions d'`Object` (`freeze`, `fromEntries`...).
+
+Essaie `rust-ts run examples/records.ts`. `tests/records.test.ts` compare l'exemple à Node.js, ainsi que 3000 opérations au hasard (ajouts, suppressions, lectures) sur des clés difficiles (`"0"`, `"01"`, `"-1"`, `"4294967295"`, `""`).
+
 ### Chaînes Unicode
 
 Dans [conversions.ts](examples/conversions.ts), `"é🌍!".length` vaut 4 unités UTF-16 et `"é🌍!".chars().length` vaut 3 valeurs scalaires Unicode.

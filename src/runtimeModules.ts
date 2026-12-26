@@ -18,6 +18,7 @@ import { dateRuntime } from "./codegen/dates.js";
 import { regexRuntime } from "./codegen/regex.js";
 import { envRuntime } from "./codegen/processEnv.js";
 import { numberParseRuntime } from "./codegen/numberParse.js";
+import { recordRuntime } from "./codegen/records.js";
 import { sendRuntime } from "./codegen/expressSend.js";
 import { formRuntime } from "./codegen/expressForm.js";
 import { helmetRuntime } from "./codegen/expressHelmet.js";
@@ -51,6 +52,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "date", about: "Date: the calendar, the ISO format and the local time zone", code: (features, _, rust) =>
     dateRuntime(rust, features.has("json") || features.has("http") || features.has("serde"), features.has("postgres")) },
   { name: "regex", about: "regular expressions on the regex crate, as JavaScript matches them", code: (_, __, rust) => regexRuntime(rust) },
+  { name: "record", about: "Record<string, T>, with the key order of JavaScript", code: (features, _, rust) => recordRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },
   { name: "number", about: "Number(), parseFloat and Number.parseInt as in JavaScript", code: (_, __, rust) => numberParseRuntime(rust) },
   { name: "env", about: "process.env and the .env files of dotenv", code: (_, __, rust) => envRuntime(rust) },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: features => features.has("postgres") ? pgRuntime : undefined },

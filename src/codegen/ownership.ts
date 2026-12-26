@@ -12,6 +12,7 @@ import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
 import { isValueOr } from "./valueOr.js";
 import { dotenvOptions } from "./dotenv.js";
+import { assignedTarget } from "./records.js";
 import { isWs } from "./ws.js";
 import { RESPONSE_METHODS, isResponse } from "./express.js";
 import { arrayFrom } from "./expr.js";
@@ -208,7 +209,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(e.right);
           }
           break;
-        case "UnaryExpr": visit(e.operand); break;
+        case "UnaryExpr": visit(e.operand, e.op === "delete" ? "mut" : undefined); break;
         case "CastExpr": visit(e.value); break;
         case "NewExpr":
         case "CallExpr": {
@@ -219,6 +220,13 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             break;
           }
           // `m.set(k, (m.get(k) ?? 0) + 1)` becomes `*m.entry(k).or_insert(0) += 1`: the key is used once.
+          // Object.assign(target, ...sources) modifies its target (records.ts).
+          const assigned = e.kind === "CallExpr" ? assignedTarget(e, ctx) : undefined;
+          if (assigned) {
+            visit(assigned.target, "mut");
+            assigned.sources.forEach(s => s.kind === "ObjectExpr" ? visit(s) : visit(s, "ref"));
+            break;
+          }
           const update = e.kind === "CallExpr" ? entryUpdate(e, ctx) : undefined;
           if (update) {
             visit(update.map, "mut");

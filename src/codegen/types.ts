@@ -29,6 +29,8 @@ export const TIMER = ty("crate::RustTsTimer");
 export const DATE = ty("crate::RustTsDate");
 /** A RegExp: a handle on a pattern of the regex crate, cheap to clone (regex.ts). */
 export const REGEXP = ty("crate::RustTsRegExp");
+/** Record<string, T>: the name of the runtime type (records.ts). */
+export const RECORD = "crate::RustTsRecord";
 /** A caught error (`catch (e)`, `e as Error`): see errors.ts. */
 export const ERROR = ty("crate::RustTsError");
 export const ERROR_TYPES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"]);
@@ -125,8 +127,13 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "express.Multipart" && !userTypes.has(name)) return ty("ExpressMultipart");
   if (name === "express.Body" && !userTypes.has(name)) return ty("ExpressBody");
   // { [fieldname: string]: T } outside the cast of req.files (expressMulter.ts reads it there).
-  if (name === INDEX_TYPE)
-    throw new CompileError("an object type must be declared with a name", pos, "declare an interface, or a union: type Shape = { ... } | { ... };");
+  // Record<string, T> and { [key: string]: T }: a dictionary with the key order of JavaScript (records.ts).
+  if ((name === "Record" && !userTypes.has(name)) || name === INDEX_TYPE) {
+    if (args.length !== 2) throw new CompileError("Record expects a key type and a value type", pos, "Record<string, T>");
+    const key = args[0]!;
+    if (key.kind !== "TypeRef" || key.name !== "string") throw new CompileError("the keys of a Record are strings", key.pos, "Record<string, T>");
+    return ty(RECORD, resolveType(args[1]!, userTypes));
+  }
   // Request, Response and NextFunction imported from express (renamed by express.ts).
   if (name.startsWith("express:"))
     throw new CompileError(`the Express ${name.slice(8)} type can only annotate a route handler parameter`, pos,
