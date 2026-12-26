@@ -1433,9 +1433,66 @@ const user: User = { name, age: 25 };
 console.log(`${user.name} a ${user.age} ans.`);
 ```
 
-Le compilateur utilise l’interface attendue pour construire une structure Rust. Ce type peut venir d’une annotation, d’un paramètre, d’un champ ou du type de retour. Les champs abrégés comme `{ name }` sont acceptés. Un champ facultatif absent devient `None`, et sa valeur devient `Some(valeur)` lorsqu’il est fourni. La syntaxe `{ ...autre }` reste à implémenter. Voir [objects.ts](examples/objects.ts).
+Le compilateur utilise l’interface attendue pour construire une structure Rust. Ce type peut venir d’une annotation, d’un paramètre, d’un champ ou du type de retour. Les champs abrégés comme `{ name }` sont acceptés. Un champ facultatif absent devient `None`, et sa valeur devient `Some(valeur)` lorsqu’il est fourni. Pour `{ ...autre }`, voir [Spread d’objet](#spread-dobjet). Voir [objects.ts](examples/objects.ts).
 
 Les chaînes entre accents graves acceptent les retours à la ligne et les expressions entre `${...}`. Pour stocker une chaîne interpolée, le compilateur utilise `format!`. Dans `console.log`, il intègre directement le texte et les expressions à `println!`. Voir [templates.ts](examples/templates.ts).
+
+### Spread d'objet
+
+`{ ...autre, champ }` copie les champs d'une valeur dans un nouvel objet. Chaque champ prend la valeur de la dernière partie qui le donne, comme en JavaScript :
+
+```ts
+interface Supplier {
+  id: int;
+  name: string;
+  city: string;
+  note?: string;
+}
+
+function rename(supplier: Supplier, name: string): Supplier {
+  // Les autres champs sont ceux de `supplier`.
+  return { ...supplier, name };
+}
+
+function annotate(supplier: Supplier, note: string | undefined, urgent: boolean): Supplier {
+  return {
+    ...supplier,
+    // Seulement quand une note est donnée.
+    ...(note !== undefined && { note }),
+    ...(urgent && { city: supplier.city.toUpperCase() }),
+  };
+}
+```
+
+Le compilateur génère :
+
+```rust
+fn rename(supplier: &Supplier, name: String) -> Supplier {
+    // Les autres champs sont ceux de `supplier`.
+    Supplier { id: supplier.id, city: supplier.city.clone(), note: supplier.note.clone(), name }
+}
+
+fn annotate(supplier: &Supplier, note: Option<String>, urgent: bool) -> Supplier {
+    Supplier {
+        id: supplier.id,
+        name: supplier.name.clone(),
+        // Seulement quand une note est donnée.
+        note: if note.is_some() { note } else { supplier.note.clone() },
+        city: if urgent { supplier.city.to_uppercase() } else { supplier.city.clone() },
+    }
+}
+```
+
+- Le type de l'objet vient d'une annotation, d'un paramètre, d'un champ ou du type de retour. Sans type attendu, `{ ...user }` et `{ ...user, id: 2 }` prennent le type de `user`.
+- Une valeur que le code peut déplacer utilise la syntaxe de mise à jour de Rust : `User { name: String::from("x"), ..u }`. Une valeur empruntée ou lue plus loin est copiée champ par champ, en clonant seulement les champs gardés.
+- La valeur peut avoir un autre type que l'objet. Chacun de ses champs doit alors exister dans le type attendu : Node.js garderait aussi les autres.
+- Un champ facultatif absent de la valeur garde la valeur donnée avant : `{ note: "none", ...supplier }` devient `supplier.note.clone().or(Some(String::from("none")))`.
+- `...(condition && { champ })`, `...(condition ? { a } : {})` et `...(condition ? { a } : { b })` deviennent des `if`. La condition est un booléen : écris `x !== undefined && { x }` pour une valeur facultative. Un champ qu'aucune partie précédente ne donne doit être facultatif.
+- La valeur d'un appel (`{ ...await load(), id }`) est d'abord rangée dans une variable. Les champs donnés avant elle sont évalués avant elle, dans l'ordre du source.
+- `res.json` accepte aussi les spreads. Sans condition, le compilateur liste les clés dans `json!` : `serde_json::json!({ "id": user.id, "name": user.name, "token": "t" })`. Avec des conditions, il insère les clés dans l'ordre. Une clé donnée deux fois garde sa première place, comme en JavaScript, et `x !== undefined && { x }` devient `if let Some(x) = &x`.
+- Restent refusés : le spread d'une classe, d'une valeur facultative, d'un tableau dans un objet, d'une interface générique ou d'une union, ainsi qu'un objet avec spread sans type connu. Le reste d'objet (`const { a, ...rest } = obj`) n'est pas encore pris en charge.
+
+Essaie `rust-ts run examples/spread.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/spread.ts`. L'API [http/spread.ts](examples/http/spread.ts) envoie des spreads dans ses réponses JSON. `tests/objectSpread.test.ts` compare les deux exemples à Node.js.
 
 ## Map et Set
 

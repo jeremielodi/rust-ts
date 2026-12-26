@@ -69,6 +69,7 @@ export interface Param {
 export type Expr =
   | ArrowExpr
   | ObjectExpr
+  | ObjectSpreadExpr
   | TemplateExpr
   | { kind: "ArrayExpr"; items: (Commented & { value: Expr })[]; endComments?: Comment[]; pos: number }
   | Literal
@@ -88,6 +89,23 @@ export type Expr =
 export interface ObjectExpr {
   kind: "ObjectExpr";
   fields: (Commented & { name: string; value: Expr; pos: number })[];
+  endComments?: Comment[];
+  pos: number;
+}
+
+/** A spread in an object literal: `...user`, `...(admin && { role })`. */
+export interface ObjectSpread extends Commented {
+  spread: Expr;
+  pos: number;
+}
+
+/**
+ * `{ ...user, name, ...(admin && { role }) }`: an object literal with spreads, its parts in source
+ * order. A separate kind, so that the readers of literal options refuse it (objectSpread.ts).
+ */
+export interface ObjectSpreadExpr {
+  kind: "ObjectSpreadExpr";
+  parts: (ObjectExpr["fields"][number] | ObjectSpread)[];
   endComments?: Comment[];
   pos: number;
 }

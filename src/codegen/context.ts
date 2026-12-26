@@ -353,6 +353,7 @@ export function forEachExpr(node: Block | Stmt[], visit: (e: Expr) => void): voi
         break;
       case "ArrayExpr": e.items.forEach(item => visitExpr(item.value)); break;
       case "ObjectExpr": e.fields.forEach(field => visitExpr(field.value)); break;
+      case "ObjectSpreadExpr": e.parts.forEach(part => visitExpr("spread" in part ? part.spread : part.value)); break;
       case "TemplateExpr": e.spans.forEach(span => visitExpr(span.expr)); break;
       case "BinaryExpr": visitExpr(e.left); visitExpr(e.right); break;
       case "ConditionalExpr": visitExpr(e.test); visitExpr(e.then); visitExpr(e.else); break;

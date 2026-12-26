@@ -107,6 +107,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       switch (e.kind) {
         case "ArrayExpr": e.items.forEach(item => visit(item.value, "owned")); break;
         case "ObjectExpr": e.fields.forEach(field => visit(field.value, "owned")); break;
+        // A spread reads the fields of its value: they are moved or copied one by one (objectSpread.ts).
+        case "ObjectSpreadExpr": e.parts.forEach(part => "spread" in part ? visit(part.spread) : visit(part.value, "owned")); break;
         case "TemplateExpr": e.spans.forEach(span => visit(span.expr)); break;
         case "Identifier": {
           const v = ctx.lookup(e.name);

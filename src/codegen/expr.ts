@@ -24,6 +24,7 @@ import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
+import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -117,6 +118,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return ty("Fn", ...types, callbackType(e, types, ctx, true));
     }
     case "ObjectExpr": return UNKNOWN; // The enclosing declaration, argument or return supplies the interface.
+    case "ObjectSpreadExpr": return objectSpreadType(e, ctx);
     case "TemplateExpr": return STRING;
     case "IndexExpr": {
       const t = inferType(e.object, ctx);
@@ -423,6 +425,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
   switch (e.kind) {
     case "TemplateExpr": return `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
     case "ObjectExpr": return emitObject(e, ctx, expected);
+    case "ObjectSpreadExpr": return emitObjectSpread(e, ctx, expected);
     case "ArrowExpr": return emitClosure(e, ctx, expected);
     case "IndexExpr": {
       const element = ctx.iteratedAccess.get(e);
@@ -582,7 +585,7 @@ export function checkFieldValue(value: Expr, expected: Ty, label: string, ctx: C
     fail(`mismatched types for ${label}: expected ${renderType(expected)}, found ${renderType(actual)}`, value.pos);
 }
 
-function emitFieldValue(value: Expr, field: FieldInfo, label: string, ctx: Ctx): string {
+export function emitFieldValue(value: Expr, field: FieldInfo, label: string, ctx: Ctx): string {
   // A copied optional property already has its outer Option wrapper.
   const optionalSource = value.kind === "MemberExpr" &&
     ctx.types.get(inferType(value.object, ctx).name)?.fields.get(value.property)?.optional;
@@ -1084,6 +1087,10 @@ function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
     if (!isString(inferType(arg, ctx))) fail("res.send expects a string", arg.pos, "use res.json(value) for other values");
     return `${recv}.send(${arg.kind === "Literal" ? rustStringLiteral(String(arg.value)) : "&" + wrap(arg, ctx, UNARY)})`;
   }
+  if (arg.kind === "ObjectSpreadExpr") {
+    const value = jsonObjectSpread(arg, ctx, x => jsonLiteral(x, ctx));
+    return `${recv}.json(&${value.literal ? "serde_json::json!(" + value.literal + ")" : value.block})`;
+  }
   return `${recv}.json(&${arg.kind === "ObjectExpr" || arg.kind === "ArrayExpr"
     ? "serde_json::json!(" + jsonLiteral(arg, ctx) + ")" : wrap(arg, ctx, UNARY, serializable(arg, ctx))})`;
 }
@@ -1095,6 +1102,10 @@ function jsonLiteral(e: Expr, ctx: Ctx): string {
     return "{ " + e.fields.map(f => `${rustStringLiteral(f.name)}: ${jsonLiteral(f.value, ctx)}`).join(", ") + " }";
   }
   if (e.kind === "ArrayExpr") return "[" + e.items.map(item => jsonLiteral(item.value, ctx)).join(", ") + "]";
+  if (e.kind === "ObjectSpreadExpr") {
+    const value = jsonObjectSpread(e, ctx, x => jsonLiteral(x, ctx));
+    return value.literal ?? `(${value.block})`;
+  }
   if (e.kind === "Literal" && e.litKind === "string") return rustStringLiteral(String(e.value));
   const code = e.kind === "Literal" ? emitExpr(e, ctx) : emitExpr(e, ctx, serializable(e, ctx));
   return e.kind === "Literal" || /^[A-Za-z_][A-Za-z0-9_.]*$/.test(code) ? code : `(${code})`;

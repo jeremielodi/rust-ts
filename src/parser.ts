@@ -3,7 +3,7 @@ import { parseSync, rawTransferSupported, type Comment as OxcComment } from "oxc
 import type * as O from "oxc-parser";
 import type {
   ArrowExpr, Binding, BindingPattern, Block, ClassDecl, Commented, Contract, EnumDecl, EnumMember, Expr, FieldDecl, InterfaceDecl, SwitchCase, SwitchStmt, UnionDecl, UnionMember,
-  LetDecl, Literal, MatchArm, MatchExpr, MethodDecl, ObjectExpr, Param, Pattern, Program, Stmt, TypeNode,
+  LetDecl, Literal, MatchArm, MatchExpr, MethodDecl, ObjectExpr, ObjectSpreadExpr, Param, Pattern, Program, Stmt, TypeNode,
 } from "./ast.js";
 import { CompileError } from "./diagnostics.js";
 import { SourceComments } from "./sourceComments.js";
@@ -616,8 +616,8 @@ class Lowering {
     return unsupported(n);
   }
 
-  private object(n: O.ObjectExpression): ObjectExpr {
-    const fields: ObjectExpr["fields"] = [];
+  private object(n: O.ObjectExpression): ObjectExpr | ObjectSpreadExpr {
+    const fields: ObjectSpreadExpr["parts"] = [];
     const seen = new Set<string>();
     for (const f of n.properties) {
       // ...helmet.contentSecurityPolicy.getDefaultDirectives(): helmet adds them itself.
@@ -625,7 +625,11 @@ class Lowering {
           !f.argument.callee.computed && f.argument.callee.property.type === "Identifier" &&
           f.argument.callee.property.name === "getDefaultDirectives")
         fail(f, "the spread of getDefaultDirectives() is not supported yet", "helmet adds its default directives itself (useDefaults: true): remove this line");
-      if (f.type === "SpreadElement") fail(f, "object spread is not supported yet", "list the fields");
+      if (f.type === "SpreadElement") {
+        const comments = this.comments.take(f.start, fields.at(-1));
+        fields.push({ spread: this.expr(f.argument), pos: f.start, comments });
+        continue;
+      }
       if (f.method || f.computed || f.kind !== "init") return unsupported(f);
       const name = named(f.key);
       if (seen.has(name)) fail(f, "field given twice: " + name);
@@ -633,7 +637,9 @@ class Lowering {
       const comments = this.comments.take(f.start, fields.at(-1));
       fields.push({ name, value: this.expr(f.value), pos: f.start, comments });
     }
-    return { kind: "ObjectExpr", fields, endComments: this.comments.take(n.end - 1, fields.at(-1)), pos: n.start };
+    const endComments = this.comments.take(n.end - 1, fields.at(-1));
+    if (fields.some(f => "spread" in f)) return { kind: "ObjectSpreadExpr", parts: fields, endComments, pos: n.start };
+    return { kind: "ObjectExpr", fields: fields as ObjectExpr["fields"], endComments, pos: n.start };
   }
 
   private arrow(n: O.ArrowFunctionExpression): ArrowExpr {
