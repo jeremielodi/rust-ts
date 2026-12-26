@@ -22,6 +22,7 @@ import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optio
 import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest.js";
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
+import { emitMath, mathBesideLiteral, mathConstant, mathFunction, mathType } from "./math.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
@@ -184,6 +185,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return constructorInstance(e, ctx).sig.ret;
     }
     case "MemberExpr":
+      if (mathConstant(e, ctx)) return F64; // Math.PI (math.ts)
       return memberType(e, ctx);
     case "CallExpr":
       return requestReadType(e) ?? callSig(e, ctx)?.ret ?? UNKNOWN;
@@ -542,6 +544,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "AssignExpr":
       return fail("an assignment cannot be used as a value", e.pos, "write it as a separate statement");
     case "MemberExpr":
+      // Math.PI → std::f64::consts::PI (math.ts)
+      if (mathConstant(e, ctx)) return mathConstant(e, ctx)!;
       // const users: User[] = result.rows;
       if (isRowsAccess(e, x => inferType(x, ctx))) return emitRows(e, expected, ctx);
       return emitMember(e, ctx);
@@ -771,12 +775,13 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   }
 
   // Comparing a string with a literal: `s == "abc"` without allocating.
-  const side = (x: Expr, other: Ty, minPrec: number): string => {
+  const side = (x: Expr, other: Ty, minPrec: number, otherExpr: Expr): string => {
     if (x.kind === "Literal" && x.litKind === "string" && COMPARISON.has(e.op) && isString(other)) return rustStringLiteral(String(x.value));
-    return wrap(x, ctx, minPrec, isNumeric(other) ? other : undefined);
+    // Math.round(x) / 100: the literal does not ask for an integer (math.ts).
+    return wrap(x, ctx, minPrec, isNumeric(other) && !mathBesideLiteral(x, otherExpr, ctx) ? other : undefined);
   };
   const leftMin = COMPARISON.has(e.op) ? p + 1 : p;
-  return `${side(e.left, rt, leftMin)} ${op} ${side(e.right, lt, p + 1)}`;
+  return `${side(e.left, rt, leftMin, e.right)} ${op} ${side(e.right, lt, p + 1, e.left)}`;
 }
 
 function checkAccess(ctx: Ctx, owner: string, member: string, pos: number): void {
@@ -935,6 +940,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     return;
   }
   if (c.kind !== "MemberExpr") return undefined;
+  const math = mathFunction(e, ctx);
+  if (math) return { params: [], ret: mathType(e, math, ctx) };
   if (bufferStatic(c, ctx)) return { params: [], ret: c.property === "byteLength" ? I32 : BYTES };
   const from = arrayFrom(e, ctx);
   if (from) return { params: [], ret: ty("Vec", iterSource(from, ctx)?.item ?? UNKNOWN) };
@@ -1312,6 +1319,9 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     });
     return `${mac}(${buildFormat(parts, ctx)})`;
   }
+
+  const math = mathFunction(e, ctx);
+  if (math) return emitMath(e, math, ctx, expected);
 
   const from = arrayFrom(e, ctx);
   if (from) return emitArrayFrom(from, e.pos, ctx);

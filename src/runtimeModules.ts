@@ -10,6 +10,7 @@ import { expressRuntime } from "./codegen/express.js";
 import { layersRuntime } from "./codegen/expressMiddleware.js";
 import { incomingRuntime } from "./codegen/expressRequest.js";
 import { uriRuntime } from "./codegen/uri.js";
+import { mathRuntime } from "./codegen/math.js";
 import { sendRuntime } from "./codegen/expressSend.js";
 import { formRuntime } from "./codegen/expressForm.js";
 import { helmetRuntime } from "./codegen/expressHelmet.js";
@@ -36,6 +37,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? expressRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
   { name: "uri", about: "encodeURIComponent", code: (_, __, rust) => uriRuntime(rust) },
+  { name: "math", about: "Math.round, Math.sign and Math.random as in JavaScript", code: (_, __, rust) => mathRuntime(rust) },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: features => features.has("postgres") ? pgRuntime : undefined },
   { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
 ];

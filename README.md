@@ -1350,6 +1350,60 @@ Pour une variable entière, `-1` converti en `u8` donne `255`, et `256` donne `0
 
 `parseInt(texte)` renvoie un `Result<int, string>`. La base par défaut est 10 et les bases de 2 à 36 sont acceptées. Les espaces aux extrémités sont ignorés. La chaîne entière doit être valide et tenir dans le type demandé. Ainsi, `parseInt("7x")` et `parseInt<u8>("256")` renvoient une erreur. Ce comportement diffère de celui de JavaScript.
 
+### Math
+
+```ts
+// Le montant d'une ligne, arrondi au centime.
+function amount(line: Line): double {
+  return Math.round(line.price * line.quantity * 100) / 100;
+}
+
+// Le nombre de pages pour `total` lignes, `limit` par page.
+function pages(total: int, limit: int): int {
+  return Math.ceil(total / limit);
+}
+
+// Une taille de page entre 1 et 200.
+function pageSize(requested: int): int {
+  return Math.min(Math.max(requested, 1), 200);
+}
+
+const dearest = Math.max(...prices);
+const rounded: int = Math.round(19.6);
+```
+
+Le compilateur génère :
+
+```rust
+// Le montant d'une ligne, arrondi au centime.
+fn amount(line: &Line) -> f64 {
+    crate::rust_ts_math_round(line.price * line.quantity * 100.0) / 100.0
+}
+
+// Le nombre de pages pour `total` lignes, `limit` par page.
+fn pages(total: i32, limit: i32) -> i32 {
+    (total as f64 / limit as f64).ceil() as i32
+}
+
+// Une taille de page entre 1 et 200.
+fn page_size(requested: i32) -> i32 {
+    requested.max(1).min(200)
+}
+
+let dearest = prices.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+let rounded: i32 = crate::rust_ts_math_round(19.6) as i32;
+```
+
+- `Math.floor`, `ceil`, `round` et `trunc` gardent le type de leur argument : un `double` donne un `double`, si bien que `Math.round(x * 100) / 100` reste exact. Le résultat devient un `int` là où un `int` est attendu : variable typée, paramètre, champ ou valeur de retour.
+- Une division d'entiers dans un arrondi est une vraie division, comme en JavaScript : `Math.ceil(total / limit)` divise en `f64`, puis redonne un entier.
+- `Math.round` arrondit les moitiés vers le haut, comme JavaScript (`-2.5` donne `-2`), alors que `f64::round` les éloigne de zéro.
+- `Math.max(a, b, 0)` devient `a.max(b).max(0)`. Avec un tableau, `Math.max(...prices)` part de `-Infinity` pour les `double`, comme JavaScript. Un tableau d'`int` vide arrête le programme avec le message « Math.max of an empty array », car un entier ne peut pas valoir l'infini.
+- Les valeurs d'un même appel doivent avoir le même type : `Math.max(n, d)` avec un `int` et un `double` est refusé, comme `n + d`.
+- Sont aussi pris en charge : `abs`, `sign`, `sqrt`, `cbrt`, `pow`, `hypot`, `exp`, `log`, `log2`, `log10`, la trigonométrie (`sin`, `cos`, `atan2`…), et les constantes `Math.PI`, `Math.E`, `Math.SQRT2`, `Math.LN2`…
+- `Math.random()` vient d'un petit générateur xorshift de `rust_ts/math.rs`, initialisé au démarrage, sans dépendance. Comme celui de Node.js, il ne convient pas à la cryptographie.
+
+Essaie `rust-ts run examples/math.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/math.ts`. `examples/http/quotes.ts` calcule des totaux et des pages dans des routes Express ; `tests/math.test.ts` compare les deux exemples à Node.js.
+
 ### Chaînes Unicode
 
 Dans [conversions.ts](examples/conversions.ts), `"é🌍!".length` vaut 4 unités UTF-16 et `"é🌍!".chars().length` vaut 3 valeurs scalaires Unicode.
