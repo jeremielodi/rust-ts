@@ -14,14 +14,17 @@ export function compile(source: string, file?: string): string {
 }
 
 /** The program (`rust`) and the runtime modules it declares, to write in rust_ts/ next to it. */
-export function compileProject(source: string, file?: string, options: { entryTestsOnly?: boolean } = {}) {
+export function compileProject(source: string, file?: string,
+  options: { entryTestsOnly?: boolean; modulePath?: (source: string) => string } = {}) {
   const program = parse(source, file);
   if (program.imports?.length || program.namespaces?.length) {
-    const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly);
-    const runtime = runtimeFiles(project.features, project.ordered, project.rust);
+    const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly, options.modulePath);
+    // The modules in their own files (folders.ts) use the runtime as the entry does.
+    const all = [project.rust, ...project.moduleFiles.map(m => m.code)].join("\n");
+    const runtime = runtimeFiles(project.features, project.ordered, all);
     // The entry imports the runtime names it uses, and those the modules reach through it
     // (`crate::rust_ts_json_parse`); the modules import the others themselves.
-    const reached = [...project.rust.matchAll(/crate::(\w+)/g)].map(m => m[1]).join(" ");
+    const reached = [...all.matchAll(/crate::(\w+)/g)].map(m => m[1]).join(" ");
     return { ...project, rust: linkRuntime(project.rust, runtime, project.root + "\n" + reached), runtime };
   }
   const testCount = program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
@@ -29,5 +32,5 @@ export function compileProject(source: string, file?: string, options: { entryTe
   const ctx = prepare(program);
   const rust = generate(program, { file: file && basename(file) }, ctx);
   const runtime = runtimeFiles(ctx.features, ctx.iterated, rust);
-  return { rust: linkRuntime(rust, runtime), runtime, files: file ? [file] : [], testCount, program, features: ctx.features };
+  return { rust: linkRuntime(rust, runtime), runtime, files: file ? [file] : [], testCount, program, features: ctx.features, moduleFiles: [] };
 }

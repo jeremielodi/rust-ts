@@ -102,7 +102,20 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
   if (lines.length) ctx.uses.add(lines.join("\n"));
 }
 
-export function compileModules(source: string, file: string, program: Program, entryTestsOnly = false) {
+/** A module written in its own file (folders.ts): its source file and its Rust code. */
+export interface ModuleFile {
+  source: string;
+  name: string;
+  code: string;
+}
+
+/**
+ * `modulePath` puts each imported module in its own file, at the path it returns relative
+ * to the entry (`#[path = "http/users.rs"] mod users;`); without it, the modules are inline.
+ */
+export function compileModules(source: string, file: string, program: Program, entryTestsOnly = false,
+  modulePath?: (source: string) => string) {
+  const moduleFiles: ModuleFile[] = [];
   // Scope Oxc's filesystem cache to one compilation so edits to manifests are visible.
   const resolver = new ResolverFactory({
     conditionNames: ["node", "import"], mainFields: ["main"], extensions: [".ts"],
@@ -376,8 +389,15 @@ export function compileModules(source: string, file: string, program: Program, e
     if (library) {
       const imports = [...ordered].map(k => k === "HashMap" ? "OrderedMap" : "OrderedSet")
         .filter(name => code.includes(name)).map(name => "use crate::" + name + ";\n").join("");
-      const body = (imports + code.trimEnd()).split("\n").map(l => l ? "    " + l : "").join("\n");
-      modules.push(`mod ${unit.name} {\n${body}\n}`);
+      // A namespace stays inline: it shares the file of its module.
+      const own = modulePath && units.get(unit.path)?.program === unit.program;
+      if (own) {
+        modules.push(`#[path = ${JSON.stringify(modulePath(unit.path))}]\nmod ${unit.name};`);
+        moduleFiles.push({ source: unit.path, name: unit.name, code: imports + code.trimEnd() + "\n" });
+      } else {
+        const body = (imports + code.trimEnd()).split("\n").map(l => l ? "    " + l : "").join("\n");
+        modules.push(`mod ${unit.name} {\n${body}\n}`);
+      }
     } else rust = code;
   }
   if (startup) modules.push(`fn ${startup}() {
@@ -387,5 +407,5 @@ export function compileModules(source: string, file: string, program: Program, e
     });
 }`);
   for (const unit of emission) for (const feature of unit.ctx.features) root.ctx.features.add(feature);
-  return { rust: rust + "\n" + modules.join("\n\n") + "\n", root: rust, files: [...units.keys()], testCount, program, features: root.ctx.features, ordered };
+  return { rust: rust + "\n" + modules.join("\n\n") + "\n", root: rust, files: [...units.keys()], testCount, program, features: root.ctx.features, ordered, moduleFiles };
 }

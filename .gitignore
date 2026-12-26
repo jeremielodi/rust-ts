@@ -5,3 +5,4 @@ examples/**/*.rs
 examples/**/*-cargo/
 *.exe
 *.pdb
+examples/layout/rust-app/

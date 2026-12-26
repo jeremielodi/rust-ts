@@ -76,9 +76,34 @@ rust-ts verify app.ts              # prouve les contrats avec le solveur Z3
 rust-ts test                       # cherche les tests dans le dossier courant
 rust-ts test examples/modules      # limite la recherche à un dossier
 rust-ts test examples/modules/checks.ts -- addition
+rust-ts node-app/ -o rust-app/      # un dossier Node.js → un dossier Rust
+rust-ts build node-app/ -o rust-app/
 ```
 
 `build` et `run` écrivent le Rust à côté du fichier source. L’option `-o` choisit alors le chemin de l’exécutable. Les fichiers de sortie existants sont remplacés. `--native` optimise pour le processeur local et peut limiter la portabilité. `run` transmet les arguments placés après `--`, les flux standard et le code de sortie du programme. Les erreurs de `rustc` renvoient au fichier `.rs` généré.
+
+### Un dossier Node.js, un dossier Rust
+
+Pour une application en plusieurs fichiers, donne le dossier Node.js entier : le Rust est écrit dans un autre dossier, avec la même arborescence.
+
+```sh
+rust-ts build examples/layout/node-app -o examples/layout/rust-app
+```
+
+```text
+examples/layout/node-app/        examples/layout/rust-app/
+  server.ts                        server.rs        server.exe
+  routes/products.ts               routes/products.rs
+  models/products.ts               models/products.rs
+  scripts/report.ts                scripts/report.rs  scripts/report.exe
+                                   rust_ts/express.rs
+```
+
+- Les programmes du dossier sont les fichiers qu'aucun autre fichier n'importe et qui exécutent quelque chose : du code au premier niveau ou une fonction `main`. Ici, `server.ts` et `scripts/report.ts`. Les fichiers de déclarations, de tests, `node_modules` et le dossier Rust lui-même sont ignorés.
+- Chaque module importé a son propre fichier, à la place de sa source, déclaré par le programme avec `#[path = "models/products.rs"] mod products;`. Un module venant d'un paquet va dans `packages/`.
+- Deux programmes partagent les fichiers de leurs modules communs. Si le serveur envoie `Product` en JSON, le script reçoit le même `#[derive(serde::Serialize)]`. Un module qui se compilerait autrement pour chacun est refusé : compile alors ces programmes un par un.
+- Sans `-o`, le dossier Rust est `<dossier>-rust`, à côté du dossier Node.js. `build` écrit les exécutables à côté des programmes, et `run` exécute le programme du dossier s'il n'y en a qu'un.
+- Un fichier seul (`rust-ts build server.ts`) se compile comme avant, avec ses modules dans un seul fichier `.rs`.
 
 ### Code de support : le dossier `rust_ts/`
 

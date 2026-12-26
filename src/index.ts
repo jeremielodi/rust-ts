@@ -12,8 +12,10 @@ import { runTests } from "./testRunner.js";
 import { buildCache, withCargoTarget } from "./buildCache.js";
 import { writeCargoProject, type Features } from "./cargo.js";
 import type { RuntimeFile } from "./runtimeModules.js";
+import { compileFolder } from "./folders.js";
 
 const USAGE = `Usage: rust-ts <file.ts> [-o output.rs | --ast | --typed-ast]
+        rust-ts [build | run] <folder> [-o rust-folder] [--native] [--dev]
         rust-ts build <file.ts> [-o executable] [--native] [--dev]
         rust-ts cargo <file.ts> [-o directory]
         rust-ts run <file.ts> [-o executable] [--native] [--dev] [-- arguments...]
@@ -21,7 +23,7 @@ const USAGE = `Usage: rust-ts <file.ts> [-o output.rs | --ast | --typed-ast]
         rust-ts test [file.ts | directory] [-- filter or rust test options...]
 
 Options:
-  -o <path>     output Rust file, executable or Cargo project directory
+  -o <path>     output Rust file, executable, Cargo project directory, or Rust folder of a folder
   --native      optimize the binary for this machine's processor
   --dev         compile without optimization, with debug assertions and overflow checks
   --ast         print the syntax tree (AST) as JSON instead of generating Rust
@@ -151,6 +153,22 @@ export function main(argv: string[]): void {
 
   const path = resolve(input);
   if (!existsSync(path)) fail(`file not found: ${input}`, "check the path of the .ts file");
+  // A Node.js folder → a Rust folder with the same tree (folders.ts).
+  if (statSync(path).isDirectory()) {
+    if (command !== "emit" && command !== "build" && command !== "run" || showAst)
+      fail(`a folder is compiled with rust-ts <folder>, build or run`, "rust-ts build node-app/ -o rust-app/");
+    try {
+      compileFolder({ command, input: path, output, native, dev, programArgs }, { build, invoke });
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(formatError(e, e.location?.source ?? "", e.location?.file ?? input));
+        process.exit(1);
+      }
+      if (e instanceof Error) fail(e.message);
+      throw e;
+    }
+    return;
+  }
   if (!path.endsWith(".ts")) fail(`unsupported extension: ${input}`, "rust-ts compiles .ts files");
 
   let source = "";
