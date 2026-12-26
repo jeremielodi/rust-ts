@@ -561,6 +561,8 @@ function typeRef(name: string, pos: number): TypeNode {
 /** `let count = 0;` → int: the type of a shared variable initialized by a literal or a pg pool. */
 export function literalType(e: Expr): TypeNode | undefined {
   if (e.kind === "NewExpr" && e.className === "pg:Pool") return typeRef("pg:Pool", e.pos);
+  // const ID = /^\d+$/: a RegExp (regex.ts).
+  if (e.kind === "RegexExpr") return typeRef("RegExp", e.pos);
   const value = e.kind === "UnaryExpr" && e.op === "-" ? e.operand : e;
   if (value.kind !== "Literal") return;
   if (value.litKind === "string") return typeRef("string", e.pos);

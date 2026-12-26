@@ -135,7 +135,7 @@ rust-ts cargo examples/packages/main.ts
 cargo run --offline --manifest-path examples/packages/main-cargo/Cargo.toml
 ```
 
-Le programme affiche `Cart ready` puis `Total 29`. La commande génère un projet autonome dans `<nom>-cargo` à côté du fichier TypeScript. Pour choisir le dossier, utilise `rust-ts cargo app.ts -o mon-projet`. Le projet contient un manifeste `Cargo.toml` et un fichier `src/main.rs` qui regroupe les modules. Les dépendances Tokio et Serde sont ajoutées selon les opérations utilisées.
+Le programme affiche `Cart ready` puis `Total 29`. La commande génère un projet autonome dans `<nom>-cargo` à côté du fichier TypeScript. Pour choisir le dossier, utilise `rust-ts cargo app.ts -o mon-projet`. Le projet contient un manifeste `Cargo.toml` et un fichier `src/main.rs` qui regroupe les modules. Les dépendances Tokio, Serde ou regex sont ajoutées selon les opérations utilisées.
 
 Après avoir modifié le TypeScript, relance la même commande. Garde la première ligne du manifeste pour que le générateur reconnaisse le projet. Il conserve les personnalisations de `Cargo.toml`, le fichier `Cargo.lock` et le dossier `target`. Il refuse de remplacer un fichier `src/main.rs` modifié manuellement ou de reprendre un dossier non vide qu’il ne reconnaît pas.
 
@@ -1743,6 +1743,106 @@ fn start_of_next_month(d: crate::RustTsDate) -> crate::RustTsDate {
 - Sont refusés avec un message : `${d}`, `"..." + d`, `String(d)` et `d.toString()`, dont le texte nomme le fuseau dans la langue du système (utilise `d.toISOString()`), `===` entre deux dates (compare `getTime()`), et `JSON.parse` vers un champ `Date` (JSON donne un texte ; déclare un `string`, puis `new Date(texte)`). `toLocaleString` et `toLocaleDateString` viendront plus tard. Pour les dates dans PostgreSQL, voir [Dates dans PostgreSQL](#dates-dans-postgresql).
 
 Essaie `rust-ts run examples/dates.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/dates.ts`. L'application [http/agenda.ts](examples/http/agenda.ts) lit des dates dans la requête et les renvoie en JSON ; `tests/dates.test.ts` compare les deux exemples à Node.js et vérifie les fuseaux de Paris, Sydney et Kolkata.
+
+### Expressions régulières
+
+```ts
+// Une constante de module : son static compile le motif.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isIsoDate(text: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(text);
+}
+
+// Espaces, tabulations et sauts de ligne deviennent une seule espace.
+function normalize(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+// Un motif LIKE qui cherche le texte lui-même : \, % et _ sont échappés.
+function escapeLike(text: string): string {
+  return text.replace(/[\\%_]/g, c => "\\" + c);
+}
+
+// "2026-12-26" → "26/12/2026".
+function frenchDate(iso: string): string {
+  return iso.replace(/(\d{4})-(\d{2})-(\d{2})/, "$3/$2/$1");
+}
+
+// Les lignes « clé = valeur », d'un texte Windows ou Unix.
+function settings(text: string): string[] {
+  let found: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*(\w+)\s*=\s*(.*?)\s*$/);
+    if (m) found.push(`${m[1]}=${m[2]}`);
+  }
+  return found;
+}
+```
+
+Rust généré :
+
+```rust
+// /^\d{4}-\d{2}-\d{2}$/
+static REGEX_1: LazyLock<crate::RustTsRegExp> = LazyLock::new(|| crate::RustTsRegExp::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", false));
+// /\s+/g
+static REGEX_2: LazyLock<crate::RustTsRegExp> = LazyLock::new(|| crate::RustTsRegExp::new(r"[\s\x{FEFF}--\x{85}]+", true));
+// /[\\%_]/g
+static REGEX_3: LazyLock<crate::RustTsRegExp> = LazyLock::new(|| crate::RustTsRegExp::new(r"[\\%_]", true));
+// /(\d{4})-(\d{2})-(\d{2})/
+static REGEX_4: LazyLock<crate::RustTsRegExp> = LazyLock::new(|| crate::RustTsRegExp::new(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", false));
+// /\r?\n/
+static REGEX_5: LazyLock<crate::RustTsRegExp> = LazyLock::new(|| crate::RustTsRegExp::new(r"\r?\n", false));
+// /^\s*(\w+)\s*=\s*(.*?)\s*$/
+static REGEX_6: LazyLock<crate::RustTsRegExp> = LazyLock::new(|| crate::RustTsRegExp::new(r"^[\s\x{FEFF}--\x{85}]*([0-9A-Za-z_]+)[\s\x{FEFF}--\x{85}]*=[\s\x{FEFF}--\x{85}]*([^\n\r\x{2028}\x{2029}]*?)[\s\x{FEFF}--\x{85}]*$", false));
+
+// Une constante de module : son static compile le motif.
+static UUID_STATIC: LazyLock<crate::RustTsRegExp> = LazyLock::new(|| crate::RustTsRegExp::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", false));
+
+fn is_iso_date(text: &str) -> bool {
+    REGEX_1.test(text)
+}
+
+// Espaces, tabulations et sauts de ligne deviennent une seule espace.
+fn normalize(text: &str) -> String {
+    REGEX_2.replace(&text.trim(), " ")
+}
+
+// Un motif LIKE qui cherche le texte lui-même : \, % et _ sont échappés.
+fn escape_like(text: &str) -> String {
+    REGEX_3.replace_with(text, |groups| {
+        let c = groups.get(0);
+        format!("\\{c}")
+    })
+}
+
+// "2026-12-26" → "26/12/2026".
+fn french_date(iso: &str) -> String {
+    REGEX_4.replace(iso, "$3/$2/$1")
+}
+
+// Les lignes « clé = valeur », d'un texte Windows ou Unix.
+fn settings(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = vec![];
+    for line in REGEX_5.split(text).iter().map(String::as_str) {
+        let m = REGEX_6.matches(line);
+        if let Some(m) = &m {
+            found.push(format!("{}={}", m[1], m[2]));
+        }
+    }
+    found
+}
+```
+
+- Un littéral `/.../` est traduit à la compilation pour la crate [regex](https://docs.rs/regex), et vérifié : un motif invalide est une erreur de compilation. Il devient un `static` compilé la première fois que le programme s'en sert ; les littéraux écrits de la même façon dans un module partagent le même. La dépendance `regex = "1"` n'est ajoutée au `Cargo.toml` que si le programme utilise une expression régulière, et le code d'appui est dans `rust_ts/regex.rs`.
+- Une valeur `RegExp` (constante, variable, paramètre, champ d'interface, tableau) est un `crate::RustTsRegExp`, une poignée sur le motif compilé : la copier ne recompile rien. Une constante de module ou une variable partagée par les routes Express compile son motif dans son propre `static`.
+- Sont pris en charge : `re.test(s)`, `re.exec(s)`, `s.match(re)`, `s.replace(re, texte)`, `s.replace(re, (m, g1, g2) => ...)`, `s.replaceAll(re, ...)` (le drapeau `g` est requis, comme en JavaScript), `s.split(re)` et `s.search(re)`, qui donne un index en unités UTF-16 comme les autres index de chaînes.
+- `match` et `exec` donnent un `string[] | undefined`, soit un `Option<Vec<String>>` : sans `g`, la correspondance puis ses groupes ; avec `g`, toutes les correspondances. Un groupe qui n'a pas participé vaut `""` (`undefined` en JavaScript), dans le tableau comme dans le callback de `replace`. Le texte de remplacement comprend `$&`, `$1`, `$<nom>`, `` $` ``, `$'` et `$$`. Les correspondances vides sont trouvées comme en JavaScript (`"aaa".match(/a*/g)` donne `["aaa", ""]`), et `split` place les groupes du séparateur entre les morceaux (`"x1y".split(/(\d)/)` donne `["x", "1", "y"]`).
+- Les motifs reconnaissent les mêmes textes qu'en JavaScript : `\d`, `\w` et `\b` sont ASCII, `\s` couvre les espaces de JavaScript, `.` s'arrête aux quatre fins de ligne de JavaScript (sauf avec le drapeau `s`), et les drapeaux `i`, `m`, `s`, `u` et `g` sont acceptés. Trois écarts restent : avec `m`, `\r\n` compte pour un seul saut de ligne (JavaScript voit aussi une position de ligne entre `\r` et `\n`, et coupe aux séparateurs U+2028 et U+2029) ; avec `i` sans `u`, la casse suit Unicode, si bien que `ſ` et le signe kelvin correspondent à `s` et `k` ; sans `u`, JavaScript compare des unités UTF-16, alors que Rust compare des caractères entiers (`.` prend un emoji entier).
+- La crate regex garantit un temps linéaire et n'a pas de retour arrière. Sont donc refusés avec un message : les assertions `(?=...)`, `(?!...)`, `(?<=...)` et `(?<!...)`, les références arrière `\1` et `\k<nom>`, les drapeaux `y`, `d` et `v`, les modificateurs `(?i:...)` et les échappements octaux. Sont refusés aussi `test` et `exec` avec le drapeau `g`, qui dépendent de `lastIndex`, l'état de l'objet en JavaScript, ainsi que `matchAll`, la limite de `split`, et un callback de `replace` qui demande la position ou le texte entier. `new RegExp(texte)` viendra dans une étape suivante.
+- Le code produit est aussi rapide que la crate regex utilisée à la main : `test`, `replace` et `split` font les mêmes recherches.
+
+Essaie `rust-ts run examples/regex.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/regex.ts`. L'application [http/articles.ts](examples/http/articles.ts) vérifie les identifiants des routes et nettoie la recherche ; `tests/regex.test.ts` compare les deux exemples à Node.js, ainsi qu'un programme qui applique une soixantaine de motifs à des textes difficiles (CRLF, espaces insécables, BOM, accents, emoji).
 
 ### Chaînes Unicode
 

@@ -25,6 +25,7 @@ import { emitOwned, inferType, rustStringLiteral } from "./expr.js";
 import { imported, type Out } from "./stmt.js";
 import { isCopy, isKnown, isNumeric, isString, renderType, resolveType, type Ty } from "./types.js";
 import { isLiteralArithmetic } from "./numbers.js";
+import { regexConstant } from "./regex.js";
 
 export interface ModuleConstant {
   /** Its name in the source of this module (the local name of an import). */
@@ -294,7 +295,8 @@ export function emitConstantStatics(ctx: Ctx): string[] {
     applyComments(lines, c.comments);
     const reads = names([{ kind: "ExprStmt", expr: decl.init!, pos: decl.pos }]);
     const others = [...registry(ctx).values()].filter(o => o !== c && reads.has(o.name));
-    const init = withConstants(ctx, () => emitOwned(decl.init!, ctx, c.ty), new Set(others.map(o => o.name)));
+    // const SLUG = /[^a-z0-9]+/g: the static compiles the pattern itself (regex.ts).
+    const init = regexConstant(decl.init!, ctx) ?? withConstants(ctx, () => emitOwned(decl.init!, ctx, c.ty), new Set(others.map(o => o.name)));
     const vis = decl.exported ? "pub(crate) " : "";
     const type = renderType(c.ty, ctx.uses);
     if (c.literal && isString(c.ty) && decl.init!.kind === "Literal") {

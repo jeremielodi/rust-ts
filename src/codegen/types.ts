@@ -27,6 +27,8 @@ export const RESPONSE = ty("crate::RustTsFetchResponse");
 export const TIMER = ty("crate::RustTsTimer");
 /** A Date: milliseconds in a double, Copy (dates.ts). */
 export const DATE = ty("crate::RustTsDate");
+/** A RegExp: a handle on a pattern of the regex crate, cheap to clone (regex.ts). */
+export const REGEXP = ty("crate::RustTsRegExp");
 /** A caught error (`catch (e)`, `e as Error`): see errors.ts. */
 export const ERROR = ty("crate::RustTsError");
 export const ERROR_TYPES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"]);
@@ -96,6 +98,10 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "Date" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("Date takes no type arguments", pos);
     return DATE;
+  }
+  if (name === "RegExp" && !userTypes.has(name)) {
+    if (args.length) throw new CompileError("RegExp takes no type arguments", pos);
+    return REGEXP;
   }
   if (name === "Response" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("Response takes no type arguments", pos);

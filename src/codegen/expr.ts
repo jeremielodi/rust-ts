@@ -4,7 +4,7 @@ import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, 
 import { applyComments } from "./comments.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
-import { BYTES, DATE, ERROR, isBytes, RESPONSE } from "./types.js";
+import { BYTES, DATE, ERROR, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
@@ -29,6 +29,7 @@ import { emitPromiseCall, future, promiseSig } from "./promises.js";
 import { emitTimerCall, timerSig } from "./timers.js";
 import { dateArithmeticType, dateSig, emitDateBinary, emitDateCall, emitDateNew, isDateNew, refuseDateText } from "./dates.js";
 import { emitNumberTest, floatArithmetic, isLiteralArithmetic, numberTestSig } from "./numbers.js";
+import { emitRegexCall, emitRegexValue, regexSig, regexStatic } from "./regex.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -140,6 +141,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return ty("Vec", e.items[0] ? inferType(e.items[0].value, ctx) : UNKNOWN);
     case "SpreadExpr": return UNKNOWN; // Only arrays and calls accept it (arraySpread.ts).
     case "OptionalExpr": return optionalChainType(e, ctx); // u?.name (optionalChain.ts)
+    case "RegexExpr": return REGEXP;
     case "Literal":
       if (e.litKind === "string") return STRING;
       if (e.litKind === "boolean") return BOOL;
@@ -454,6 +456,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "ObjectExpr": return emitObject(e, ctx, expected);
     case "ObjectSpreadExpr": return emitObjectSpread(e, ctx, expected);
     case "ArrowExpr": return emitClosure(e, ctx, expected);
+    case "RegexExpr": return emitRegexValue(e, ctx);
     case "IndexExpr": {
       const element = ctx.iteratedAccess.get(e);
       if (element) return element;
@@ -967,8 +970,8 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
-  // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts).
-  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx);
+  // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
+  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1078,6 +1081,8 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
       return "&" + emitExpr(a, ctx) + ".to_owned()";
     if (!p.genericRef && p.mode === "ref" && isString(p.ty) && a.kind === "Literal" && a.litKind === "string")
       return rustStringLiteral(String(a.value));
+    // count(/a/g, s): a reference to the static of the literal (regex.ts).
+    if (!p.genericRef && p.mode === "ref" && a.kind === "RegexExpr") return "&" + regexStatic(a, ctx);
     if (p.mode === "mut" && root && !root.mutable)
       fail("cannot modify a constant: " + root.name, a.pos, "declare it with let");
     if (root && a.kind === "Identifier") {
@@ -1229,8 +1234,8 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
   }
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
-  // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx);
+  // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts. re.test(s): regex.ts.
+  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);
@@ -1568,7 +1573,7 @@ export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty): string {
   return "|" + params.join(", ") + "| " + body;
 }
 
-function callbackScope<T>(arrow: ArrowExpr, types: Ty[], ctx: Ctx, fn: () => T): T {
+export function callbackScope<T>(arrow: ArrowExpr, types: Ty[], ctx: Ctx, fn: () => T): T {
   if (arrow.params.length > types.length) fail("too many callback parameters (check the value and index)", arrow.pos);
   ctx.pushScope();
   try {

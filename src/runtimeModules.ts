@@ -15,6 +15,7 @@ import { optionalRuntime } from "./codegen/optionalOutput.js";
 import { promiseRuntime } from "./codegen/promises.js";
 import { timersRuntime } from "./codegen/timers.js";
 import { dateRuntime } from "./codegen/dates.js";
+import { regexRuntime } from "./codegen/regex.js";
 import { sendRuntime } from "./codegen/expressSend.js";
 import { formRuntime } from "./codegen/expressForm.js";
 import { helmetRuntime } from "./codegen/expressHelmet.js";
@@ -47,6 +48,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "timers", about: "setTimeout and setInterval on Tokio tasks", code: (_, __, rust) => timersRuntime(rust) },
   { name: "date", about: "Date: the calendar, the ISO format and the local time zone", code: (features, _, rust) =>
     dateRuntime(rust, features.has("json") || features.has("http") || features.has("serde"), features.has("postgres")) },
+  { name: "regex", about: "regular expressions on the regex crate, as JavaScript matches them", code: (_, __, rust) => regexRuntime(rust) },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: features => features.has("postgres") ? pgRuntime : undefined },
   { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
 ];

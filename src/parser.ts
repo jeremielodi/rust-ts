@@ -763,7 +763,10 @@ class Lowering {
       case "TSAsExpression":
         if (n.typeAnnotation.type === "TSAnyKeyword") return unsupported(n);
         return { kind: "CastExpr", value: this.expr(n.expression), target: typeNode(n.typeAnnotation), pos };
-      case "Literal": return this.literal(n);
+      case "Literal":
+        // /\s+/g: kept as written, translated by codegen/regexSyntax.ts.
+        if ("regex" in n && n.regex) return { kind: "RegexExpr", pattern: n.regex.pattern, flags: n.regex.flags, pos };
+        return this.literal(n);
       case "TemplateLiteral": {
         const head = n.quasis[0]!.value.cooked;
         if (head == null) fail(n, "invalid escape in string");

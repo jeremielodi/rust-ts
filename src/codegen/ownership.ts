@@ -14,6 +14,7 @@ import { isWs } from "./ws.js";
 import { RESPONSE_METHODS, isResponse } from "./express.js";
 import { arrayFrom } from "./expr.js";
 import { dateSetter } from "./dates.js";
+import { regexCallbackTypes } from "./regex.js";
 
 
 // Follow calls until mutation and ownership requirements stop changing.
@@ -273,7 +274,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               armDepth++;
               const method = e.callee.property;
               const types = method === "reduce" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
-                : method === "sort" ? [item, item] : [item, I32];
+                : method === "sort" ? [item, item] : regexCallbackTypes(e, ctx) ?? [item, I32];
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
               if (a.body.kind === "Block") stmt(a.body);
               else visit(a.body, "owned");

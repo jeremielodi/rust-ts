@@ -79,6 +79,7 @@ export type Expr =
   | TemplateExpr
   | { kind: "ArrayExpr"; items: (Commented & { value: Expr })[]; endComments?: Comment[]; pos: number }
   | Literal
+  | RegexExpr
   | Identifier
   | ThisExpr
   | BinaryExpr
@@ -165,6 +166,14 @@ export interface Literal {
   value: number | string | boolean;
   /** Original source text (`1.50`, `0xff`): tells integers and decimals apart. */
   raw: string;
+  pos: number;
+}
+
+/** `/^\d+$/g`: a regular expression literal, as written (regexSyntax.ts translates it). */
+export interface RegexExpr {
+  kind: "RegexExpr";
+  pattern: string;
+  flags: string;
   pos: number;
 }
 

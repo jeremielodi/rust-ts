@@ -33,6 +33,7 @@ import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMetho
 import { readPattern, unusedPattern } from "./patterns.js";
 import { isOptionalCall } from "./optionalChain.js";
 import { isQueryInterface } from "../destructuring.js";
+import { emitRegexStatics, regexConstant } from "./regex.js";
 import { collectModuleConstants, emitConstantAliases, emitConstantDecl, emitConstantStatics, isConstantDecl, noteTopLevel, sharedForJson, withConstantReads } from "./moduleConstants.js";
 import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
@@ -147,6 +148,9 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
 
   const statics = emitConstantStatics(ctx);
   if (statics.length) items.unshift(statics);
+  // The regular expression literals, compiled once (regex.ts).
+  const regexes = emitRegexStatics(ctx);
+  if (regexes.length) items.unshift(regexes);
 
   // Known only once all code is generated: unused variants, and whether values are printed.
   for (const { decl, lines } of classes)
@@ -714,7 +718,8 @@ function emitSharedStatics(app: ExpressApp, out: Out, ctx: Ctx): void {
   for (const shared of app.shared.values()) {
     const t = resolveType(shared.type, ctx.types);
     ctx.pushScope();
-    const init = withConstantReads(shared.decl.init!, ctx, () => emitOwned(shared.decl.init!, ctx, t));
+    // const ID = /^\d+$/: the static compiles the pattern itself (regex.ts).
+    const init = regexConstant(shared.decl.init!, ctx) ?? withConstantReads(shared.decl.init!, ctx, () => emitOwned(shared.decl.init!, ctx, t));
     ctx.popScope();
     if (!shared.kept) out.comments(shared.decl.comments);
     const type = renderType(t, ctx.uses);
