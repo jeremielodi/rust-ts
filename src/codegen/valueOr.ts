@@ -35,6 +35,8 @@ export function emitValueOr(e: Expr, ctx: Ctx): string | undefined {
   const optional = left.name === "Option";
   const value = inner(left);
   const test = valueTest(value, "value", false);
+  if (left.name === "Result")
+    fail("a Result is not a value that || can test", e.left.pos, "parseInt gives a Result in rust-ts; Number.parseInt(text) gives NaN when the text is not a number: Number.parseInt(text) || 50");
   if (!optional && !test) fail(`\`${renderType(left)}\` is always true: the right side of || would never be used`, e.left.pos);
   const result = valueOrType(e, ctx)!;
   checkFieldValue(e.right, result, "the value on the right of ||", ctx);

@@ -1622,6 +1622,45 @@ Pour une variable entière, `-1` converti en `u8` donne `255`, et `256` donne `0
 
 `parseInt(texte)` renvoie un `Result<int, string>`. La base par défaut est 10 et les bases de 2 à 36 sont acceptées. Les espaces aux extrémités sont ignorés. La chaîne entière doit être valide et tenir dans le type demandé. Ainsi, `parseInt("7x")` et `parseInt<u8>("256")` renvoient une erreur. Ce comportement diffère de celui de JavaScript.
 
+#### Nombres lus dans un texte, comme en JavaScript
+
+`Number`, `parseFloat`, `Number.parseFloat` et `Number.parseInt` suivent les règles de JavaScript et donnent un `double`, NaN quand le texte n'est pas un nombre, comme dans [quantities.ts](examples/quantities.ts) :
+
+```ts
+// ?page=2&limit=50 : une valeur absente, vide ou invalide prend la valeur par défaut.
+function readPage(page: string | undefined, limit: string | undefined): Page {
+  return {
+    page: Number.parseInt(page ?? "") || 1,
+    limit: Math.min(Number.parseInt(limit ?? "") || 20, 100),
+  };
+}
+
+// "12.50 €" : parseFloat lit le nombre au début du texte, Number le texte entier.
+function price(text: string): double {
+  return parseFloat(text) || 0;
+}
+
+const port = Number(process.env.PORT) || 3000;
+```
+
+devient :
+
+```rust
+fn price(text: &str) -> f64 {
+    match crate::rust_ts_parse_float(text) { value if value != 0.0 && !value.is_nan() => value, _ => 0.0 }
+}
+
+let port = match crate::rust_ts_env("PORT").as_deref().map_or(f64::NAN, |text| crate::rust_ts_number(text)) { value if value != 0.0 && !value.is_nan() => value, _ => 3000.0 };
+```
+
+- `Number(texte)` lit le texte entier, espaces autour mis à part : `""` et `" "` valent 0, `"0x1F"`, `"0o17"` et `"0b101"` sont lus dans leur base, `"1e3"`, `".5"` et `"Infinity"` sont acceptés, `"12px"` et `"1_000"` donnent NaN. `Number` d'un entier, d'un booléen (1 ou 0) ou d'une date (son temps) donne aussi un `double`, et `Number()` vaut 0.
+- `parseFloat(texte)` lit le nombre décimal au début du texte (`"12px"` donne 12, `"1e"` donne 1). `Number.parseInt(texte, base)` lit l'entier au début du texte, dans une base de 2 à 36 ; sans base, `0x` choisit la base 16. Les grands nombres sont arrondis comme dans V8 : au double le plus proche en base 10 et dans les puissances de 2, par morceaux de 32 bits dans les autres bases.
+- Un texte optionnel absent (`process.env.PORT`, `req.query.page`) donne NaN, comme `undefined` en JavaScript. NaN et 0 sont faux pour `||` : `Number(x) || 3000` donne la valeur par défaut. Pour un entier, écris `(Number(x) || 3000) as int`.
+- Le code d'appui est dans `rust_ts/number.rs`, sans dépendance. Le `parseInt` global garde son `Result` : `parseInt(texte) || 50` est refusé avec, comme indication, `Number.parseInt(texte) || 50`.
+- Reste un écart d'affichage, qui ne change pas les valeurs : `console.log` et les gabarits écrivent un double comme Rust (`inf`, `-0`, `1000000000000000000000`), là où JavaScript écrit `Infinity`, `0` et `1e+21`.
+
+Essaie `rust-ts run examples/quantities.ts`. `tests/numberParse.test.ts` compare l'exemple à Node.js, ainsi qu'environ 80 textes difficiles (bases, exposants, espaces Unicode, très grands nombres) lus par les quatre fonctions dans 11 bases.
+
 ### Math
 
 ```ts
