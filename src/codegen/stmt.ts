@@ -1,5 +1,6 @@
 import { checkTraits } from "./traits.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
+import { arithmeticImpls, discoverAllOperators, emitIndexImpls } from "./operators.js";
 import { checkDisposableClone, checkUsing, declaresDispose, DISPOSE, emitDropImpl } from "./dispose.js";
 import { emitViewLet } from "./views.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
@@ -169,8 +170,10 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   if (regexes.length) items.unshift(regexes);
 
   // Known only once all code is generated: unused variants, and whether values are printed.
-  for (const { decl, lines } of classes)
-    lines.push(...emitStandardTraits(decl, ctx.types.get(decl.name)!, ctx));
+  for (const { decl, lines } of classes) {
+    const info = ctx.types.get(decl.name)!;
+    lines.push(...emitStandardTraits(decl, info, ctx), ...arithmeticImpls(info, ctx));
+  }
   finishBounds(ctx);
   for (const finish of ctx.finishStructs) finish();
   for (const { decl, lines } of enums) {
@@ -330,6 +333,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   }
   markRecursiveLinks(program, ctx);
   checkTraits(program, ctx);
+  discoverAllOperators(program, ctx);
   collectModuleConstants(program, ctx);
   analyzeOwnership(program, ctx);
   inferBorrows(program, ctx);
@@ -1940,11 +1944,14 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
     if (m.name === DISPOSE) continue;
     if (traits.some(t => t.methods.has(m.name))) continue;
     out.line();
+    if (m.name === info.operators?.index || m.name === info.operators?.indexMut)
+      out.line("#[allow(dead_code)]");
     emitMethod(m, info, s.exported, out, ctx);
   }
   out.comments(s.endComments, { blankLines: false });
   out.dedent();
   out.line("}");
+  emitIndexImpls(s, info, generics, target, out, ctx);
   emitDropImpl(s, generics, target, out, m => emitMethod(m, info, false, out, ctx));
   for (const trait of traits) {
     out.line();

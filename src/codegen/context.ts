@@ -40,6 +40,7 @@ export interface FieldInfo {
 
 /** Field interface (→ struct) or class (→ struct + impl). */
 export interface TypeInfo {
+  operators?: import("./operators.js").OperatorMethods;
   implementedTypes?: Map<string, Ty>;
   nativeType?: Ty;
   standard?: import("./standard.js").StandardTraits;

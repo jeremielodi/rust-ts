@@ -2,6 +2,7 @@
 
 import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, MatchArm, MatchExpr, MemberExpr, Pattern } from "../ast.js";
 import { applyComments } from "./comments.js";
+import { arithmeticType, emitArithmeticOperator, emitIndexOperator, emitNegOperator, indexType, negationType } from "./operators.js";
 import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from "./dispose.js";
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
@@ -161,6 +162,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (env) return env;
       const t = inferType(e.object, ctx);
       if (t.name === "Tuple") return t.args[tupleIndex(e.index) ?? -1] ?? UNKNOWN;
+      const indexed = indexType(t, ctx);
+      if (indexed) return indexed;
       return t.args[0] ?? UNKNOWN;
     }
     case "ArrayExpr":
@@ -204,6 +207,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (isStringConcat(e, ctx)) return STRING;
       const l = inferType(e.left, ctx);
       const r = inferType(e.right, ctx);
+      const overloaded = arithmeticType(l, e.op, ctx);
+      if (overloaded) return overloaded;
       if (e.op === "??") {
         const kept = patternDefaultType(e, ctx);
         if (kept) return kept;
@@ -220,7 +225,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     }
     case "CastExpr": return resolveType(e.target, ctx.types);
     case "UnaryExpr":
-      return e.op === "!" || e.op === "delete" ? BOOL : e.op === "typeof" ? STRING : inferType(e.operand, ctx);
+      return negationType(e, ctx) ??
+        (e.op === "!" || e.op === "delete" ? BOOL : e.op === "typeof" ? STRING : inferType(e.operand, ctx));
     case "AssignExpr":
       return UNIT;
     case "NewExpr": {
@@ -537,7 +543,9 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         if (i >= objTy.args.length) fail(`index ${i} is out of bounds: this tuple has ${objTy.args.length} element(s)`, e.index.pos, `type: ${renderType(objTy)}`);
         return wrap(e.object, ctx, ATOM) + "." + i;
       }
-      if (objTy.name !== "Vec") fail("indexing is only allowed on arrays and tuples", e.pos);
+      const indexed = emitIndexOperator(e, objTy, ctx);
+      if (indexed) return indexed;
+      if (objTy.name !== "Vec") fail("indexing is only allowed on arrays and tuples or indexable classes", e.pos);
       const t = inferType(e.index, ctx);
       if (!isInt(t)) fail("the index must be an integer", e.index.pos);
       const index = t.name === "usize" || e.index.kind === "Literal"
@@ -646,6 +654,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       const negated = emitNegatedCondition(e, ctx);
       if (negated) return negated;
       const t = inferType(e.operand, ctx);
+      const negative = emitNegOperator(e, t, ctx);
+      if (negative) return negative;
       if (e.op === "!" && isKnown(t) && t.name !== "bool") {
         fail(`\`!\` applies to a boolean, not to \`${renderType(t)}\``, e.pos, "compare explicitly, e.g. `x == 0`");
       }
@@ -881,6 +891,8 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   }
 
   if (["+", "-", "*", "/", "%"].includes(op)) {
+    const overloaded = emitArithmeticOperator(e, lt, op, p, ctx);
+    if (overloaded) return overloaded;
     for (const t of [lt, rt]) {
       if (t.name === "Option") fail(`optional value in a ${op} operation`, e.pos,
         "give a default value with ??, for example (value ?? 0)");
