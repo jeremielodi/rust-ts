@@ -6,6 +6,7 @@
 
 import type { ArrowExpr, Block, CallExpr, Comment, Expr, FnDecl, InterfaceDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx } from "./context.js";
+import { collectErrorHandlers, expandNextErrors } from "./expressErrors.js";
 import { ty, type Ty } from "./types.js";
 import { WS_CLIENTS_FN, WS_EVENTS, WS_SIZE_FN, declareWsFunctions, type WsEventKind } from "./ws.js";
 import { attachSocketIO, type SocketServer } from "./socketIO.js";
@@ -219,6 +220,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   for (const name of top.keys()) nested.delete(name);
   const handlers: FnDecl[] = [];
   const removed = new Set<Stmt>();
+  collectErrorHandlers(app, program, stmts, removed);
   const entry: ExpressScope = { path, entry: true, program, stmts, imports, app, routers, top, nested, removed, used: new Map(),
     handlers: [], allowed, consumed: new Set(), refs: new Map(), reserved, imported: local => modules.imported(entry, local),
     origin: local => modules.imported(entry, local, false), importPath: imp => reader!.resolve(path, imp) };
@@ -453,19 +455,19 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
     if (new Set(names).size !== names.length) fail("a route parameter appears twice", pos);
     checkRoute(method, segments, path, pos, app);
   });
-  if (arrow.params.length > 2)
+  const body: Block = arrow.body.kind === "Block" ? arrow.body
+    : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
+  if (arrow.params.length > 2 && (arrow.params.length !== 3 || !expandNextErrors(body, arrow.params, app, pos, true)))
     fail("next() is not supported yet: a route handler takes (req, res)", arrow.params[2]!.pos);
   arrow.params.forEach((p, i) => {
     if (p.optional || p.defaultValue) fail("route handler parameters have no default value", p.pos);
-    const expected = i === 0 ? "Request" : "Response";
+    const expected = i === 0 ? "Request" : i === 1 ? "Response" : "NextFunction";
     if (p.type && (p.type.kind !== "TypeRef" || p.type.name !== "express:" + expected))
       fail(`expected ${p.name}: ${expected}`, p.type.pos, 'import { type Request, type Response } from "express";');
     if (p.type?.kind === "TypeRef" && p.type.args.length)
       fail(`type arguments of ${expected} are not supported yet`, p.type.pos, `${p.name}: ${expected}`);
   });
   const [reqParam, resParam] = arrow.params;
-  const body: Block = arrow.body.kind === "Block" ? arrow.body
-    : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
 
   const taken = new Set<string>([...reserved, ...collectNames(body)]);
   const fresh = (base: string) => {
@@ -1018,6 +1020,10 @@ impl ExpressResponse {
     /// The error page Express sends when a request cannot reach the handler.
     pub fn error(status: u16) -> Self {
         Self { error: axum::http::StatusCode::from_u16(status).ok(), ..Self::new() }
+    }
+
+    pub fn internal_error(&mut self) {
+        self.error = Some(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     pub fn status(&mut self, code: i32) -> &mut Self {

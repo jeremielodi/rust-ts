@@ -18,6 +18,59 @@ const SIGN_IN = 'function authenticate(req: Request, res: Response, next: NextFu
 const compileApp = (body: string, head = "") => compileProject(HEAD + head + "\nconst app = express();\n" + body + "\napp.listen(3000);\n");
 
 describe("Express middleware", () => {
+  it("passes caught errors to a named handler with its own parameter names", () => {
+    const p = compileApp(`
+      app.get("/fail", (req, res, next) => {
+        try { throw new Error("bad"); } catch (reason) { return next(reason); }
+      });
+      app.use(report);
+    `, `function report(err: Error, request: Request, reply: Response, forward: NextFunction): void {
+      reply.status(422).json({ message: err.message, path: request.path });
+    }`);
+    expect(p.rust).toContain('RustTsError::new("Error", String::from("bad"))');
+    expect(p.rust).toContain("res.status(422).json");
+    expect(p.rust).toContain("incoming.path()");
+    expect(p.rust).not.toContain("fn report(");
+  });
+
+  it("dispatches application middleware errors and skips earlier error handlers", () => {
+    const p = compileApp(`
+      app.use((err, req, res, next) => res.status(409).send(err.message));
+      app.use((req, res, next) => next(new RangeError("outside")));
+      app.get("/", (req, res) => res.send("ok"));
+      app.use((err, req, res, next) => res.status(400).send(err.message));
+    `);
+    expect(p.rust).not.toContain("status(409)");
+    expect(p.rust).toContain("res.status(400).send");
+    expect(p.rust).toContain("return false;");
+  });
+
+  it("fails closed when no following error middleware is registered", () => {
+    const p = compileApp('app.get("/", (req, res, next) => next(new Error("private")));');
+    expect(p.rust).toContain("res.internal_error();");
+  });
+
+  it("accepts a local error handler stored in a constant", () => {
+    const p = compileApp(`
+      const report = (err: Error, req: Request, res: Response, next: NextFunction) => {
+        res.status(422).send(err.message);
+      };
+      app.get("/", (req, res, next) => next(new Error("bad")));
+      app.use(report);
+    `);
+    expect(p.rust).toContain("res.status(422).send");
+    expect(p.rust).not.toContain("let report");
+  });
+
+  it("does not silently reuse a middleware with a different error destination", () => {
+    expect(() => compileApp(`
+      app.get("/a", check, (req, res) => res.send("ok"));
+      app.use((err, req, res, next) => res.status(400).send(err.message));
+      app.get("/b", check, (req, res) => res.send("ok"));
+    `, 'function check(req: Request, res: Response, next: NextFunction) { next(new Error("bad")); }'))
+      .toThrow(/different handlers/);
+  });
+
   it("turns a middleware into a function that returns true where it calls next()", () => {
     const p = compileApp('app.get("/me", authenticate, (req, res) => {\n  res.send(req.user!.name);\n});', USER + SIGN_IN);
     expect(p.rust).toContain("struct ExpressRequest {\n    #[allow(dead_code)]\n    user: Option<AuthUser>,\n}");
@@ -112,7 +165,7 @@ describe("Express middleware: errors", () => {
   const fails = (body: string, head: string, error: RegExp) => expect(() => compileApp(body, head)).toThrow(error);
 
   it("supports next() without an error, at the end of the middleware", () => {
-    fails('app.get("/", (req, res, next) => next(new Error("x")), (req, res) => res.send("ok"));', "", /next\(error\) is not supported yet/);
+    fails('app.get("/", (req, res, next) => next(1), (req, res) => res.send("ok"));', "", /next\(error\) expects/);
     fails('app.get("/", (req, res, next) => {\n  next();\n  console.log("after");\n}, (req, res) => res.send("ok"));', "", /call next\(\) at the end of the middleware/);
     fails('app.get("/", (req, res, next) => {\n  const go = next;\n  go();\n}, (req, res) => res.send("ok"));', "", /call next\(\) to run the rest of the route/);
   });
@@ -212,12 +265,18 @@ describe.skipIf(!hasRustc())("Express middleware: Node and native", () => {
     const cases: [string, string][] = [
       ["GET", "/me"], ["GET", "/editor"], ["GET", "/admin"], ["GET", "/closed"], ["GET", "/guest"],
       ["GET", "/reports/summary"], ["HEAD", "/me"], ["OPTIONS", "/admin"], ["POST", "/me"], ["GET", "/nope"],
+      ["GET", "/missing"], ["GET", "/private"], ["GET", "/unhandled"],
     ];
     for (const [method, path] of cases) {
       const [a, b] = await Promise.all([request(ports.native, method, path), request(ports.node, method, path)]);
       expect(a, `${method} ${path}`).toEqual(b);
     }
     expect((await request(ports.native, "GET", "/admin")).status).toBe(403);
+    expect((await request(ports.native, "GET", "/private")).status).toBe(401);
+    expect((await request(ports.native, "GET", "/missing")).status).toBe(404);
+    const unhandled = await request(ports.native, "GET", "/unhandled");
+    expect(unhandled.status).toBe(500);
+    expect(unhandled.body).not.toContain("private detail");
     expect((await request(ports.native, "GET", "/editor")).body).toBe("Welcome, Ada");
   });
 });

@@ -11,9 +11,10 @@ import { emitIteratorResult, iteratorCollect } from "./classIterators.js";
 import { borrowedUnionArg } from "./primitiveUnions.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
-import { BYTES, DATE, ERROR, isBytes, REGEXP, RESPONSE } from "./types.js";
+import { BYTES, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
+import { unhandledErrors } from "./expressErrors.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
 import { PG_CLIENT, PG_RESULT, emitPgCall, emitPgNew, emitRowCount, isPg, isPgNew, isRowsAccess, pgCallSig, pgListener, pgResultMember, requireRowType, type PgEmitters } from "./postgres.js";
 import { fieldType, instantiate, linkBounds, methodSig, requireBound, specializedFields, turbofish } from "./generics.js";
@@ -238,6 +239,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "AssignExpr":
       return UNIT;
     case "NewExpr": {
+      if (ctx.express && ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) return ERROR;
       if (isDateNew(e, ctx)) return DATE;
       if (isRegExpNew(e, ctx)) return REGEXP;
       if (isPgNew(e)) return resolveType({ kind: "TypeRef", name: "pg:Pool", args: [], pos: e.pos }, ctx.types);
@@ -680,6 +682,12 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "CallExpr":
       return borrowedCallCode(e, emitCall(e, ctx, expected), ctx);
     case "NewExpr": {
+      if (ctx.express && ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) {
+        if (e.args.length > 1 || e.typeArgs) fail("expected new Error(message)", e.pos);
+        const msg = e.args[0];
+        if (msg) checkFieldValue(msg, STRING, "Error message", ctx);
+        return `crate::RustTsError::new(${rustStringLiteral(e.className)}, ${msg ? emitOwned(msg, ctx, STRING) : "String::new()"})`;
+      }
       // new Date(...): dates.ts.
       if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
       if (isRegExpNew(e, ctx)) return emitRegExpNew(e, ctx);
@@ -1283,6 +1291,7 @@ function emitRows(e: MemberExpr, target: Ty | undefined, ctx: Ctx): string {
 
 /** res.status(code), res.send(text), res.json(value) on the ExpressResponse of a route handler. */
 function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
+  if (unhandledErrors.has(e)) return emitExpr(c.object, ctx) + ".internal_error()";
   // res.set(...), res.setHeader(...), res.end(...), res.send(buffer): expressReply.ts.
   const reply = emitReplyCall(e, c, ctx);
   if (reply) return reply;

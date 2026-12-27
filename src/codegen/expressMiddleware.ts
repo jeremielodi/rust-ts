@@ -21,6 +21,7 @@ import { isRateLimitStep, rateLimitStep } from "./expressRateLimit.js";
 import { uploadStep } from "./expressMulter.js";
 import { setsHeaders } from "./expressCarry.js";
 import { lowerStoreNext } from "./asyncLocal.js";
+import { errorHandlerAfter, expandNextErrors } from "./expressErrors.js";
 
 const SHAPES = "a function (req, res, next), an arrow written in place, or a factory called with literal arguments: requireRole(\"admin\")";
 const AUGMENTATION = "declare global { namespace Express { interface Request { user?: User } } }";
@@ -30,6 +31,7 @@ const BUILTIN = new Set(["params", "body", "query", "headers", "path", "method",
 /** A middleware once lowered: the function the handlers call. */
 interface Lowered {
   fn: FnDecl;
+  errorTarget?: number;
   /** Made by a factory (`requireRole("admin")`): the number of its parameters, before req and res. */
   factory?: number;
   req: boolean;
@@ -137,8 +139,11 @@ function lowerSteps(chain: Expr[], owner: ExpressScope, holder: ExpressScope, ap
     if (upload) return { lowered: { fn: upload.fn, req: false, res: true, incoming: false, scope: owner }, args: upload.args, pos: m.pos, callee: upload.callee };
     const { source, args, scope, local } = resolve(m, owner, cache!);
     let found = cache!.get(source);
+    if (found?.errorTarget !== undefined && found.errorTarget !== errorHandlerAfter(app, m.pos))
+      fail("this middleware would forward errors to different handlers", m.pos,
+        "register the error handlers after all routes using this middleware");
     if (!found) {
-      found = at(scope, () => lowerMiddleware(source, base + (chain.length > 1 ? `_middleware${i + 1}` : "_middleware"), scope, app));
+      found = at(scope, () => lowerMiddleware(source, base + (chain.length > 1 ? `_middleware${i + 1}` : "_middleware"), scope, app, m.pos));
       cache!.set(source, found);
       if (source.kind === "ArrowExpr") created.push(found.fn);
     }
@@ -334,7 +339,7 @@ function isFactory(fn: FnDecl): boolean {
 }
 
 /** Turns a middleware into a function returning true where it calls next(). */
-function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: ExpressScope, app: ExpressApp): Lowered {
+function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: ExpressScope, app: ExpressApp, registration: number): Lowered {
   let factory: Param[] = [];
   let arrow: { params: Param[]; body: Expr | Block; async?: boolean; pos: number } = source;
   const fromFactory = source.kind === "FnDecl" && isFactory(source);
@@ -363,6 +368,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
   const body: Block = arrow.body.kind === "Block" ? arrow.body
     : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
   if (next) lowerStoreNext(body, next);
+  const forwards = expandNextErrors(body, arrow.params, app, registration);
 
   // req.path, req.get("Authorization"): reads of the incoming request.
   const names = new Set([...collectNames(body), ...factory.map(p => p.name), ...arrow.params.map(p => p.name)]);
@@ -382,7 +388,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
   const nextCalls = new Set<Expr>();
   forEachExpr(body, e => {
     if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && e.callee.name === next) {
-      if (e.args.length) fail("next(error) is not supported yet", e.pos, "send the error reply: return res.status(500).json({ error: ... });");
+      if (e.args.length) fail("use next(error) as a statement or return next(error)", e.pos);
       nextCalls.add(e.callee);
     }
   });
@@ -429,7 +435,8 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
       ...(isAsync && { async: true }), comments: source.comments };
     source.comments = undefined;
   }
-  return { fn, ...(fromFactory && { factory: factory.length }), req: usesReq, res: usesRes, incoming: !!incoming, scope: owner };
+  return { fn, ...(fromFactory && { factory: factory.length }), req: usesReq, res: usesRes, incoming: !!incoming, scope: owner,
+    ...(forwards && { errorTarget: errorHandlerAfter(app, registration) }) };
 }
 
 /**
@@ -490,6 +497,7 @@ function ends(stmts: Stmt[]): boolean {
   if (!last) return false;
   if (last.kind === "ReturnStmt" || last.kind === "ThrowStmt") return true;
   if (last.kind === "Block") return ends(last.body);
+  if (last.kind === "TryStmt" && last.handler) return ends(last.block.body) && ends(last.handler.body);
   if (last.kind === "IfStmt") return !!last.else && ends([last.then]) && ends([last.else]);
   return false;
 }
