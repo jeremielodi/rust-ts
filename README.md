@@ -3169,3 +3169,28 @@ function middle(a: Vec2, b: Vec2): Vec2 {
 - `implements Index<int, Value>` transforme `t.get(i)` en `t[i]` (`impl Index`) et `t.set(i, v)` en `t[i] = v` (`impl IndexMut`). `get` renvoie un élément d'un tableau de la classe (`return this.items[i];`), et `set`, facultatif, l'écrit (`this.items[i] = value;`).
 - Une méthode `add` sans l'interface reste un appel de méthode ordinaire.
 - L'ordre, l'égalité et le hachage (`compareTo`, clés de `Map`) viendront dans une étape suivante.
+
+## Itérateurs écrits à la main
+
+Une classe qui suit le protocole d'itération de TypeScript devient un itérateur Rust ([examples/classIterators.ts](examples/classIterators.ts)). Node.js exécute la même source avec son propre protocole.
+
+```ts
+class Countdown implements IterableIterator<int> {
+  n: int;
+  constructor(start: int) { this.n = start; }
+  next(): IteratorResult<int> {
+    if (this.n === 0) return { value: undefined, done: true };
+    this.n--;
+    return { value: this.n + 1, done: false };
+  }
+  [Symbol.iterator]() { return this; }
+}
+
+for (const i of new Countdown(3)) console.log(i); // Rust : for i in Countdown::new(3)
+```
+
+- `next(): IteratorResult<T>` devient `impl Iterator` avec `fn next(&mut self) -> Option<T>`. `{ value: x, done: false }` devient `Some(x)` et `{ value: undefined, done: true }` devient `None`.
+- `[Symbol.iterator]() { return this; }` n'a pas d'équivalent en Rust : la structure est son propre itérateur. Une classe itérable qui renvoie un autre itérateur n'est pas encore prise en charge.
+- `for...of`, `[...it]` et `Array.from(it)` lisent l'itérateur en place (`it.by_ref()`). Comme en JavaScript, une boucle quittée par `break` laisse les valeurs suivantes pour le lecteur suivant. Une fonction qui lit un itérateur le reçoit en `&mut`.
+- Les contraintes dont `next()` a besoin, comme `T: Clone` pour une classe générique, vont sur l'`impl`.
+- Appeler `it.next()` directement et lire `.value` ou `.done` n'est pas encore pris en charge. Les générateurs `function*` viendront à l'étape suivante.

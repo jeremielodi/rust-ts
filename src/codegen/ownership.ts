@@ -13,6 +13,7 @@ import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { tagAccess, tagTest, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
+import { iteratorMode } from "./classIterators.js";
 import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
 import { isValueOr } from "./valueOr.js";
@@ -143,7 +144,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "ObjectSpreadExpr": e.parts.forEach(part => "spread" in part ? visit(part.spread) : visit(part.value, "owned")); break;
         // The elements of a spread array are moved or copied into the new one (arraySpread.ts).
         // [...set]: the Set iterates in insertion order, as Array.from(set).
-        case "SpreadExpr": markIterated(iterSource(e.value, ctx), ctx); visit(e.value); break;
+        case "SpreadExpr": markIterated(iterSource(e.value, ctx), ctx); visit(e.value, iteratorMode(e.value, ctx)); break;
         // u?.name: the value is borrowed (or copied), the chain reads its binding (optionalChain.ts).
         case "OptionalExpr": {
           const route = optionalRoute(e, ctx);
@@ -414,7 +415,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             : s.pattern ? patternTypes(s.pattern, item, ctx).map(([b, t]) => [b.name, t, b])
             : [[s.name, item, s]];
           // for await takes the stream: its values are read once (asyncStreams.ts).
-          if (s.kind === "ForOfStmt") visit(s.iterable, s.await ? "owned" : undefined);
+          // A class iterator advances as it is read: it is borrowed mutably (classIterators.ts).
+          if (s.kind === "ForOfStmt") visit(s.iterable, s.await ? "owned" : iteratorMode(s.iterable, ctx));
           depth++;
           branches([() => {
             if (s.kind === "ForOfStmt") vars.forEach(([name, t, decl]) => bind(name, t, decl));

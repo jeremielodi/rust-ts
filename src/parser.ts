@@ -610,11 +610,14 @@ class Lowering {
       const comments = this.comments.take(pos, prev);
       if (m.type !== "TSMethodSignature" && m.type !== "TSPropertySignature" &&
           m.type !== "PropertyDefinition" && m.type !== "MethodDefinition") return unsupported(m);
-      const dispose = m.type === "MethodDefinition" && m.computed && m.key.type === "MemberExpression" &&
+      const symbol = m.type === "MethodDefinition" && m.computed && m.key.type === "MemberExpression" &&
         !m.key.computed && m.key.object.type === "Identifier" && m.key.object.name === "Symbol" &&
-        m.key.property.type === "Identifier" && m.key.property.name === "dispose";
-      if (m.computed && !dispose || ("decorators" in m && m.decorators.length)) return unsupported(m);
-      const name = dispose ? "[Symbol.dispose]" : named(m.key);
+        m.key.property.type === "Identifier" ? m.key.property.name : undefined;
+      const dispose = symbol === "dispose";
+      // [Symbol.iterator]() { return this; } of a class iterator (classIterators.ts).
+      const iterator = symbol === "iterator";
+      if (m.computed && !dispose && !iterator || ("decorators" in m && m.decorators.length)) return unsupported(m);
+      const name = dispose ? "[Symbol.dispose]" : iterator ? "[Symbol.iterator]" : named(m.key);
       if (!dispose && name === "[Symbol.dispose]") fail(m, "use the computed method [Symbol.dispose]()");
       const isPrivate = m.accessibility === "private" || m.accessibility === "protected";
       if (m.type === "TSPropertySignature" || m.type === "PropertyDefinition") {
@@ -628,7 +631,10 @@ class Lowering {
         const fn = "params" in m ? m : m.value;
         const isAsync = "async" in fn && fn.async;
         if (isAsync && m.kind === "constructor") fail(m, "a constructor cannot be async");
-        const sig = signature(fn, e => this.expr(e), isAsync);
+        // The return type of [Symbol.iterator]() (`this`, or the iterator) is the class itself.
+        const sig = signature(iterator ? { ...fn, returnType: null } : fn, e => this.expr(e), isAsync);
+        if (iterator && (m.static || isAsync || fn.typeParameters || sig.params.length || isPrivate))
+          fail(m, "[Symbol.iterator]() must be a public synchronous instance method without parameters: [Symbol.iterator]() { return this; }");
         if (dispose && (m.static || isAsync || fn.typeParameters || sig.params.length || sig.returnType || isPrivate))
           fail(m, "[Symbol.dispose]() must be a public synchronous instance method without parameters returning void");
         // async list(req, res): Promise<void> → returns void; the code generator checks its use.

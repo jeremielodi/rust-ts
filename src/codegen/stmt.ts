@@ -4,6 +4,7 @@ import { arithmeticImpls, discoverAllOperators, emitIndexImpls } from "./operato
 import { checkDisposableClone, checkUsing, declaresDispose, DISPOSE, emitDropImpl } from "./dispose.js";
 import { emitViewLet } from "./views.js";
 import { discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
+import { discoverIterators, emitIteratorImpl, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
@@ -202,6 +203,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
 
 function collectDeclarations(program: Program, ctx: Ctx): void {
   takeOperatorInterfaces(program);
+  takeIteratorProtocol(program);
   // Names first: types may reference each other.
   for (const s of program.body) {
     if (s.kind === "EnumDecl") {
@@ -337,6 +339,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   checkTraits(program, ctx);
   discoverAllOperators(program, ctx);
   discoverOperatorInterfaces(program, ctx);
+  discoverIterators(program, ctx);
   collectModuleConstants(program, ctx);
   analyzeOwnership(program, ctx);
   inferBorrows(program, ctx);
@@ -1519,6 +1522,9 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
   // Over an iterator chain, or an array chain fused into one iterator (lazyChains.ts).
   const lazy = lazyForOf(s, ctx);
   if (lazy) return lazy;
+  // Over a class iterator (classIterators.ts).
+  const own = iteratorForOf(s, ctx);
+  if (own) return own;
   const source = iterSource(s.iterable, ctx);
   if (!source || !fullyKnown(source.item)) fail("for...of requires a typed array, Set or Map", s.pos);
   const what = source.kind === "vec" ? "array" : source.kind === "set" ? "Set" : "Map";
@@ -1944,7 +1950,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   emitConstructor(s, info, out, ctx);
   const traits = [...info.traits].map(name => ctx.types.get(name)!);
   for (const m of s.methods) {
-    if (m.name === DISPOSE) continue;
+    if (m.name === DISPOSE || isIteratorNext(info, m.name)) continue;
     if (traits.some(t => t.methods.has(m.name))) continue;
     out.line();
     if (m.name === info.operators?.index || m.name === info.operators?.indexMut || isIndexSetter(info, m.name))
@@ -1957,6 +1963,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   emitIndexImpls(s, info, generics, target, out, ctx);
   emitIndexSetter(s, info, generics, target, out, ctx);
   emitDropImpl(s, generics, target, out, m => emitMethod(m, info, false, out, ctx));
+  emitIteratorImpl(s, info, generics, target, out, ctx, m => emitMethod(m, info, false, out, ctx));
   for (const trait of traits) {
     out.line();
     const impl = info.implementedTypes!.get(trait.name)!;
@@ -2011,7 +2018,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   ctx.currentFn = m.name;
   ctx.pushScope();
   const dispose = m.name === DISPOSE;
-  const self = dispose || mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
+  const self = dispose || isIteratorNext(info, m.name) || mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
   const params = m.params.map((p, i) => declareParam(p.name, mi.params[i]!, ctx));
   const vis = exported && !m.isPrivate ? "pub " : "";
   const retCode = mi.ret.name === "()" ? "" : ` -> ${renderType(mi.ret, ctx.uses)}`;

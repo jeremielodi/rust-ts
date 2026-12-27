@@ -7,6 +7,7 @@ import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { emitOperatorCall, operatorCallPrecedence } from "./operatorInterfaces.js";
+import { emitIteratorResult, iteratorCollect } from "./classIterators.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
 import { BYTES, DATE, ERROR, isBytes, REGEXP, RESPONSE } from "./types.js";
@@ -136,6 +137,8 @@ function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
   if (containsTrait(source.item)) fail("cannot copy a trait object", pos);
   if (source.kind === "vec") return emitOwned(source.collection, ctx);
   if (source.kind === "lazy") return emitLazyCollect(source.collection, ctx); // Array.from(xs.values().map(f)) (lazyChains.ts)
+  const collected = iteratorCollect(source, ctx); // [...it] of a class iterator (classIterators.ts)
+  if (collected) return collected;
   requireBound(source.item, "Clone", ctx);
   const recv = wrap(source.collection, ctx, ATOM);
   const copy = isCopy(source.item);
@@ -530,7 +533,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (decided) return emitExpr(decided, ctx, expected);
   switch (e.kind) {
     case "TemplateExpr": return `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
-    case "ObjectExpr": return emitObject(e, ctx, expected);
+    case "ObjectExpr": return emitIteratorResult(e, expected, ctx) ?? emitObject(e, ctx, expected);
     case "ObjectSpreadExpr": return emitObjectSpread(e, ctx, expected);
     case "ArrowExpr": return emitClosure(e, ctx, expected);
     case "RegexExpr": return emitRegexValue(e, ctx);

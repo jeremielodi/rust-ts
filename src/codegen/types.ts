@@ -177,6 +177,11 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (isSyncName(name)) return resolveSyncType(name, args.map(a => resolveType(a, userTypes)), message => {
     throw new CompileError(message, pos);
   })!;
+  // IteratorResult<T>: what next() of a class iterator returns, Some(value) or None (classIterators.ts).
+  if (name === "IteratorResult" && !userTypes.has(name)) {
+    if (args.length !== 1) throw new CompileError("IteratorResult takes the type of the values", pos, "next(): IteratorResult<int>");
+    return ty("Option", resolveType(args[0]!, userTypes));
+  }
   // AsyncGenerator<T>: the stream of an async generator (asyncStreams.ts).
   if (isStreamName(name)) return resolveStreamType(name, args.map(a => resolveType(a, userTypes)), message => {
     throw new CompileError(message, pos);
