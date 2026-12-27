@@ -28,6 +28,7 @@ import { carryRuntime } from "./codegen/expressCarry.js";
 import { pgRuntime } from "./codegen/postgres.js";
 import { authRuntime } from "./codegen/auth.js";
 import { pgExtraRuntime } from "./codegen/pgJson.js";
+import { sqlValuesRuntime } from "./codegen/sqlValues.js";
 import { wsRuntime } from "./codegen/ws.js";
 import { errorRuntime, usesErrors } from "./codegen/errors.js";
 
@@ -59,7 +60,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "number", about: "Number(), parseFloat and Number.parseInt as in JavaScript", code: (_, __, rust) => numberParseRuntime(rust) },
   { name: "env", about: "process.env and the .env files of dotenv", code: (_, __, rust) => envRuntime(rust) },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: (features, _, rust) =>
-    features.has("postgres") ? pgRuntime + pgExtraRuntime(rust) : undefined },
+    features.has("postgres") ? pgRuntime + pgExtraRuntime(rust) + sqlValuesRuntime(rust) : undefined },
   { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
 ];
 

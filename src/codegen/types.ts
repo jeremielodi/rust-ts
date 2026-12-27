@@ -3,6 +3,7 @@
 import type { TypeNode } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { INDEX_TYPE } from "../parser.js";
+import { SQL_VALUE } from "../sqlUnion.js";
 
 /** Structured Rust type: `i32`, `String`, `Vec<i32>`, `Option<String>`, `Point`, `()`, `_` (unknown). */
 export interface Ty {
@@ -38,6 +39,8 @@ export const ERROR_TYPES = new Set(["Error", "TypeError", "RangeError", "SyntaxE
 export const PG_POOL = ty("sqlx::PgPool");
 export const PG_CLIENT = ty("sqlx::pool::PoolConnection<sqlx::Postgres>");
 export const PG_RESULT = ty("crate::RustTsPgResult");
+/** One value of an array of SQL parameters of several types, as pg sends it (sqlValues.ts). */
+export const PG_VALUE = ty("crate::RustTsPgValue");
 const PG_TYPES: Record<string, Ty> = { "pg:Pool": PG_POOL, "pg:PoolClient": PG_CLIENT, "pg:QueryResult": PG_RESULT };
 /** A WebSocket connection of the ws package (see ws.ts); "ws:WebSocket" cannot be written in TypeScript. */
 export const WS_CLIENT = ty("WsClient");
@@ -87,6 +90,10 @@ type UserTypes = ReadonlyMap<string, {
 }>;
 
 export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
+  // (string | int | undefined)[]: SQL parameters of several types (sqlUnion.ts).
+  const sqlArray = node.kind === "ArrayType" ? node.elem : node.kind === "TypeRef" && node.name === "Array" && node.args.length === 1 ? node.args[0] : undefined;
+  if (sqlArray?.kind === "TypeRef" && sqlArray.name === SQL_VALUE) return ty("Vec", PG_VALUE);
+  if (node.kind === "TypeRef" && node.name === SQL_VALUE) return PG_VALUE;
   if (node.kind === "ArrayType") return ty("Vec", resolveType(node.elem, userTypes));
   if (node.kind === "FunctionType")
     return ty("Fn", ...node.args.map(a => resolveType(a, userTypes)), resolveType(node.result, userTypes));

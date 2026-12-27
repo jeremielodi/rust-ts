@@ -6,6 +6,7 @@ import type { CallExpr, Expr, MemberExpr, NewExpr, Program } from "../ast.js";
 import { fail, forEachExpr, type Ctx, type FnSig, type VarInfo } from "./context.js";
 import { DATE, I32, PG_CLIENT, PG_POOL, PG_RESULT, UNIT, isCopy, isFloat, isInt, isString, ty, type Ty } from "./types.js";
 import { catches, propagate } from "./errors.js";
+import { emitSqlValuesQuery, isSqlValues } from "./sqlValues.js";
 
 export { PG_CLIENT, PG_POOL, PG_RESULT };
 
@@ -239,6 +240,8 @@ export function emitPgCall(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx, x: 
   if (!array && !values.length && literal !== undefined && kind !== "rows") return result("count", `sqlx::raw_sql(${text}).execute(${executor}).await`);
   const binds = values.map(v => `.bind(${bindValue(v, ctx, x)})`).join("");
   let query = `sqlx::query(${text})${binds}`;
+  // (string | int | undefined)[]: the values written into the SQL as pg sends them (sqlValues.ts).
+  if (array && isSqlValues(x.inferType(array))) return result("dynamic", emitSqlValuesQuery(text, x.emitExpr(array), executor));
   if (array) {
     const t = x.inferType(array);
     const elem = t.name === "Vec" && t.args[0];

@@ -45,6 +45,7 @@ import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
 import { emitPatternDefault, patternDefaultType } from "./patterns.js";
 import { typeofRewrite } from "./typeofCheck.js";
+import { emitSqlValue } from "./sqlValues.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
@@ -432,6 +433,8 @@ function checkEnumValue(e: Expr, expected: Ty, ctx: Ctx): void {
 export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   const decided = typeofRewrite(e, ctx);
   if (decided) return emitOwned(decided, ctx, expected);
+  // A value of an array of SQL parameters of several types (sqlValues.ts).
+  if (expected?.name === "crate::RustTsPgValue" && inferType(e, ctx).name !== expected.name) return emitSqlValue(e, ctx);
   if (e.kind === "ConditionalExpr") return emitExpr(e, ctx, expected);
   // process.env[name] is a new value, not a place.
   const env = expected?.name === "Option" || !expected ? emitEnvRead(e, ctx) ?? emitRecordRead(e, ctx) : undefined;
@@ -659,6 +662,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
 
 /** Check field values before Rust generation, allowing context-typed numeric literals. */
 export function checkFieldValue(value: Expr, expected: Ty, label: string, ctx: Ctx): void {
+  // An SQL parameter of several types: emitSqlValue checks the value (sqlValues.ts).
+  if (expected.name === "crate::RustTsPgValue") return;
   if (value.kind === "ArrayExpr" && expected.name === "Vec") {
     for (const element of value.items) checkFieldValue(element.value, innerOf(expected), label, ctx);
     return;

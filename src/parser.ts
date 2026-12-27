@@ -11,6 +11,7 @@ import { syntaxError } from "./oxcDiagnostics.js";
 import { lowerOptionalChain } from "./optionalChain.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
+import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
 
 export function parse(source: string, file = "input.ts"): Program {
   const result = parseSync(file, source, {
@@ -71,6 +72,11 @@ function returnType(t?: TypeNode): TypeNode | undefined {
   return t?.kind === "TypeRef" && t.name === "void" ? undefined : t;
 }
 
+/** The SQL value aliases of the file being lowered (sqlUnion.ts). */
+let sqlAliases = new Set<string>();
+/** The file imports pg: its unions of primitive types are SQL values. */
+let sqlEnabled = false;
+
 function typeNode(n: O.TSType): TypeNode {
   const pos = n.start;
   switch (n.type) {
@@ -91,6 +97,8 @@ function typeNode(n: O.TSType): TypeNode {
           n.typeName.left.left.name === "Express" ? "Express." + n.typeName.left.right.name + "." + n.typeName.right.name
         : undefined;
       if (!name) return unsupported(n.typeName);
+      // `SqlValue[]` with `type SqlValue = string | int` (sqlUnion.ts).
+      if (sqlAliases.has(name) && !n.typeArguments) return { kind: "TypeRef", name: SQL_VALUE, args: [], pos };
       return { kind: "TypeRef", name, args: n.typeArguments?.params.map(typeNode) ?? [], pos };
     }
     case "TSArrayType": return { kind: "ArrayType", elem: typeNode(n.elementType), pos };
@@ -111,6 +119,8 @@ function typeNode(n: O.TSType): TypeNode {
       if (n.literal.type === "Literal" && typeof n.literal.value === "string") return { kind: "LiteralType", value: n.literal.value, pos };
       return fail(n, "only string literal types are supported, as the tag of a union member", 'e.g. kind: "circle"');
     case "TSUnionType":
+      // `(string | int | undefined)[]`: the parameters of a computed SQL query (sqlUnion.ts).
+      if (sqlEnabled && sqlValueUnion(n)) return { kind: "TypeRef", name: SQL_VALUE, args: [], pos };
       // `T | undefined` → Option<T>.
       if (n.types.length === 2 && n.types.some(t => t.type === "TSUndefinedKeyword")) {
         const value = n.types.find(t => t.type !== "TSUndefinedKeyword")!;
@@ -250,8 +260,15 @@ class Lowering {
     const ids = new Set<string>();
     const imports: NonNullable<Program["imports"]> = [];
     const namespaces: NonNullable<Program["namespaces"]> = [];
+    sqlEnabled = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "pg");
+    sqlAliases = sqlEnabled ? sqlValueAliases(n.body) : new Set();
     for (const s of n.body) {
       const decl = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+      // `type SqlValue = string | int;`: no Rust declaration, the arrays name the runtime type (sqlUnion.ts).
+      if (decl?.type === "TSTypeAliasDeclaration" && sqlAliases.has(decl.id.name)) {
+        this.comments.take(s.end);
+        continue;
+      }
       if (decl?.type === "TSModuleDeclaration" && decl.kind === "global") {
         body.push(this.expressAugmentation(decl));
         continue;
