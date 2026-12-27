@@ -183,6 +183,7 @@ export interface HandlerGuard {
 }
 
 export interface VarInfo {
+  sliceView?: boolean;
   mode?: ParamInfo["mode"];
   rustName: string;
   ty: Ty;

@@ -106,6 +106,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         uses.push(live => { for (const b of entry) live.add(b); });
       }
     }
+    const viewSources = new Map<object, object>();
     function bind(name: string, ty: Ty, decl: object, param?: ParamInfo) {
       const v = { rustName: name, ty, mutable: true };
       bindings.set(v, { name, decl, param, depth });
@@ -177,7 +178,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (live.has(b)) ctx.reused.add(e);
             live.add(b);
           });
-          if (mode === "mut") ctx.mutated.add(b.decl);
+          if (mode === "mut") {
+            ctx.mutated.add(b.decl);
+            const source = viewSources.get(b.decl);
+            if (source) ctx.mutated.add(source);
+          }
           if (mode === "owned") ctx.consumed.add(b.decl);
           if (mode === "mut") for (const closure of closures) {
             if (b.depth < closure.depth) ctx.mutated.add(closure.arrow);
@@ -410,6 +415,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         }
         case "Block": ctx.pushScope(); each(s.body); ctx.popScope(); break;
         case "LetDecl": {
+          if (s.init?.kind === "CallExpr" && s.init.callee.kind === "MemberExpr" &&
+              s.init.callee.property === "subarray" && s.init.callee.object.kind === "Identifier") {
+            const source = ctx.lookup(s.init.callee.object.name);
+            const binding = source && bindings.get(source);
+            if (binding && source.ty.name === "Vec") viewSources.set(s, binding.decl);
+          }
           const place = s.pattern && s.init && ["Identifier", "MemberExpr", "IndexExpr", "ThisExpr"].includes(s.init.kind);
           if (s.init) visit(s.init, place ? "ref" : "owned");
           const t = s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;

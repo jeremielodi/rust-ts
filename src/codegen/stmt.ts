@@ -1,5 +1,6 @@
 import { checkTraits } from "./traits.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
+import { emitViewLet } from "./views.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
@@ -1754,6 +1755,9 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
     declared = F64;
   }
   if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
+  // Views without a copy (views.ts).
+  const view = emitViewLet(s, declared, ctx);
+  if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
   const t = declared ?? (s.init ? inferType(s.init, ctx) : UNKNOWN);

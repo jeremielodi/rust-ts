@@ -3097,3 +3097,11 @@ console.log(math.addNumbers(2, 3), math.invert(true), math.half(7));
 Dans un navigateur, utilise `await (await fetch("./math.wasm")).arrayBuffer()` comme argument de `instantiate`. Sans `-o`, les deux fichiers prennent le nom du fichier TypeScript et sont écrits dans son dossier.
 
 Cette première version cible les bibliothèques monofichiers sans dépendance Cargo, sans `main` ni instructions exécutables au niveau du module. Les fonctions exportées doivent être synchrones, sans paramètres génériques, avec des types explicites. Les liaisons conservent les noms TypeScript et acceptent les nombres, les booléens et les retours `void`. Utilise un `BigInt` JavaScript pour `long`. Les types `number` et `int` correspondent à des entiers signés sur 32 bits. Pour les décimales, utilise `float` ou `double`.
+
+## Vues locales
+
+Dans [examples/views.ts](examples/views.ts), `xs.subarray(a, b)` crée une vue de longueur fixe sur un tableau local. La borne de fin est exclue. Les indices négatifs partent de la fin. Pour modifier un élément à travers la vue, déclare le tableau et la vue avec `let`. Rust vérifie que les emprunts sont compatibles.
+
+`subarray` n'existe en JavaScript que sur les tableaux typés. Le prélude de rust-ts le déclare sur les tableaux, et `prelude/node.mjs` l'ajoute à Node.js : `node --import tsx --import ./prelude/node.mjs examples/views.ts` affiche la même chose que `rust-ts run examples/views.ts`. Dans un projet qui dépend de rust-ts, écris `--import rust-ts/prelude/node.mjs`.
+
+Pour `const part = s.slice(a, b)`, le compilateur peut emprunter une tranche de texte au dernier usage de `s`. Les indices restent exprimés en unités UTF-16. Si une borne coupe une paire de substituts, la tranche utilise une chaîne allouée avec le caractère de remplacement U+FFFD. Les valeurs qui doivent devenir propriétaires de leurs données peuvent encore entraîner une copie.

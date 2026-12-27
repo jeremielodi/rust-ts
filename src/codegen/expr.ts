@@ -2,6 +2,7 @@
 
 import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, MatchArm, MatchExpr, MemberExpr, Pattern } from "../ast.js";
 import { applyComments } from "./comments.js";
+import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
 import { BYTES, DATE, ERROR, isBytes, REGEXP, RESPONSE } from "./types.js";
@@ -491,6 +492,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (isRecursiveLink(e, ctx)) return code;
   if (e.kind === "Identifier") {
     const v = varOf(e, ctx);
+    if (v?.sliceView) return code + ".to_vec()";
     if (v?.mode === "ref" && isString(v.ty)) return code + ".to_owned()";
     if (v?.mode === "ref" || v?.mode === "mut" || ctx.reused.has(e)) return cloneValue();
   }
@@ -1108,7 +1110,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
     if (c.property === "includes") return { params: [], ret: BOOL };
     if (c.property === "join") return { params: [], ret: STRING };
-    if (["filter", "slice", "sort", "concat"].includes(c.property)) return { params: [], ret: recvTy };
+    if (["filter", "slice", "subarray", "sort", "concat"].includes(c.property)) return { params: [], ret: recvTy };
     if (["some", "every"].includes(c.property)) return { params: [], ret: BOOL };
     if (c.property === "find") return { params: [], ret: ty("Option", innerOf(recvTy)) };
     if (c.property === "findIndex") return { params: [], ret: I32 };
@@ -1540,7 +1542,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
   const source = c.object;
   const fused = source.kind === "CallExpr" && pureStage(e, ctx) && pureStage(source, ctx);
   const slice = objTy.name === "Vec" && source.kind === "CallExpr" && source.callee.kind === "MemberExpr" &&
-    source.callee.property === "slice" && source.callee.object.kind === "Identifier" &&
+    ["slice", "subarray"].includes(source.callee.property) && source.callee.object.kind === "Identifier" &&
     inferType(source.callee.object, ctx).name === "Vec" && !mutators.has(c.property) ? source.callee.object : undefined;
   const recv = fused && source.kind === "CallExpr" ? emitCall(source, ctx, undefined, true)
     : slice && source.kind === "CallExpr" ? emitSlice(source, emitExpr(slice, ctx), innerOf(objTy), ctx, true)
@@ -1555,9 +1557,11 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     return emitJoin(e, c, ctx);
   }
   if (objTy.name === "Vec" && c.property === "concat") return emitConcat(e, c, objTy, ctx);
+  const view = objTy.name === "Vec" ? emitSubarrayCall(e, c, recv, innerOf(objTy), ctx) : undefined;
+  if (view) return view;
   if (objTy.name === "Vec" && e.restSlice) return emitRestSlice(e, recv, innerOf(objTy), ctx);
   if (objTy.name === "Vec" && ["map", "filter", "includes", "join", "some", "every", "find", "findIndex", "forEach", "sort", "slice", "reduce"].includes(c.property))
-    return emitArrayMethod(e, c, recv, innerOf(objTy), ctx, expected, fused, iterator, !!slice);
+    return emitArrayMethod(e, c, recv, innerOf(objTy), ctx, expected, fused, iterator, !!slice || !!varOf(c.object, ctx)?.sliceView);
 
   if (isString(objTy)) {
     if (["split", "chars", "slice", "charAt"].includes(c.property))
@@ -1641,7 +1645,7 @@ function emitIntegerConversion(e: CallExpr, name: string, ctx: Ctx): string {
 }`;
 }
 
-function emitStringOperation(e: CallExpr, method: string, recv: string, ctx: Ctx): string {
+export function emitStringOperation(e: CallExpr, method: string, recv: string, ctx: Ctx, view = false): string {
   const [a, b] = e.args;
   if (e.args.length > (method === "chars" ? 0 : method === "charAt" ? 1 : 2))
     fail("wrong number of arguments for " + method, e.pos);
@@ -1668,6 +1672,7 @@ function emitStringOperation(e: CallExpr, method: string, recv: string, ctx: Ctx
     let (text, i) = (&${recv}, ${a ? index(a) : "0i128"});
     <usize as std::convert::TryFrom<i128>>::try_from(i).ok().and_then(|n| text.encode_utf16().nth(n)).map(|u| String::from_utf16_lossy(&[u])).unwrap_or_default()
 }`;
+  if (view) return textView(recv, a ? index(a) : "0i128", b ? index(b) : "i128::MAX");
   return `{
     let (text, start, end) = (&${recv}, ${a ? index(a) : "0i128"}, ${b ? index(b) : "i128::MAX"});
     let len = text.encode_utf16().count() as i128;
@@ -1819,7 +1824,7 @@ export function arrayArrow(arg: Expr, method: string, ctx: Ctx): ArrowExpr {
   return { kind: "ArrowExpr", pos, params, body: { kind: "CallExpr", callee: arg, args, pos } };
 }
 
-function emitSlice(e: CallExpr, recv: string, item: Ty, ctx: Ctx, borrow = false, source?: Expr): string {
+export function emitSlice(e: CallExpr, recv: string, item: Ty, ctx: Ctx, borrow: boolean | "mut" = false, source?: Expr): string {
   if (e.args.length > 2) fail("slice expects at most two indices", e.pos);
   const local = source && varOf(source, ctx);
   const move = source && local?.ty.name === "Vec" && local.rustName === recv &&
@@ -1831,6 +1836,7 @@ function emitSlice(e: CallExpr, recv: string, item: Ty, ctx: Ctx, borrow = false
     if (!isInt(inferType(a, ctx))) fail("slice indices must be integers", a.pos);
     return wrap(a, ctx, UNARY) + " as i64";
   });
+  if (borrow === "mut") return mutableSlice(recv, bounds);
   // Evaluate the receiver and both bounds once, before introducing local names.
   return `{
     let (${move ? "mut " : ""}values, start, end) = (${move ? "" : "&"}${recv}, ${bounds[0] ?? "0i64"}, ${bounds[1] ?? "i64::MAX"});

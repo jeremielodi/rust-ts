@@ -11,6 +11,15 @@ interface Response {
   json(): Promise<any>;
 }
 declare function fetch(url: string): Promise<Response>;
+interface Array<T> {
+  /**
+   * A view of the elements from `start` to `end` (excluded; negative indices count from the end):
+   * writes to the view change the array, and its length is fixed. rust-ts compiles it to a slice
+   * (`&[T]`, or `&mut [T]` when the view is written to). Under Node.js, load the helper:
+   * `node --import tsx --import rust-ts/prelude/node.mjs app.ts`.
+   */
+  subarray(start?: int, end?: int): T[];
+}
 
 declare const process: { readonly argv: string[]; readonly env: { [name: string]: string | undefined } };
 declare module "rust:uuid" {

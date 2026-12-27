@@ -147,6 +147,7 @@ Decisions (2026-12-22, by the user): `req.user` is typed with the standard Expre
 
 Language and abstractions:
 
+- [x] P8-1a Local views with inferred borrows. Named array sources support local subarray views, mutable for indexed writes. A const string slice at the last use of its source borrows valid UTF-8 ranges and replaces split surrogate pairs using owned storage. See examples/views.ts and tests/views.test.ts. The prelude declares `subarray` on arrays (valid TypeScript), and `prelude/node.mjs` adds it to Node.js as a fixed-length view (a Proxy), so examples/views.ts prints the same under Node.js as natively (tests/nodePrelude.test.ts).
 - [ ] P8-1 Borrowed data without copies. Struct fields and return values that borrow (`struct Parser<'a> { input: &'a str }`, a function returning a reference into its argument), with the lifetimes inferred, never written. Slices `&[T]` / `&mut [T]` and `&str` views (`xs.subarray(a, b)`, `s.slice(a, b)` as views where nothing outlives the source).
 - [ ] P8-2 Destructors and RAII: `[Symbol.dispose]()` and `using` (valid TypeScript 5.2) become `impl Drop` and scope-bound values; explicit `drop(x)`; scope guards that release on every exit path.
 - [ ] P8-3 Operator overloading and ordering: class methods that become `impl Add/Sub/Mul/Div/Neg/Rem`, `Index`/`IndexMut`, `PartialOrd`/`Ord` (from a `compareTo`), `Hash` and `Eq` for map keys, `Default` and `Display` written by hand.
