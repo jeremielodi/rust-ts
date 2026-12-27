@@ -12,10 +12,12 @@ import { runTests } from "./testRunner.js";
 import { buildCache, withCargoTarget } from "./buildCache.js";
 import { writeCargoProject, type Features } from "./cargo.js";
 import type { RuntimeFile } from "./runtimeModules.js";
+import { wasmBindings } from "./wasm.js";
 import { compileFolder } from "./folders.js";
 
 const USAGE = `Usage: rust-ts <file.ts> [-o output.rs | --ast | --typed-ast]
         rust-ts [build | run] <folder> [-o rust-folder] [--native] [--dev]
+        rust-ts build <file.ts> --wasm [-o module.wasm] [--dev]
         rust-ts build <file.ts> [-o executable] [--native] [--dev]
         rust-ts cargo <file.ts> [-o directory]
         rust-ts run <file.ts> [-o executable] [--native] [--dev] [-- arguments...]
@@ -116,6 +118,7 @@ export function main(argv: string[]): void {
   const command = ["build", "run", "cargo", "verify", "test"].includes(args[0]!) ? args.shift() : "emit";
   let input: string | undefined;
   let output: string | undefined;
+  let wasm = false;
   let native = false;
   let dev = false;
   let showAst: "--ast" | "--typed-ast" | undefined;
@@ -125,6 +128,7 @@ export function main(argv: string[]): void {
       if (showAst) fail("choose one AST output mode");
       showAst = arg;
     }
+    else if (arg === "--wasm") wasm = true;
     else if (arg === "--native") native = true;
     else if (arg === "--dev") dev = true;
     else if (arg === "-o") {
@@ -135,6 +139,7 @@ export function main(argv: string[]): void {
     else if (input) fail(`unexpected argument: ${arg}`, "rust-ts run app.ts -- arguments");
     else input = arg;
   }
+  if (wasm && (command !== "build" || native)) fail("--wasm requires build without --native");
   if (dev && command !== "build" && command !== "run") fail("--dev requires build or run");
   if (command === "test") {
     if (native || output || showAst) fail("test accepts a file or directory and test arguments after --");
@@ -155,6 +160,7 @@ export function main(argv: string[]): void {
   if (!existsSync(path)) fail(`file not found: ${input}`, "check the path of the .ts file");
   // A Node.js folder → a Rust folder with the same tree (folders.ts).
   if (statSync(path).isDirectory()) {
+    if (wasm) fail("--wasm requires a single .ts file");
     if (command !== "emit" && command !== "build" && command !== "run" || showAst)
       fail(`a folder is compiled with rust-ts <folder>, build or run`, "rust-ts build node-app/ -o rust-app/");
     try {
@@ -181,6 +187,31 @@ export function main(argv: string[]): void {
     const { rust, files, program, features, runtime } = compileProject(source, path);
     if (showAst === "--typed-ast") {
       console.log(astToJson(program));
+      return;
+    }
+    if (wasm) {
+      const target = output ? resolve(output) : path.slice(0, -3) + ".wasm";
+      if (!target.endsWith(".wasm")) fail("--wasm expects an output ending in .wasm");
+      if (features.size || files.length > 1) fail("--wasm requires a single file without Cargo dependencies");
+      const dir = mkdtempSync(join(tmpdir(), "rust-ts-wasm-"));
+      try {
+        const bindings = wasmBindings(program);
+        const rs = join(dir, "lib.rs");
+        writeFileSync(rs, rust + bindings.rust);
+        writeRuntime(rs, runtime);
+        const result = spawnSync("rustc", [rs, "--edition=2021", "--crate-type=cdylib",
+          "--target=wasm32-unknown-unknown", "-C", dev ? "opt-level=0" : "opt-level=s", "-o", target],
+          { encoding: "utf8" });
+        if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr);
+        const js = target.slice(0, -5) + ".mjs";
+        writeFileSync(js, bindings.js);
+        console.log("rust-ts: " + target + " + " + js);
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
       return;
     }
     if (command === "cargo") {

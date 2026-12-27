@@ -3073,3 +3073,27 @@ Le solveur Z3 cherche une preuve pour chaque fonction pure dont les paramètres 
 Le vérificateur modélise les conversions `as` entre entiers et tient compte du signe et de la largeur de chaque opération. Pour `usize` et `isize`, il utilise l’architecture du processus Node.js. Les chaînes, les flottants et les appels produisant un `Result` restent hors de ce sous-ensemble.
 
 Voir [contracts.ts](examples/contracts.ts) pour un exemple avec plusieurs conditions et [traits.ts](examples/traits.ts) pour les interfaces et le polymorphisme.
+
+## WebAssembly
+
+Pour compiler [l’exemple](examples/wasm.ts) et générer les liaisons JavaScript, lance ces commandes depuis la racine du projet.
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm run build
+node dist/index.js build examples/wasm.ts --wasm -o math.wasm
+```
+
+Dans un module Node.js placé à côté de `math.mjs` et `math.wasm`, charge les octets du module.
+
+```js
+import { readFile } from "node:fs/promises";
+import { instantiate } from "./math.mjs";
+
+const math = await instantiate(await readFile(new URL("./math.wasm", import.meta.url)));
+console.log(math.addNumbers(2, 3), math.invert(true), math.half(7));
+```
+
+Dans un navigateur, utilise `await (await fetch("./math.wasm")).arrayBuffer()` comme argument de `instantiate`. Sans `-o`, les deux fichiers prennent le nom du fichier TypeScript et sont écrits dans son dossier.
+
+Cette première version cible les bibliothèques monofichiers sans dépendance Cargo, sans `main` ni instructions exécutables au niveau du module. Les fonctions exportées doivent être synchrones, sans paramètres génériques, avec des types explicites. Les liaisons conservent les noms TypeScript et acceptent les nombres, les booléens et les retours `void`. Utilise un `BigInt` JavaScript pour `long`. Les types `number` et `int` correspondent à des entiers signés sur 32 bits. Pour les décimales, utilise `float` ou `double`.
