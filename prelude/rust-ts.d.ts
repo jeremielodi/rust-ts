@@ -143,6 +143,53 @@ interface Receiver<T> {
   [Symbol.iterator](): Iterator<T>;
 }
 
+// ---------- Shared ownership ----------
+
+/** A value with several owners in one thread; copies share it. → Rust `Rc<T>` */
+declare class Rc<T> {
+  constructor(value: T);
+  /** The shared value, read-only: put a RefCell inside to change it. → `*rc` */
+  readonly value: T;
+  /** A reference that does not keep the value alive. → `Rc::downgrade(&rc)` */
+  downgrade(): Weak<T>;
+  /** How many Rc share the value. → `Rc::strong_count(&rc)` */
+  strongCount(): int;
+  /** Whether both share the same value (the identity of JavaScript's ===). → `Rc::ptr_eq` */
+  ptrEq(other: Rc<T>): boolean;
+}
+
+/** A value with several owners in several threads. → Rust `Arc<T>` */
+declare class Arc<T> {
+  constructor(value: T);
+  /** The shared value, read-only: use a Mutex or a RwLock to change it. */
+  readonly value: T;
+  strongCount(): int;
+  ptrEq(other: Arc<T>): boolean;
+}
+
+/** A reference to the value of an Rc that does not keep it alive. → Rust `rc::Weak<T>` */
+declare class Weak<T> {
+  /** A reference to nothing yet (`upgrade` gives None). → `Weak::new()` */
+  constructor();
+  /** The Rc if the value is still alive. → `.upgrade()` */
+  upgrade(): Option<Rc<T>>;
+}
+
+/** A value that can change behind a shared reference, checked at run time. → Rust `RefCell<T>` */
+declare class RefCell<T> {
+  constructor(value: T);
+  /** A copy of the value. */
+  get(): T;
+  /** Replaces the value. */
+  set(value: T): void;
+  /** Replaces the value with `f(value)`. */
+  update(f: (value: T) => T): void;
+  /** Reads the value. → `.borrow()` */
+  borrow<R>(f: (value: T) => R): R;
+  /** Works on the value in place. → `.borrow_mut()` */
+  borrowMut<R>(f: (value: T) => R): R;
+}
+
 /** A channel between threads: `const [tx, rx] = channel<int>()`. → `mpsc::channel::<T>()` */
 declare function channel<T>(): [Sender<T>, Receiver<T>];
 

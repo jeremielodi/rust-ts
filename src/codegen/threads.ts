@@ -7,6 +7,7 @@ import { fail, rustName, type Ctx, type FnSig, type VarInfo } from "./context.js
 import { callbackType, checkFieldValue, emitAssign, emitClosure, emitExpr, emitOwned, inferType } from "./expr.js";
 import { varOf } from "./unions.js";
 import { isSyncType } from "./syncTypes.js";
+import { isThreadLocal } from "./sharedTypes.js";
 import { UNIT, UNKNOWN, containsTrait, isCopy, isKnown, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 /** Values that cannot be printed, compared or stored in a struct yet. */
@@ -150,6 +151,8 @@ export function emitSpawn(e: CallExpr, ctx: Ctx): string {
       fail(`a thread cannot modify the captured variable \`${r.name}\``, r.pos,
         `share it with a Mutex: const ${r.name} = new Mutex(...); then ${r.name}.update(...) or ${r.name}.lock(...)`);
     }
+    if (isThreadLocal(v.ty)) fail(`a thread cannot use \`${r.name}\`: an Rc, a Weak or a RefCell stays in its thread`, r.pos,
+      "share it with Arc and Mutex: new Arc(...) for a read-only value, new Mutex(...) to change it");
     captured.set(r.name, v);
   }
   const lets: string[] = [];
@@ -166,7 +169,7 @@ export function emitSpawn(e: CallExpr, ctx: Ctx): string {
       if (!shared) continue;
       if (v.ty.name === "JoinHandle") fail(`a thread handle cannot be shared: \`${name}\``, arrow.pos, "join it in the thread that created it");
       if (v.ty.name === "Receiver") fail(`a Receiver cannot be shared: \`${name}\``, arrow.pos, "give it to one thread, and receive every message there");
-      if (v.ty.name !== "Mutex" && !isSyncType(v.ty)) requireBound(v.ty, "Clone", ctx);
+      if (v.ty.name !== "Mutex" && v.ty.name !== "Arc" && !isSyncType(v.ty)) requireBound(v.ty, "Clone", ctx);
       const copy = borrowed && isString(v.ty) ? `${v.rustName}.to_owned()` : `${v.rustName}.clone()`;
       lets.push(`let ${v.rustName} = ${copy};`);
       ctx.declare(name, { rustName: v.rustName, ty: v.ty, mutable: false });

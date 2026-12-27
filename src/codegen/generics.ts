@@ -88,6 +88,8 @@ export function finishBounds(ctx: Ctx): void {
 }
 
 export function requireBound(t: Ty, bound: string, ctx: Ctx): void {
+  // Copies of a shared pointer share its value: they never clone it.
+  if (bound === "Clone" && ["Rc", "Arc", "Weak"].includes(t.name)) return;
   ctx.derives.get(t.name)?.add(bound);
   ctx.types.get(t.name)?.bounds?.add(bound);
   for (const arg of t.args) requireBound(arg, bound, ctx);

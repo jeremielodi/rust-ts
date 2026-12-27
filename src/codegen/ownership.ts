@@ -3,6 +3,7 @@ import { enterGenerics, leaveGenerics } from "./generics.js";
 import type { CallExpr, Expr, Program, Stmt, TryStmt } from "../ast.js";
 import { wrapperConsumes } from "./wrapperMethods.js";
 import { isSyncType, syncConsumes } from "./sync.js";
+import { isSharedType, refuseSharedChange } from "./shared.js";
 import { consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
 import { analyzeErrors } from "./errors.js";
 import { callSig, inferType, patternBindingType } from "./expr.js";
@@ -191,7 +192,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             changed = true;
           }
           break;
-        case "MemberExpr": visit(e.object, mode === "mut" ? "mut" : "ref"); break;
+        case "MemberExpr":
+          if (mode === "mut") refuseSharedChange(e, ctx);
+          visit(e.object, mode === "mut" ? "mut" : "ref");
+          break;
         case "IndexExpr":
           visit(e.object, mode === "mut" ? "mut" : "ref");
           visit(e.index);
@@ -284,7 +288,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               if (method) failing = ["method", method];
             }
             // res.status(...), res.json(...) in a middleware: the reply of the request, a &mut ExpressResponse.
-            const mut = fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex" && !isSyncType(recvTy)) ||
+            const mut = fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
               (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property);
             // Joining a thread consumes its handle.
             const consumes = consumingMethods.has(property) || wrapperConsumes(recvTy, property) || syncConsumes(recvTy, property) || (property === "join" && recvTy.name === "JoinHandle") ||

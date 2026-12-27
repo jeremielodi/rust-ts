@@ -2874,6 +2874,36 @@ names.write(list => list.push("Grace"));    // verrou exclusif
 
 Comme `Mutex`, ces valeurs ne peuvent pas encore être des champs d’objet, et elles ne s’exécutent que compilées. Voir [channels.ts](examples/channels.ts).
 
+## Propriété partagée : Rc, Weak, RefCell et Arc
+
+Une instance de classe rust-ts a un seul propriétaire, et une copie la duplique. Pour que plusieurs variables partagent la même valeur, comme deux références JavaScript vers un même objet, enveloppe-la dans un `Rc`.
+
+```ts
+class Folder {
+  name: string;
+  children: Rc<RefCell<Folder>>[];
+  parent: Weak<RefCell<Folder>>;          // ne garde pas le parent en vie
+  constructor(name: string) {
+    this.name = name;
+    this.children = [];
+    this.parent = new Weak<RefCell<Folder>>();
+  }
+}
+
+function add(parent: Rc<RefCell<Folder>>, child: Rc<RefCell<Folder>>): void {
+  child.value.borrowMut(c => { c.parent = parent.downgrade(); });
+  parent.value.borrowMut(p => p.children.push(child));
+}
+```
+
+- `new Rc(v)` devient `Rc::new(v)`. Copier un `Rc` copie le pointeur et non la valeur : `const alias = notes` devient `notes.clone()`, et les deux variables voient les mêmes changements. On lit la valeur par `rc.value`, qui devient `(*rc)`, par exemple `rc.value.name` ou `rc.value.length`. Cette valeur partagée est en lecture seule.
+- `rc.downgrade()` donne un `Weak<T>`, qui ne garde pas la valeur en vie. `weak.upgrade()` renvoie `Some(rc)` tant qu’un `Rc` existe encore, puis `None`. `new Weak<T>()` ne désigne encore rien. Un lien `Weak` vers le parent évite les cycles qui empêcheraient de libérer la mémoire.
+- `new RefCell(v)` permet de modifier une valeur derrière un `Rc` ou une constante. Ses méthodes sont celles d’un `Mutex` : `get`, `set` et `update`, plus `borrow(f)` pour lire et `borrowMut(f)` pour modifier sur place. Rust vérifie les emprunts à l’exécution.
+- `rc.strongCount()` compte les `Rc` qui partagent la valeur. `a.ptrEq(b)` teste s’ils désignent la même valeur, comme le `===` de JavaScript sur deux objets. `===` est refusé sur un `Rc`. Utilise `ptrEq`, ou compare les valeurs avec `a.value === b.value`.
+- `new Arc(v)` partage une valeur en lecture seule entre threads. Chaque thread reçoit une copie du pointeur, sans copier la valeur. Pour la modifier, mets un `Mutex` ou un `RwLock` dedans.
+
+Un `Rc`, un `Weak` ou un `RefCell` reste dans son thread : le capturer dans `spawn` est refusé. Modifier `rc.value` directement est aussi refusé : passe par un `RefCell`. Voir [sharedOwnership.ts](examples/sharedOwnership.ts), qui ne s’exécute que compilé.
+
 ## Statut
 
 Les étapes 1 à 13 et 15 à 25 sont terminées. Les mesures de performance de l’étape 14 sont reportées. Les contrats inspirés de [Rattle](https://github.com/anthropics/rattle) sont vérifiés à l’exécution. La commande `verify` couvre un sous-ensemble des fonctions non génériques. Voir [next_steps.md](next_steps.md).

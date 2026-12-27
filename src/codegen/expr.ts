@@ -42,6 +42,7 @@ import { emitNumberParse, numberParseSig } from "./numberParse.js";
 import { isRecord, emitDelete, emitIn, emitKeyCount, emitObjectCall, emitRecordLiteral, emitRecordRead, emitRecordWrite, objectSig, recordReadType } from "./records.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
+import { emitSharedCall, emitSharedNew, emitSharedValue, isSharedNew, isSharedType, isSharedValue, sharedMemberType, sharedMethodSig, sharedNewType, sharedPrintError } from "./shared.js";
 import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -84,7 +85,7 @@ function precOf(e: Expr, ctx: Ctx): number {
   // m.get() on a Mutex of Copy values reads as `*m.lock().unwrap()`.
   if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && e.callee.property === "get" && !e.args.length) {
     const t = inferType(e.callee.object, ctx);
-    if ((t.name === "Mutex" || t.name === "RwLock") && isCopy(t.args[0] ?? UNKNOWN)) return UNARY;
+    if ((t.name === "Mutex" || t.name === "RwLock" || t.name === "RefCell") && isCopy(t.args[0] ?? UNKNOWN)) return UNARY;
   }
   if (e.kind === "AssignExpr") return 1;
   if (e.kind === "MatchExpr") return 0; // `match x { ... }`: parenthesized when used as an operand
@@ -223,6 +224,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (isCollectionNew(e, ctx)) return collectionNewType(e, ctx);
       if (isMutexNew(e, ctx)) return mutexNewType(e, ctx);
       if (isSyncNew(e, ctx)) return syncNewType(e, ctx);
+      if (isSharedNew(e, ctx)) return sharedNewType(e, ctx);
       const info = ctx.types.get(e.className);
       if (!info?.typeParams) return ty(e.className);
       return constructorInstance(e, ctx).sig.ret;
@@ -272,6 +274,8 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   const narrowed = narrowedFieldInfo(e, ctx);
   if (narrowed) return narrowed.ty;
   const objTy = e.nonNull ? nonNullType(e, ctx) : inferType(e.object, ctx);
+  const shared = sharedMemberType(e, objTy);
+  if (shared) return shared;
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
   if (objTy.name === ERROR.name) return errorMemberType(e.property, e.pos);
   if (isWs(objTy)) return wsMemberType(e.property, e.pos);
@@ -383,8 +387,8 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     }
     const t = inferType(part.expr, ctx);
     if (t.name === "()") fail("an expression without a value cannot be printed", part.expr.pos);
-    if (isSyncType(t)) {
-      const [message, hint] = syncPrintError(t);
+    if (isSyncType(t) || isSharedType(t)) {
+      const [message, hint] = isSyncType(t) ? syncPrintError(t) : sharedPrintError(t);
       fail(message, part.expr.pos, hint);
     }
     if (isThreadType(t)) {
@@ -656,6 +660,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (isCollectionNew(e, ctx)) return emitCollectionNew(e, ctx, expected);
       if (isMutexNew(e, ctx)) return emitMutexNew(e, ctx);
       if (isSyncNew(e, ctx)) return emitSyncNew(e, ctx);
+      if (isSharedNew(e, ctx)) return emitSharedNew(e, ctx, expected);
       if (ctx.typeOnly.has(e.className)) fail(e.className + " was imported as a type only", e.pos);
       const info = ctx.types.get(e.className);
       if (!info) fail(`unknown class \`${e.className}\``, e.pos);
@@ -879,6 +884,10 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
       fail(`comparison between enum \`${en.name}\` and \`${renderType(other)}\``, e.pos, `compare with a member: ${en.name}.${[...(ctx.types.get(en.name)?.enumInfo?.members.keys() ?? [])][0] ?? "X"}`);
     }
   }
+  if (COMPARISON.has(e.op) && (isSharedType(lt) || isSharedType(rt))) {
+    fail(`${e.op} does not compare a ${isSharedType(lt) ? lt.name : rt.name}`, e.pos,
+      isSharedType(lt) && (lt.name === "Rc" || lt.name === "Arc") ? "a.ptrEq(b) tests the same value, a.value === b.value compares the values" : "compare the values it holds");
+  }
   if (COMPARISON.has(e.op) && lt.name === rt.name) {
     requireBound(lt, ["==", "!="].includes(op) ? "PartialEq" : "PartialOrd", ctx);
   }
@@ -912,6 +921,7 @@ function isRecursiveLink(e: Expr, ctx: Ctx): boolean {
 }
 
 function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
+  if (isSharedValue(e, ctx)) return emitSharedValue(e, ctx);
   if (e.property === "length" && isRowsAccess(e.object, x => inferType(x, ctx)))
     return `(${wrap(e.object.object, ctx, ATOM)}.rows.len() as i32)`;
   // process.env.PORT (processEnv.ts); r.key and Object.keys(r).length on a Record (records.ts).
@@ -1087,6 +1097,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
   if (isSyncType(recvTy)) return syncMethodSig(e, c, recvTy, ctx);
+  if (isSharedType(recvTy)) return sharedMethodSig(e, c, recvTy, ctx);
   if (recvTy.name === "Vec") {
     if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
     if (c.property === "includes") return { params: [], ret: BOOL };
@@ -1529,6 +1540,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
   if (isBytes(objTy) && c.property === "toString") return emitBufferString(e, recv);
   if (objTy.name === "Mutex") return emitMutexCall(e, c, recv, objTy, ctx);
   if (isSyncType(objTy)) return emitSyncCall(e, c, recv, objTy, ctx);
+  if (isSharedType(objTy)) return emitSharedCall(e, c, recv, objTy, ctx);
   if (objTy.name === "JoinHandle") {
     if (c.property !== "join") fail(`a thread handle has no method \`${c.property}\``, c.pos, "available method: join");
     return emitJoin(e, c, ctx);
