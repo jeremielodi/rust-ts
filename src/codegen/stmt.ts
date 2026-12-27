@@ -3,6 +3,7 @@ import { emitStandardTraits, standardTraits } from "./standard.js";
 import { arithmeticImpls, discoverAllOperators, emitIndexImpls } from "./operators.js";
 import { checkDisposableClone, checkUsing, declaresDispose, DISPOSE, emitDropImpl } from "./dispose.js";
 import { emitViewLet } from "./views.js";
+import { discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
@@ -19,7 +20,7 @@ import { emitUnion, finishUnion, narrowArm, narrowedField, plainPattern, subject
 import { splitTrailing } from "../sourceComments.js";
 import { applyComments, type CommentOptions } from "./comments.js";
 import { isCollection } from "./collections.js";
-import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, rustName, switchCovers, variantName } from "./context.js";
+import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { isThreadType } from "./threads.js";
@@ -200,6 +201,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
 // ---------- first pass: signatures ----------
 
 function collectDeclarations(program: Program, ctx: Ctx): void {
+  takeOperatorInterfaces(program);
   // Names first: types may reference each other.
   for (const s of program.body) {
     if (s.kind === "EnumDecl") {
@@ -334,6 +336,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   markRecursiveLinks(program, ctx);
   checkTraits(program, ctx);
   discoverAllOperators(program, ctx);
+  discoverOperatorInterfaces(program, ctx);
   collectModuleConstants(program, ctx);
   analyzeOwnership(program, ctx);
   inferBorrows(program, ctx);
@@ -1944,7 +1947,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
     if (m.name === DISPOSE) continue;
     if (traits.some(t => t.methods.has(m.name))) continue;
     out.line();
-    if (m.name === info.operators?.index || m.name === info.operators?.indexMut)
+    if (m.name === info.operators?.index || m.name === info.operators?.indexMut || isIndexSetter(info, m.name))
       out.line("#[allow(dead_code)]");
     emitMethod(m, info, s.exported, out, ctx);
   }
@@ -1952,6 +1955,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   out.dedent();
   out.line("}");
   emitIndexImpls(s, info, generics, target, out, ctx);
+  emitIndexSetter(s, info, generics, target, out, ctx);
   emitDropImpl(s, generics, target, out, m => emitMethod(m, info, false, out, ctx));
   for (const trait of traits) {
     out.line();
@@ -2141,6 +2145,10 @@ function isFieldMutatedInCtor(body: Stmt[], field: string): boolean {
     if (e.kind === "AssignExpr" && e.target.kind === "MemberExpr" && e.target.object.kind === "ThisExpr" && e.target.property === field) {
       if (e.op !== "=") n += 2;
     }
+    // this.items.push(x) and this.items[i] = x change the local that holds the field.
+    const ofField = (x: Expr): boolean => x.kind === "MemberExpr" && x.object.kind === "ThisExpr" && x.property === field;
+    if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && ofField(e.callee.object) && mutators.has(e.callee.property)) n++;
+    if (e.kind === "AssignExpr" && (e.target.kind === "IndexExpr" || e.target.kind === "MemberExpr") && ofField(e.target.object)) n++;
   });
   return n > 0;
 }

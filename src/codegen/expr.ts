@@ -6,6 +6,7 @@ import { arithmeticType, emitArithmeticOperator, emitIndexOperator, emitNegOpera
 import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from "./dispose.js";
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
+import { emitOperatorCall, operatorCallPrecedence } from "./operatorInterfaces.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
 import { BYTES, DATE, ERROR, isBytes, REGEXP, RESPONSE } from "./types.js";
@@ -88,6 +89,9 @@ function precOf(e: Expr, ctx: Ctx): number {
   if (e.kind === "MemberExpr" && e.property === "length") return inferType(e.object, ctx).name === "Tuple" ? ATOM : 0;
   // A Copy field of a narrowed variant reads as `*binding`.
   if (e.kind === "MemberExpr" && narrowedField(e, ctx)?.rustName.startsWith("*")) return UNARY;
+  // a.add(b) of an Add implementation reads as `&a + &b` (operatorInterfaces.ts).
+  const operator = e.kind === "CallExpr" ? operatorCallPrecedence(e, ctx) : undefined;
+  if (operator !== undefined) return operator;
   // m.get() on a Mutex of Copy values reads as `*m.lock().unwrap()`.
   if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && e.callee.property === "get" && !e.args.length) {
     const t = inferType(e.callee.object, ctx);
@@ -1362,6 +1366,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   const c = e.callee;
   const dropped = emitDrop(e, ctx);
   if (dropped) return dropped;
+  const operator = emitOperatorCall(e, ctx);
+  if (operator) return operator;
   // req.query.search as string | undefined → incoming.query("search")
   const read = emitRequestRead(e, ctx, rustStringLiteral);
   if (read) return read;

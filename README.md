@@ -3143,3 +3143,29 @@ Ce programme affiche `close inner`, puis `done`, puis `close outer`. Sans `drop(
 - `drop(x)` est une extension de rust-ts. Elle consomme immédiatement une variable locale propriétaire dont le type ne se copie pas implicitement. Toute lecture ultérieure sur le même chemin est refusée. JavaScript n'a pas d'équivalent : un `using` garde la méthode de libération lue à sa déclaration. L'exemple ne tourne donc qu'en natif.
 - La libération s’effectue en sortie de bloc, y compris sur `return`, `break`, `continue` et lors de la propagation d’une exception. Les profils natifs générés pour ces programmes activent le déroulement de pile sur panique. Un arrêt brutal du processus ou un profil personnalisé configuré avec `panic = "abort"` peut empêcher cette libération.
 - `await using` et `[Symbol.asyncDispose]()` restent à implémenter.
+
+## Opérateurs sur les classes
+
+TypeScript n'accepte pas `a + b` sur des classes. En rust-ts, une classe implémente une interface d'opérateur du prélude et tu appelles ses méthodes : Node.js exécute ces appels tels quels, et rust-ts les compile en opérateurs Rust ([examples/operators.ts](examples/operators.ts)).
+
+```ts
+class Vec2 implements Add<Vec2, Vec2>, Mul<double, Vec2>, Neg<Vec2> {
+  x: double;
+  y: double;
+  constructor(x: double, y: double) { this.x = x; this.y = y; }
+  add(other: Vec2): Vec2 { return new Vec2(this.x + other.x, this.y + other.y); }
+  mul(k: double): Vec2 { return new Vec2(this.x * k, this.y * k); }
+  neg(): Vec2 { return new Vec2(-this.x, -this.y); }
+}
+
+// Le milieu d'un segment : en Rust, `&(a + b) * 0.5`.
+function middle(a: Vec2, b: Vec2): Vec2 {
+  return a.add(b).mul(0.5);
+}
+```
+
+- `Add`, `Sub`, `Mul`, `Div` et `Rem` prennent le type de l'opérande de droite et celui du résultat. `Neg` ne prend que le type du résultat. Chaque appel devient l'opérateur Rust, `&a + &b`, à travers `impl std::ops::Add for &Vec2`. Les deux opérandes sont seulement empruntés.
+- Une méthode d'opérateur lit `this` et son opérande sans les modifier, et renvoie une nouvelle valeur. L'opérande est un nombre ou une valeur de la même classe.
+- `implements Index<int, Value>` transforme `t.get(i)` en `t[i]` (`impl Index`) et `t.set(i, v)` en `t[i] = v` (`impl IndexMut`). `get` renvoie un élément d'un tableau de la classe (`return this.items[i];`), et `set`, facultatif, l'écrit (`this.items[i] = value;`).
+- Une méthode `add` sans l'interface reste un appel de méthode ordinaire.
+- L'ordre, l'égalité et le hachage (`compareTo`, clés de `Map`) viendront dans une étape suivante.

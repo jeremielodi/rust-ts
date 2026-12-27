@@ -24,6 +24,27 @@ interface Array<T> {
   subarray(start?: int, end?: int): T[];
 }
 
+// Operators (P8-3). A class that implements one of these interfaces keeps its method calls, which
+// Node.js runs as they are, and rust-ts compiles them to Rust operators: `a.add(b)` becomes
+// `&a + &b` through impl std::ops::Add. The methods only read `this` and their operand.
+/** `a.add(b)` → `&a + &b`. */
+interface Add<Rhs, Output> { add(rhs: Rhs): Output; }
+/** `a.sub(b)` → `&a - &b`. */
+interface Sub<Rhs, Output> { sub(rhs: Rhs): Output; }
+/** `a.mul(b)` → `&a * &b`. */
+interface Mul<Rhs, Output> { mul(rhs: Rhs): Output; }
+/** `a.div(b)` → `&a / &b`. */
+interface Div<Rhs, Output> { div(rhs: Rhs): Output; }
+/** `a.rem(b)` → `&a % &b`. */
+interface Rem<Rhs, Output> { rem(rhs: Rhs): Output; }
+/** `a.neg()` → `-&a`. */
+interface Neg<Output> { neg(): Output; }
+/**
+ * `t.get(i)` → `t[i]` (impl std::ops::Index) and `t.set(i, v)` → `t[i] = v` (impl IndexMut).
+ * get returns an element of an array field (`return this.items[i];`); set writes it.
+ */
+interface Index<Key, Value> { get(index: Key): Value; set?(index: Key, value: Value): void; }
+
 declare const process: { readonly argv: string[]; readonly env: { [name: string]: string | undefined } };
 declare module "rust:uuid" {
   export class Uuid {
