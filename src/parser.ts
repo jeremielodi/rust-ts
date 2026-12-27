@@ -1,5 +1,6 @@
 // Oxc owns TypeScript syntax. Lower only the subset with defined rust-ts semantics.
 import { parseSync, rawTransferSupported, type Comment as OxcComment } from "oxc-parser";
+import { dirname, resolve } from "node:path";
 import type * as O from "oxc-parser";
 import type {
   ArrowExpr, Binding, BindingPattern, Block, ClassDecl, Commented, Contract, EnumDecl, EnumMember, Expr, FieldDecl, InterfaceDecl, SwitchCase, SwitchStmt, UnionDecl, UnionMember,
@@ -25,7 +26,7 @@ export function parse(source: string, file = "input.ts"): Program {
   const error = result.errors[0];
   if (error) throw syntaxError(source, error);
   expandNamespaceImports(result.program);
-  return lowerDestructuring(new Lowering(source, result.comments).program(result.program));
+  return lowerDestructuring(new Lowering(source, result.comments, dirname(resolve(file))).program(result.program));
 }
 
 type Statement = O.Statement | O.Directive;
@@ -276,7 +277,7 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
 class Lowering {
   private comments: SourceComments;
 
-  constructor(private source: string, comments: OxcComment[]) {
+  constructor(private source: string, comments: OxcComment[], private moduleDir: string) {
     this.comments = new SourceComments(source, comments);
   }
 
@@ -331,7 +332,7 @@ class Lowering {
         const bindings = s.specifiers.map(b => {
           // import express from "express", import routes from "./routes": a default export.
           if (b.type === "ImportDefaultSpecifier" && s.importKind !== "type" &&
-              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv", "crypto", "node:crypto", "bcrypt", "jsonwebtoken"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
+              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv", "crypto", "node:crypto", "os", "node:os", "bcrypt", "jsonwebtoken"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
@@ -873,6 +874,7 @@ class Lowering {
       case "Identifier":
         // `undefined`: the missing value of an Option<T> (`T | undefined`).
         if (n.name === "undefined") return { kind: "Identifier", name: "None", pos };
+        if (n.name === "__dirname") return { kind: "Identifier", name: n.name, moduleDir: this.moduleDir, pos };
         return { kind: "Identifier", name: n.name, pos };
       case "ThisExpression": return { kind: "ThisExpr", pos };
       case "TSNonNullExpression":
@@ -917,6 +919,9 @@ class Lowering {
         return { kind: "ArrayExpr", items, pos, endComments: this.comments.take(n.end - 1, items.at(-1)) };
       }
       case "MemberExpression": {
+        if (n.object.type === "MetaProperty" && n.object.meta.name === "import" && !n.computed &&
+            n.property.type === "Identifier" && n.property.name === "dirname")
+          return { kind: "Literal", litKind: "string", value: this.moduleDir, raw: JSON.stringify(this.moduleDir), pos };
         if (n.property.type === "PrivateIdentifier") return unsupported(n);
         // req.user!.id: the optional value is asserted to be set.
         const nonNull = n.object.type === "TSNonNullExpression" && !n.computed;

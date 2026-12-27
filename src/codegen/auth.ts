@@ -6,13 +6,18 @@ import { checkFieldValue, emitExpr, inferType, jsonLiteral, requireJsonType, UNA
 import { BOOL, STRING, UNKNOWN, isInt, isKnown, renderType, type Ty } from "./types.js";
 
 const methods = new Map([
-  ["crypto", ["randomUUID"]], ["node:crypto", ["randomUUID"]], ["uuid", ["v4"]],
+  ["crypto", ["randomUUID", "createHash"]], ["node:crypto", ["randomUUID", "createHash"]], ["uuid", ["v4"]],
   ["jsonwebtoken", ["sign", "verify"]], ["bcrypt", ["hash", "compare", "hashSync", "compareSync"]],
 ]);
 export const authPackages = new Set(methods.keys());
 
 export function lowerAuth(program: Program, imp: ImportDecl): void {
-  const allowed = methods.get(imp.source)!;
+  lowerBuiltinCalls(program, imp, methods.get(imp.source)!, name =>
+    name === "createHash" ? "crypto:createHash" : "auth:" + (name === "v4" || name === "randomUUID" ? "uuid" : name));
+}
+
+export function lowerBuiltinCalls(program: Program, imp: ImportDecl, allowed: string[], internal: (name: string) => string,
+  constants: readonly string[] = []): void {
   const imports = new Map(imp.bindings.filter(b => !b.typeOnly).map(b => [b.local, b.name]));
   function check(name: string, pos: number) {
     if (!allowed.includes(name)) fail("unsupported " + imp.source + " function: " + name, pos, "supported: " + allowed.join(", "));
@@ -27,13 +32,22 @@ export function lowerAuth(program: Program, imp: ImportDecl): void {
       for (const p of locals) scope.delete(p.name);
     }
     const e = node as Expr;
+    if (constants.length) {
+      const key = e.kind === "Identifier" ? scope.get(e.name)
+        : e.kind === "MemberExpr" && e.object.kind === "Identifier" && scope.get(e.object.name) === "default" ? e.property : undefined;
+      if (key && constants.includes(key)) {
+        Object.assign(e, { kind: "Identifier", name: internal(key), object: undefined, property: undefined });
+        return;
+      }
+    }
     if (e.kind === "CallExpr") {
       const c = e.callee;
       const name = c.kind === "Identifier" ? scope.get(c.name)
         : c.kind === "MemberExpr" && c.object.kind === "Identifier" && scope.get(c.object.name) === "default" ? c.property : undefined;
       if (name) {
         check(name, c.pos);
-        e.callee = { kind: "Identifier", name: "auth:" + (name === "v4" || name === "randomUUID" ? "uuid" : name), pos: c.pos };
+        if (constants.includes(name)) fail(name + " is a constant", c.pos);
+        e.callee = { kind: "Identifier", name: internal(name), pos: c.pos };
       }
     }
     if (e.kind === "Identifier" && scope.has(e.name)) fail("call " + e.name + " directly", e.pos);

@@ -178,6 +178,8 @@ export interface RegexExpr {
 }
 
 export interface Identifier {
+  /** Source directory of a CommonJS __dirname reference, unless shadowed. */
+  moduleDir?: string;
   kind: "Identifier";
   name: string;
   pos: number;

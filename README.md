@@ -599,6 +599,24 @@ Les imports nommés de `node:path` et `path` acceptent les alias. Les opération
 
 Les variantes `path.posix` et `path.win32`, le suffixe facultatif de `basename` et les chemins Windows relatifs à un autre lecteur restent hors du sous-ensemble testé.
 
+### Dossier du module, système et empreintes SHA-2
+
+`__dirname` et `import.meta.dirname` donnent le chemin absolu du dossier du fichier TypeScript qui les utilise. Le compilateur inscrit ce chemin dans le binaire pour chaque module. Déplacer l’exécutable ne change donc pas le chemin. Évite ces expressions si le binaire distribué doit rester indépendant des dossiers de la machine de compilation.
+
+Les imports nommés, par défaut et par espace de noms de `node:os` et `os` donnent accès à `platform()`, `arch()`, `type()`, `endianness()`, `homedir()`, `tmpdir()`, `availableParallelism()` et `EOL`. Ces opérations utilisent la bibliothèque standard Rust.
+
+```ts
+import { createHash } from "node:crypto";
+
+const hash = createHash("sha256");
+hash.update("café ");
+console.log(hash.update("🌍").digest("hex"));
+```
+
+`createHash` accepte les algorithmes littéraux `sha224`, `sha256`, `sha384` et `sha512`. Chaque appel à `update` ajoute une chaîne UTF-8 ou un `Buffer` au même calcul. `digest()` renvoie un `Buffer`. Avec `"hex"`, `"base64"` ou `"base64url"`, le résultat est une chaîne. Un nouvel appel à `update` ou `digest` après la finalisation déclenche une erreur que `try/catch` peut intercepter.
+
+Voir [builtins.ts](examples/cli/builtins.ts) et les comparaisons avec Node.js dans [nodeBuiltins.test.ts](tests/nodeBuiltins.test.ts).
+
 ### Lire un fichier UTF-8 et décoder du JSON
 
 Depuis la racine du dépôt, les deux commandes suivantes exécutent le même [compteur de mots](examples/cli/words.ts). Elles affichent `Kinshasa 6` avec [document.json](examples/cli/document.json).

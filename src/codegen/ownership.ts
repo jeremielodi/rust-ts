@@ -7,6 +7,7 @@ import { isSyncType, syncConsumes } from "./sync.js";
 import { isSharedType, refuseSharedChange } from "./shared.js";
 import { consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
 import { analyzeErrors } from "./errors.js";
+import { HASH } from "./nodeBuiltins.js";
 import { callSig, inferType, patternBindingType } from "./expr.js";
 import { patternLeaf } from "./matchPatterns.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
@@ -292,6 +293,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (checking && property === "try") fail("propagation is not allowed in a contract", e.pos);
             const recvTy = inferType(object, ctx);
             if ((object.kind === "Identifier" && object.name === "JSON" && ctx.unbound("JSON") && property === "parse") ||
+                (recvTy.name === HASH.name && (property === "digest" || property === "update")) ||
                 (recvTy.name === RESPONSE.name && property === "json") ||
                 ((recvTy.name === PG_POOL.name || recvTy.name === PG_CLIENT.name) && (property === "query" || property === "connect")))
               failing = ["builtin"];

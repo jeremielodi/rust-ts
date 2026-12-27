@@ -90,6 +90,35 @@ declare module "node:path" {
   export function join(...parts: string[]): string;
 }
 declare module "path" { export * from "node:path"; }
+declare const __dirname: string;
+interface ImportMeta { readonly dirname: string; }
+declare module "node:os" {
+  export const EOL: string;
+  export function platform(): string;
+  export function arch(): string;
+  export function type(): string;
+  export function endianness(): "BE" | "LE";
+  export function homedir(): string;
+  export function tmpdir(): string;
+  export function availableParallelism(): number;
+  const os: { EOL: typeof EOL; platform: typeof platform; arch: typeof arch; type: typeof type;
+    endianness: typeof endianness; homedir: typeof homedir; tmpdir: typeof tmpdir;
+    availableParallelism: typeof availableParallelism };
+  export default os;
+}
+declare module "os" { export * from "node:os"; export { default } from "node:os"; }
+declare module "node:crypto" {
+  export interface Hash {
+    update(data: string | Buffer, encoding?: "utf8" | "utf-8"): Hash;
+    digest(): Buffer;
+    digest(encoding: "hex" | "base64" | "base64url"): string;
+  }
+  export function createHash(algorithm: string): Hash;
+  export function randomUUID(): string;
+  const crypto: { createHash: typeof createHash; randomUUID: typeof randomUUID };
+  export default crypto;
+}
+declare module "crypto" { export * from "node:crypto"; export { default } from "node:crypto"; }
 declare class Buffer {
   private constructor();
   readonly length: number;

@@ -43,6 +43,7 @@ import { emitValueOr, isValueOr, valueOrType } from "./valueOr.js";
 import { emitEnvRead, emitEnvWrite, envType } from "./processEnv.js";
 import { dotenvSig, emitDotenvConfig } from "./dotenv.js";
 import { authSig, emitAuth } from "./auth.js";
+import { builtinSig, emitBuiltin, emitHash, HASH, hashSig, osEol } from "./nodeBuiltins.js";
 import { rustCall, emitRustCall } from "./rustImports.js";
 import { emitSocketCall, socketSig } from "./socketIO.js";
 import { asyncStoreSig, emitAsyncStore } from "./asyncLocal.js";
@@ -188,6 +189,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "Identifier": {
       const v = varOf(e, ctx);
       if (v) return v.ty;
+      if (e.name === "os:EOL" || (e.moduleDir && ctx.unbound(e.name))) return STRING;
       const fn = ctx.fns.get(e.name);
       if (fn) return ty("Fn", ...fn.params.map(p => p.ty), fn.ret);
       return e.name === "None" ? ty("Option", UNKNOWN) : UNKNOWN;
@@ -600,6 +602,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "Identifier": {
       const v = ctx.lookup(e.name);
       if (v) return v.rustName;
+      if (e.name === "os:EOL") return osEol;
+      if (e.moduleDir && ctx.unbound(e.name)) return `String::from(${rustStringLiteral(e.moduleDir)})`;
       if (ctx.fns.get(e.name)?.async) fail("async functions must be called directly with await", e.pos);
       if (ctx.importedFns.get(e.name)?.source === "node:path") fail("call node:path functions directly", e.pos);
       if (ctx.errors.results.has(ctx.fns.get(e.name)!))
@@ -1094,7 +1098,7 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 }
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
-  const auth = authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
+  const auth = builtinSig(e) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1126,6 +1130,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const from = arrayFrom(e, ctx);
   if (from) return { params: [], ret: ty("Vec", iterSource(from, ctx)?.item ?? UNKNOWN) };
   const recvTy = inferType(c.object, ctx);
+  if (recvTy.name === HASH.name) return hashSig(e, c.property);
   if (recvTy.name === RESPONSE.name && c.property === "text") return { async: true, params: [], ret: STRING };
   // The type of response.json() comes from the declaration that receives it.
   if (recvTy.name === RESPONSE.name && c.property === "json") return { async: true, params: [], ret: UNKNOWN };
@@ -1377,7 +1382,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         "only user-defined generic class methods accept type arguments");
     }
   }
-  const auth = emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
+  const auth = emitBuiltin(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   const dropped = emitDrop(e, ctx);
@@ -1591,6 +1596,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     : slice && source.kind === "CallExpr" ? emitSlice(source, emitExpr(slice, ctx), innerOf(objTy), ctx, true)
     : !consumes && c.object.kind === "MemberExpr" && isRecursiveLink(c.object, ctx)
     ? emitMember(c.object, ctx, true) : consumes ? emitOwned(c.object, ctx) : wrap(c.object, ctx, ATOM);
+  if (objTy.name === HASH.name) return emitHash(e, c.property, recv, ctx);
   if (isBytes(objTy) && c.property === "toString") return emitBufferString(e, recv);
   if (objTy.name === "Mutex") return emitMutexCall(e, c, recv, objTy, ctx);
   if (isSyncType(objTy)) return emitSyncCall(e, c, recv, objTy, ctx);
