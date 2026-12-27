@@ -15,6 +15,7 @@ import type { Features } from "./cargo.js";
 import { compileProject } from "./compiler.js";
 import { CompileError } from "./diagnostics.js";
 import { parse } from "./parser.js";
+import { readTwin, twinSignatures } from "./rustTwins.js";
 import type { RuntimeFile } from "./runtimeModules.js";
 
 export interface FolderTools {
@@ -82,7 +83,8 @@ function runs(program: Program): boolean {
 function parsed(path: string): { source: string; program: Program } {
   const source = readFileSync(path, "utf8");
   try {
-    return { source, program: parse(source, path) };
+    // A module with a Rust twin: its signatures only (rustTwins.ts).
+    return { source, program: parse(readTwin(path) ? twinSignatures(source, path) : source, path) };
   } catch (error) {
     if (error instanceof CompileError) error.location ??= { file: path, source };
     throw error;

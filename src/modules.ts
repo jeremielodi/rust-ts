@@ -11,6 +11,7 @@ import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./co
 import { STRING } from "./codegen/types.js";
 import { authPackages, lowerAuth } from "./codegen/auth.js";
 import { importRust } from "./codegen/rustImports.js";
+import { bindTwin, readTwin, twinSignatures, type RustTwin } from "./rustTwins.js";
 import { captureFunction, lowerAsyncStores, lowerStoreCalls } from "./codegen/asyncLocal.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -30,6 +31,8 @@ interface Unit {
   ctx: Ctx;
   deps: Unit[];
   runtimeDeps?: Unit[];
+  /** Its Rust is written by hand, in the .rs file beside it (rustTwins.ts). */
+  twin?: RustTwin;
 }
 
 function atSource<T>(unit: Unit, action: () => T): T {
@@ -176,7 +179,9 @@ export function compileModules(source: string, file: string, program: Program, e
     active.add(path);
     atSource(unit, () => {
       if (!entry) {
-        unit.program = parsed.get(path)?.program ?? parse(text, path);
+        // A module with a Rust twin: rust-ts reads its signatures only (rustTwins.ts).
+        unit.twin = readTwin(path);
+        unit.program = unit.twin ? parse(twinSignatures(text, path), path) : parsed.get(path)?.program ?? parse(text, path);
         // Directory discovery runs each source as an entry point exactly once.
         if (entryTestsOnly) unit.program.body = unit.program.body.filter(s => s.kind !== "FnDecl" || !s.testName);
         const routes = unit.program.imports?.find(i => i.source === "express" && i.bindings.some(b => !b.typeOnly));
@@ -397,6 +402,7 @@ export function compileModules(source: string, file: string, program: Program, e
       testCount += unit.program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
       if (!entry) markLibrary(unit.ctx);
       prepare(unit.program, unit.ctx);
+      if (unit.twin) bindTwin(unit.program, unit.ctx, unit.twin);
       for (const kind of unit.ctx.iterated) ordered.add(kind);
     });
     active.delete(path);
@@ -440,7 +446,9 @@ export function compileModules(source: string, file: string, program: Program, e
   // representations, including collections iterated only in the entry file.
   for (const unit of emission) {
     const library = unit !== root;
-    const code = atSource(unit, () => {
+    // A Rust twin is copied as written (an inline module keeps its lines unindented).
+    const twin = unit.twin && `// Written by hand in ${basename(unit.twin.path)}, the Rust twin of ${basename(unit.path)}.\n${unit.twin.code}`;
+    const code = twin ?? atSource(unit, () => {
       for (const dep of unit.deps) {
         for (const [sig, bounds] of dep.ctx.inferredBounds) unit.ctx.inferredBounds.set(sig, bounds);
       }
@@ -459,7 +467,7 @@ export function compileModules(source: string, file: string, program: Program, e
         modules.push(`#[path = ${JSON.stringify(modulePath(unit.path))}]\nmod ${unit.name};`);
         moduleFiles.push({ source: unit.path, name: unit.name, code: imports + code.trimEnd() + "\n" });
       } else {
-        const body = (imports + code.trimEnd()).split("\n").map(l => l ? "    " + l : "").join("\n");
+        const body = twin ? twin.trimEnd() : (imports + code.trimEnd()).split("\n").map(l => l ? "    " + l : "").join("\n");
         modules.push(`mod ${unit.name} {\n${body}\n}`);
       }
     } else rust = code;
