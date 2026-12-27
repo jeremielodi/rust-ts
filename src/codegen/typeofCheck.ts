@@ -14,6 +14,7 @@ import type { Expr, IfStmt, Literal, Stmt } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { inferType } from "./expr.js";
 import { isKnown, isNumeric, renderType, type Ty } from "./types.js";
+import { isUnionTypeof } from "./primitiveUnions.js";
 
 const EQUALITY = ["===", "!==", "==", "!="];
 
@@ -73,6 +74,8 @@ function hasTypeof(e: Expr): boolean {
  */
 export function typeofRewrite(e: Expr, ctx: Ctx): Expr | undefined {
   if (!hasTypeof(e)) return undefined;
+  // typeof of a union of primitives: a test at run time, like a tag (primitiveUnions.ts).
+  if (isUnionTypeof(e, ctx)) return undefined;
   const operand = typeofOperand(e);
   if (operand) {
     // `typeof x` as a value.

@@ -5,6 +5,7 @@ import { checkDisposableClone, checkUsing, declaresDispose, DISPOSE, emitDropImp
 import { emitViewLet } from "./views.js";
 import { discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
 import { discoverIterators, emitIteratorImpl, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
+import { emitTypeofMatch } from "./primitiveUnions.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
@@ -1718,6 +1719,8 @@ function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keywo
   if (isKnown(t) && t.name !== "bool" && !isTruthyCondition(s.test, ctx)) {
     fail(`the condition must be a boolean, not \`${renderType(t)}\``, s.test.pos, "compare explicitly, e.g. `if (x != 0)`");
   }
+  // if (typeof id === "string") { ... } else { ... } of a union of primitives → match (primitiveUnions.ts).
+  if (emitTypeofMatch(s, ret, out, ctx, keyword, emitBlockBody)) return;
   // `if (s.kind === "circle")` → `if let Shape::Circle { r, .. } = &s`: `s` is narrowed in the branch.
   const test = tagTest(s.test, ctx);
   // `if (user)` where the branch reads `user`: truthiness.ts.

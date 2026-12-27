@@ -10,11 +10,15 @@ import {
 } from "./context.js";
 import { emitExpr, inferType } from "./expr.js";
 import { containsTrait, isCopy, renderType, resolveType, ty } from "./types.js";
+import { copiedVariant, primitiveUnionDisplay, primitiveUnionInfo, typeofAccess } from "./primitiveUnions.js";
 
 // ---------- declarations ----------
 
 /** Resolves the members of a union. Named members must already have their fields (and tags) resolved. */
 export function unionInfo(decl: UnionDecl, ctx: Ctx): UnionInfo {
+  // type Id = string | int; (primitiveUnions.ts)
+  const primitive = primitiveUnionInfo(decl, ctx);
+  if (primitive) return primitive;
   const example = 'type Shape = { kind: "circle"; r: double } | { kind: "rect"; w: double };';
   // Tag candidates of each member: fields with a string literal type.
   const members = decl.members.map(m => {
@@ -94,6 +98,7 @@ export function emitUnion(decl: UnionDecl, ctx: Ctx, comments?: Comment[]): stri
     applyComments(lines, m.after, { pad: "    " });
   });
   lines.push("}");
+  lines.push(...primitiveUnionDisplay(decl, u));
   return lines;
 }
 
@@ -116,6 +121,9 @@ export interface TagAccess {
 
 /** `s.kind`, where `s` is a union and `kind` its tag. */
 export function tagAccess(e: Expr, ctx: Ctx): TagAccess | undefined {
+  // `typeof id` of a union of primitives (primitiveUnions.ts).
+  const typed = typeofAccess(e, ctx);
+  if (typed) return typed;
   if (e.kind !== "MemberExpr") return undefined;
   const t = inferType(e.object, ctx);
   const union = ctx.types.get(t.name)?.unionInfo;
@@ -241,6 +249,11 @@ export function narrowArm(access: TagAccess, variant: VariantInfo, body: Stmt[],
       if (e.kind === "Identifier" && e.name === object.name) used = true;
     });
     if (!used) return { pattern: `${path}(_)` };
+    // A bool or a number of a union of primitives is copied out of the borrowed union (primitiveUnions.ts).
+    if (copiedVariant(variant, mutable, ctx)) {
+      const whole: VarInfo = { rustName: v.rustName, ty: ty(variant.struct), mutable: v.mutable };
+      return { pattern: `&${path}(${v.rustName})`, narrowing: { v, union: access.name, variant, whole, fields: new Map() } };
+    }
     const whole: VarInfo = { rustName: v.rustName, ty: ty(variant.struct), mutable: v.mutable, mode };
     return { pattern: `${path}(${v.rustName})`, narrowing: { v, union: access.name, variant, whole, fields: new Map() } };
   }

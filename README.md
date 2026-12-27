@@ -3194,3 +3194,33 @@ for (const i of new Countdown(3)) console.log(i); // Rust : for i in Countdown::
 - `for...of`, `[...it]` et `Array.from(it)` lisent l'itérateur en place (`it.by_ref()`). Comme en JavaScript, une boucle quittée par `break` laisse les valeurs suivantes pour le lecteur suivant. Une fonction qui lit un itérateur le reçoit en `&mut`.
 - Les contraintes dont `next()` a besoin, comme `T: Clone` pour une classe générique, vont sur l'`impl`.
 - Appeler `it.next()` directement et lire `.value` ou `.done` n'est pas encore pris en charge. Les générateurs `function*` viendront à l'étape suivante.
+
+## Unions de types primitifs et `const enum`
+
+Une union nommée de types primitifs devient une énumération Rust dont chaque variante contient la valeur ([examples/primitiveUnions.ts](examples/primitiveUnions.ts)). `typeof` distingue les variantes, comme en TypeScript.
+
+```ts
+type Key = string | int;
+
+function label(key: Key): string {
+  if (typeof key === "string") return key.toUpperCase();
+  return `#${key}`; // ici, key est un nombre
+}
+```
+
+```rust
+enum Key { String(String), Number(i32) }
+
+fn label(key: &Key) -> String {
+    match key {
+        Key::String(key) => { return key.to_uppercase(); }
+        &Key::Number(key) => { return format!("#{key}"); }
+    }
+}
+```
+
+- Chaque branche d'un test `typeof`, le `else` compris, voit sa variante. Le code qui suit un `if (typeof ...) return ...;` voit l'autre variante.
+- L'union s'affiche comme sa valeur (`impl Display`) : `console.log(key)`, `${key}` et `keys.join(",")` donnent le même texte que Node.js.
+- Une union contient au plus un type de chaque sorte pour `typeof` : `int | double` est refusé, car les deux sont des `number`.
+- L'union doit porter un nom (`type Key = ...`). Les unions de littéraux (`"a" | "b"`) ne sont pas encore prises en charge.
+- Un `const enum` est compilé comme un `enum`.

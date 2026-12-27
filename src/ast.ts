@@ -570,6 +570,8 @@ export interface UnionDecl extends Commented {
 /** A named interface (`ref`) or an inline object type (`fields`, tag field included). */
 export interface UnionMember extends Commented {
   ref?: string;
+  /** `string` of `type Id = string | int;` (primitiveUnions.ts). */
+  primitive?: TypeNode;
   fields?: FieldDecl[];
   /** Comments before the closing `}` of an inline member. */
   endComments?: Comment[];

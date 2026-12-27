@@ -50,7 +50,7 @@ describe("SQL values: errors", () => {
   it.each([
     [program('  let params: (string | int)[] = [];\n  params.push([1]);'), "an SQL parameter is a string, a number, a boolean, a Date or undefined, not `Vec<i32>`"],
     ["function f(x: int | string): void {}\n", "unions of primitive types are not supported yet"],
-    ["type A = int | string;\n", "unions of primitive types are not supported yet"],
+    ['type A = "a" | "b";\n', "unions of primitive types are not supported yet"],
   ])("%s", (source, message) => {
     expect(() => compile(source)).toThrow(message);
   });

@@ -14,6 +14,7 @@ import { tagAccess, tagTest, typeNarrowing, variantOf, withNarrowing } from "./u
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { iteratorMode } from "./classIterators.js";
+import { mergeTypeofExit, typeofBranches } from "./primitiveUnions.js";
 import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
 import { isValueOr } from "./valueOr.js";
@@ -395,6 +396,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       for (let i = 0; i < list.length; i++) {
         // `if (typeof x === "number")`: the branch that runs takes the place of the if (typeofCheck.ts).
         foldTypeofIf(list, i, ctx, typeofRead);
+        // `if (typeof id === "string") return ...;` narrows the code after it (primitiveUnions.ts).
+        mergeTypeofExit(list, i, ctx);
         const s = list[i];
         if (!s) break;
         if (s.kind === "LetDecl" || s.kind === "IfStmt") ctx.following.set(s, list.slice(i + 1));
@@ -520,8 +523,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           visit(s.test);
           {
             const test = tagTest(s.test, ctx);
-            const narrowing = test && !test.negated ? typeNarrowing(test.access.object, test.access, test.variant, ctx) : undefined;
-            branches([() => withNarrowing(narrowing, ctx, () => stmt(s.then)), () => { if (s.else) stmt(s.else); }]);
+            const typed = typeofBranches(s.test, ctx);
+            const narrowing = typed ? typed.then : test && !test.negated ? typeNarrowing(test.access.object, test.access, test.variant, ctx) : undefined;
+            branches([() => withNarrowing(narrowing, ctx, () => stmt(s.then)), () => { if (s.else) withNarrowing(typed?.else, ctx, () => stmt(s.else!)); }]);
           }
           break;
       }

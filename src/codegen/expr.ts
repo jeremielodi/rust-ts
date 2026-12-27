@@ -8,6 +8,7 @@ import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { emitOperatorCall, operatorCallPrecedence } from "./operatorInterfaces.js";
 import { emitIteratorResult, iteratorCollect } from "./classIterators.js";
+import { borrowedUnionArg } from "./primitiveUnions.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
 import { BYTES, DATE, ERROR, isBytes, REGEXP, RESPONSE } from "./types.js";
@@ -1217,6 +1218,9 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
     if (root && a.kind === "Identifier") {
       borrowed.set(root.name, p.mode);
     }
+    // size("abc") where size borrows a union of primitives: &Id::String(...) (primitiveUnions.ts).
+    const union = borrowedUnionArg(a, p.ty, p.mode, ctx);
+    if (union) return union;
     const code = wrap(a, ctx, UNARY, p.ty);
     const mode = a.kind === "Identifier" ? varOf(a, ctx)?.mode : a.kind === "MemberExpr" ? narrowedField(a, ctx)?.mode : undefined;
     if (p.ty.trait) {

@@ -100,7 +100,6 @@ describe("switch: generated Rust", () => {
 
 describe("enums and switch: diagnostics", () => {
   it.each([
-    ["const enum E { A }", /const enum/],
     ['enum E { A = 1, B = "b" }', /mix numbers and strings/],
     ['enum E { A = "a", B }', /invalid TypeScript syntax/],
     ["enum E { A = 1.5 }", /integer/],

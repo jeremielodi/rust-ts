@@ -133,7 +133,7 @@ function typeNode(n: O.TSType): TypeNode {
       }
       if (n.types.some(t => t.type === "TSNullKeyword" || t.type === "TSUndefinedKeyword"))
         return fail(n, "`null` and `undefined` are not allowed in rust-ts", "for a missing value, use Option<T>");
-      if (primitiveUnion(n)) return fail(n, "unions of primitive types are not supported yet", "use an enum, or a union of object types with a tag field");
+      if (primitiveUnion(n)) return fail(n, "unions of primitive types are not supported yet", "declare it with a name: type Id = string | int;");
       return fail(n, "a union type must be declared with a name", 'type Shape = { kind: "circle"; r: double } | { kind: "rect"; w: double };');
     case "TSTypeLiteral": {
       // { [fieldname: string]: Express.Multer.File[] }: the files of upload.fields (expressMulter.ts).
@@ -151,6 +151,13 @@ function typeNode(n: O.TSType): TypeNode {
 export const INDEX_TYPE = "{ [key: string]: T }";
 
 const PRIMITIVES = new Set(["number", "int", "long", "short", "byte", "float", "double", "boolean", "bool", "char", "string"]);
+
+/** `string | int` of a named type: members told apart by typeof (no literal types). */
+function primitiveMembers(n: O.TSUnionType): O.TSType[] | undefined {
+  const ok = n.types.every(t => (t.type.endsWith("Keyword") && !["TSNullKeyword", "TSUndefinedKeyword", "TSVoidKeyword", "TSAnyKeyword", "TSUnknownKeyword", "TSNeverKeyword"].includes(t.type)) ||
+    (t.type === "TSTypeReference" && t.typeName.type === "Identifier" && PRIMITIVES.has(t.typeName.name) && !t.typeArguments));
+  return ok ? n.types : undefined;
+}
 
 /** `int | string`: no tag to tell the members apart. */
 function primitiveUnion(n: O.TSUnionType): boolean {
@@ -518,7 +525,7 @@ class Lowering {
 
   private enumeration(s: O.TSEnumDeclaration): EnumDecl {
     if (s.declare) return unsupported(s);
-    if (s.const) fail(s, "`const enum` is not supported", "write a plain enum");
+    // `const enum` (inlined by TypeScript) is a plain Rust enum, as `enum` is.
     const members: EnumMember[] = [];
     const seen = new Set<string>();
     for (const m of s.body.members) {
@@ -682,6 +689,10 @@ class Lowering {
     const t = s.typeAnnotation;
     if (t.type !== "TSUnionType")
       fail(t, "a type alias must be a union of object types", 'type Shape = { kind: "circle"; r: double } | { kind: "rect"; w: double };');
+    // `type Id = string | int;` → enum Id { String(String), Number(i32) } (primitiveUnions.ts).
+    const primitives = primitiveMembers(t);
+    if (primitives) return { kind: "UnionDecl", name: s.id.name, pos: s.start, exported: false,
+      members: primitives.map(m => ({ primitive: typeNode(m), comments: this.comments.take(m.start), pos: m.start })) };
     if (primitiveUnion(t)) fail(t, "unions of primitive types are not supported yet", "use an enum, or a union of object types with a tag field");
     const members: UnionMember[] = [];
     for (const m of t.types) {

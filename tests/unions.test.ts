@@ -183,7 +183,7 @@ describe("unions: diagnostics", () => {
     ['type A = { kind: "a" } | { kind: "a"; x: int };', /same tag/, undefined],
     ['type A = { kind: "a"; tag: "x" } | { kind: "b"; tag: "y" };', /only have one string literal field/, undefined],
     ['class C { n: int = 0; }\ntype A = C | { kind: "b" };', /must be an interface of fields/, undefined],
-    ["type A = int | string;", /unions of primitive types/, undefined],
+    ['type A = "a" | "b";', /unions of primitive types/, undefined],
     ["function f(x: int | string): void {}", /unions of primitive types/, undefined],
     ["type Id = int;", /must be a union of object types/, undefined],
     ["const p: { x: int } = { x: 1 };", /object type must be declared with a name/, undefined],
