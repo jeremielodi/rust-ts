@@ -167,6 +167,24 @@ interface Option<T> {
   expect(message: string): T;
   isSome(): boolean;
   isNone(): boolean;
+  /** Transforms the value, keeps None. → `.map(|x| ...)` */
+  map<U>(f: (value: T) => U): Option<U>;
+  /** Chains an operation that may give None. → `.and_then(|x| ...)` */
+  andThen<U>(f: (value: T) => Option<U>): Option<U>;
+  /** Keeps the value only when the test passes. → `.filter(|x| ...)` */
+  filter(test: (value: T) => boolean): Option<T>;
+  /** Some(v) becomes Ok(v) and None becomes Err(error). → `.ok_or(error)` */
+  okOr<E>(error: E): Result<T, E>;
+  /** The value, or the result of `f` on None. → `.unwrap_or_else(|| ...)` */
+  unwrapOrElse(f: () => T): T;
+  /** The value, or the default value of its type (0, "", false...). → `.unwrap_or_default()` */
+  unwrapOrDefault(): T;
+  /** This option if it holds a value, otherwise `other`. → `.or(other)` */
+  or(other: Option<T>): Option<T>;
+  /** This option if it holds a value, otherwise the result of `f`. → `.or_else(|| ...)` */
+  orElse(f: () => Option<T>): Option<T>;
+  /** Whether a value is present and passes the test. → `.as_ref().is_some_and(|x| ...)` */
+  isSomeAnd(test: (value: T) => boolean): boolean;
 }
 
 /** Success (`Ok(v)`) or failure (`Err(e)`). → Rust `Result<T, E>` */
@@ -182,6 +200,30 @@ interface Result<T, E> {
   expect(message: string): T;
   isOk(): boolean;
   isErr(): boolean;
+  /** Transforms the value, keeps the error. → `.map(|v| ...)` */
+  map<U>(f: (value: T) => U): Result<U, E>;
+  /** Transforms the error, keeps the value. → `.map_err(|e| ...)` */
+  mapErr<F>(f: (error: E) => F): Result<T, F>;
+  /** Chains an operation that may fail with the same error type. → `.and_then(|v| ...)` */
+  andThen<U>(f: (value: T) => Result<U, E>): Result<U, E>;
+  /** Recovers from the error with another Result. → `.or_else(|e| ...)` */
+  orElse<F>(f: (error: E) => Result<T, F>): Result<T, F>;
+  /** Ok(v) becomes Some(v), Err becomes None. → `.ok()` */
+  ok(): Option<T>;
+  /** Err(e) becomes Some(e), Ok becomes None. → `.err()` */
+  err(): Option<E>;
+  /** The value, or the result of `f` on the error. → `.unwrap_or_else(|e| ...)` */
+  unwrapOrElse(f: (error: E) => T): T;
+  /** The value, or the default value of its type. → `.unwrap_or_default()` */
+  unwrapOrDefault(): T;
+  /** The error, or abort the program on Ok. → `.unwrap_err()` */
+  unwrapErr(): E;
+  /** The error, or abort the program with this message on Ok. → `.expect_err(msg)` */
+  expectErr(message: string): E;
+  /** Whether this is Ok with a value that passes the test. → `.as_ref().is_ok_and(|v| ...)` */
+  isOkAnd(test: (value: T) => boolean): boolean;
+  /** Whether this is Err with an error that passes the test. → `.as_ref().is_err_and(|e| ...)` */
+  isErrAnd(test: (error: E) => boolean): boolean;
 }
 
 declare function Some<T>(value: T): Option<T>;

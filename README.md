@@ -1482,7 +1482,7 @@ Une construction reconnue par Oxc doit encore avoir une traduction Rust pour êt
 - Types précis via [prelude/rust-ts.d.ts](prelude/rust-ts.d.ts) : `int` (= `number`, i32), `long`, `double`, `float`, `i64`, `u8`...
 - `let` = modifiable, `const` = immuable ; `export` = public ; `function main(): int` = code de sortie.
 - Le compilateur refuse `null`, `any` et l’héritage de classes. `undefined` est la valeur absente d’une `Option` : `T | undefined` s’écrit comme en TypeScript (voir [Valeurs optionnelles](#valeurs-optionnelles)), et `undefined` saute aussi un argument facultatif ou doté d’une valeur par défaut.
-- `Option` / `Result` (`Some`, `None`, `Ok`, `Err`), `match(valeur, { Ok: (v) => ..., Err: (e) => ... })`, propagation `f().try()` (→ `?`).
+- `Option` / `Result` (`Some`, `None`, `Ok`, `Err`), `match(valeur, { Ok: (v) => ..., Err: (e) => ... })`, propagation `f().try()` (→ `?`) et les méthodes `map`, `andThen`, `okOr`, `mapErr`... (voir [Option et Result](#option-et-result)).
 - Les commentaires du `.ts` sont conservés dans le `.rs` (`/** */` reste un commentaire de doc sur les fonctions, structs, champs et méthodes).
 - Une interface de champs produit une structure. Une interface de méthodes produit un trait que les classes déclarent avec `implements`. Le compilateur vérifie les signatures et les accès aux membres privés.
 
@@ -1706,6 +1706,49 @@ Dans le `catch`, `(e as Error).message`, `e.name`, `String(e)` (`"RangeError: ..
 En Rust, un bloc `try` devient un bloc étiqueté (`'try_1: { ... }`) que l'erreur quitte avec `break`. Seules les fonctions dont les erreurs peuvent atteindre un `try` changent : elles renvoient `Result<T, RustTsError>`, et `?` transmet leurs erreurs. Les autres fonctions, et les programmes sans `try`, restent identiques. Hors d'un `try`, une erreur arrête le programme comme avant (un `panic!` pour `throw`, `error: ...` et le code 1 pour JSON, fichiers, fetch et pg).
 
 Limites, signalées à la compilation : une erreur levée dans un callback (`xs.map(x => ...)`, `forEach`) ou par une méthode ne peut pas encore atteindre un `try` situé hors du callback ou de la méthode. Un `try` à l'intérieur du callback ou de la méthode fonctionne. `break` et `continue` sont refusés dans un `try` avec `finally`, et `return` dans un bloc `finally`. Une fonction exportée ne peut pas transmettre ses erreurs à un `try`. Un JSON valide mais d'une autre forme que le type déclaré donne une `TypeError`, là où Node.js renvoie la valeur sans vérifier. Voir [config.ts](examples/cli/config.ts), comparé à Node.js dans `tests/errors.test.ts`.
+
+### Option et Result
+
+En plus de `try`, `unwrap`, `unwrapOr`, `expect` et des tests `isSome` / `isOk`, une `Option` et un `Result` proposent les méthodes de Rust, avec leur nom en camelCase :
+
+| Type | Méthodes |
+|------|----------|
+| `Option<T>` | `map`, `andThen`, `filter`, `okOr`, `unwrapOrElse`, `unwrapOrDefault`, `or`, `orElse`, `isSomeAnd` |
+| `Result<T, E>` | `map`, `mapErr`, `andThen`, `orElse`, `ok`, `err`, `unwrapOrElse`, `unwrapOrDefault`, `unwrapErr`, `expectErr`, `isOkAnd`, `isErrAnd` |
+
+```ts
+const name = setting("name");                      // Option<string>
+console.log(name.map(text => text.length).unwrapOr(0));
+console.log(Some(12).andThen(n => half(n)).unwrapOrDefault());
+
+const broken = parsePort("eighty");                // Result<int, string>
+console.log(broken.mapErr(error => error.length).unwrapErr());
+console.log(broken.orElse(error => parsePort("80")).unwrap());
+```
+
+Comme en Rust, ces méthodes consomment la valeur. Si tu la réutilises ensuite, rust-ts la clone, comme pour `unwrap`. Pour une `Option` relue plus loin, `map` et `andThen` lisent la valeur avec `as_ref()` au lieu de la cloner. `isSomeAnd`, `isOkAnd` et `isErrAnd` passent toujours par `as_ref()`. Avec un littéral, `okOr("missing")` devient `ok_or_else(|| String::from("missing"))` : la chaîne n’est construite que si la valeur manque. Les fonctions fléchées suivent les règles des callbacks de tableaux : dans un bloc, seule la dernière ligne peut contenir un `return`.
+
+#### Convertir les erreurs propagées
+
+`.try()` exige en principe que l’erreur ait le type d’erreur de la fonction. Une classe d’erreur peut accepter un autre type si elle déclare `static from(e: Autre): MaClasse`. rust-ts génère alors `impl From<Autre> for MaClasse`, que `?` utilise comme en Rust.
+
+```ts
+class ConfigError {
+  message: string;
+  constructor(message: string) { this.message = message; }
+  static from(reason: string): ConfigError {
+    return new ConfigError("config: " + reason);
+  }
+}
+
+function port(key: string): Result<int, ConfigError> {
+  const text = setting(key).okOr("missing " + key).try(); // Result<string, string>
+  const value = parsePort(text).try();                     // Result<int, string>
+  return Ok(value);
+}
+```
+
+Pour convertir une `Option` dans une fonction qui renvoie un `Result`, utilise `okOr(erreur).try()`. Dans l’autre sens, utilise `ok().try()`. Lance [optionResult.ts](examples/optionResult.ts) avec `rust-ts run examples/optionResult.ts`. Ces exemples ne tournent pas sous Node.js, qui ne connaît pas `Option` ni `Result`.
 
 ### Opérateurs
 

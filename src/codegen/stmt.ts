@@ -2,6 +2,7 @@ import { checkTraits } from "./traits.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
+import { emitFromImpl } from "./wrapperMethods.js";
 import { analyzeOwnership } from "./ownership.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
@@ -1938,6 +1939,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
     out.dedent();
     out.line("}");
   }
+  out.lines.push(...emitFromImpl(s, ctx));
   ctx.currentClass = undefined;
   return out.lines;
 }

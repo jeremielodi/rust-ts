@@ -1,6 +1,7 @@
 import { unifyTraits } from "./traits.js";
 import { enterGenerics, leaveGenerics } from "./generics.js";
 import type { CallExpr, Expr, Program, Stmt, TryStmt } from "../ast.js";
+import { wrapperConsumes } from "./wrapperMethods.js";
 import { consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
 import { analyzeErrors } from "./errors.js";
 import { callSig, inferType, patternBindingType } from "./expr.js";
@@ -285,7 +286,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const mut = fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex") ||
               (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property);
             // Joining a thread consumes its handle.
-            const consumes = consumingMethods.has(property) || (property === "join" && recvTy.name === "JoinHandle") ||
+            const consumes = consumingMethods.has(property) || wrapperConsumes(recvTy, property) || (property === "join" && recvTy.name === "JoinHandle") ||
               (property === "release" && recvTy.name === PG_CLIENT.name);
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }

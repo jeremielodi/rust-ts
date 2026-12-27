@@ -42,6 +42,7 @@ import { emitNumberParse, numberParseSig } from "./numberParse.js";
 import { isRecord, emitDelete, emitIn, emitKeyCount, emitObjectCall, emitRecordLiteral, emitRecordRead, emitRecordWrite, objectSig, recordReadType } from "./records.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
+import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
 import { emitPatternDefault, patternDefaultType } from "./patterns.js";
@@ -1093,6 +1094,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
       return { params: [], ret: ty("Vec", result) };
     }
   }
+  const combinator = recvTy.name === "Option" || recvTy.name === "Result" ? wrapperMethodType(e, c, recvTy, ctx) : undefined;
+  if (combinator) return { params: [], ret: combinator };
   const wrapper = WRAPPER_METHODS[c.property];
   if (wrapper && (recvTy.name === "Option" || recvTy.name === "Result")) {
     return { params: [], ret: wrapper.ret(recvTy) };
@@ -1503,7 +1506,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
   checkChaining(c, ctx);
   const objTy = c.object.kind === "ThisExpr" ? (ctx.currentClass ? ty(ctx.currentClass.name) : UNKNOWN) : inferType(c.object, ctx);
   if (c.object.kind === "ThisExpr" && ctx.ctorLocals) fail("calling a method in the constructor is not supported", c.pos);
-  const consumes = ["Option", "Result"].includes(objTy.name) && consumingMethods.has(c.property);
+  const consumes = ["Option", "Result"].includes(objTy.name) && consumingMethods.has(c.property) || wrapperConsumes(objTy, c.property);
   const source = c.object;
   const fused = source.kind === "CallExpr" && pureStage(e, ctx) && pureStage(source, ctx);
   const slice = objTy.name === "Vec" && source.kind === "CallExpr" && source.callee.kind === "MemberExpr" &&
@@ -1539,7 +1542,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     }
   }
 
-  if (objTy.name === "Option" || objTy.name === "Result") return emitWrapperMethod(e, c, objTy, recv, ctx);
+  if (objTy.name === "Option" || objTy.name === "Result") return emitWrapperMethod(e, c, objTy, recv, ctx, expected);
   if (c.property === "try") {
     fail("`.try()` applies to an `Option` or `Result` value", c.pos, isKnown(objTy) ? `here the value has type \`${renderType(objTy)}\`` : undefined);
   }
@@ -2034,9 +2037,11 @@ function emitConstructor(name: "Some" | "Ok" | "Err", e: CallExpr, ctx: Ctx, exp
   return `${name}(${emitOwned(arg, ctx, inner && isKnown(inner) ? inner : undefined)})`;
 }
 
-function emitWrapperMethod(e: CallExpr, c: MemberExpr, t: Ty, recv: string, ctx: Ctx): string {
+function emitWrapperMethod(e: CallExpr, c: MemberExpr, t: Ty, recv: string, ctx: Ctx, expected?: Ty): string {
+  const combinator = emitWrapperExtra(e, c, t, recv, ctx, expected);
+  if (combinator !== undefined) return combinator;
   const m = WRAPPER_METHODS[c.property];
-  const known = Object.keys(WRAPPER_METHODS).filter((k) => !WRAPPER_METHODS[k]?.only || WRAPPER_METHODS[k]?.only === t.name);
+  const known = [...Object.keys(WRAPPER_METHODS).filter((k) => !WRAPPER_METHODS[k]?.only || WRAPPER_METHODS[k]?.only === t.name), ...wrapperMethodNames(t)];
   if (!m) fail(`\`${t.name}\` has no method \`${c.property}\` in rust-ts`, c.pos, `available methods: ${known.join(", ")}, or match(...)`);
   if (m.only && m.only !== t.name) fail(`\`${c.property}\` only exists on \`${m.only}\`, not on \`${t.name}\``, c.pos, `available methods: ${known.join(", ")}`);
   const arity = c.property === "unwrapOr" || c.property === "expect" ? 1 : 0;
@@ -2071,7 +2076,7 @@ function checkTry(t: Ty, pos: number, ctx: Ctx): void {
     if (ret.name !== "Result") fail(`\`.try()\` on a Result requires \`${fn}\` to return a Result`, pos, `${fn} returns \`${renderType(ret)}\`: ${alt}`);
     const errHere = innerOf(t, 1);
     const errFn = innerOf(ret, 1);
-    if (isKnown(errHere) && isKnown(errFn) && renderType(errHere) !== renderType(errFn)) {
+    if (isKnown(errHere) && isKnown(errFn) && renderType(errHere) !== renderType(errFn) && !convertsError(errHere, errFn, ctx)) {
       fail(`mismatched error type: \`${renderType(errHere)}\` propagated in a function that returns \`${renderType(errFn)}\` errors`, pos,
         "use the same error type, or convert the error with match(...)");
     }
@@ -2119,7 +2124,7 @@ function matchResultType(e: MatchExpr, ctx: Ctx): Ty {
   return types.find(fullyKnown) ?? types.find(isKnown) ?? UNKNOWN;
 }
 
-function usesName(body: Expr | Block, name: string): boolean {
+export function usesName(body: Expr | Block, name: string): boolean {
   let used = false;
   forEachExpr(body.kind === "Block" ? body : [{ kind: "ExprStmt", expr: body, pos: 0 }], (x) => {
     if (x.kind === "Identifier" && x.name === name) used = true;
