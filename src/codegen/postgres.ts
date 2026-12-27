@@ -14,6 +14,30 @@ export const isPg = (t: Ty) => t.name === PG_POOL.name || t.name === PG_CLIENT.n
 /** What a statement returns, read from its SQL text. */
 type Command = "rows" | "count" | "none";
 
+/** pg's type registry is shared by every pool. Only unconditional startup
+ * registration can be lowered to a program-wide decoding choice. */
+export function lowerPgDateParser(program: Program, local: string, named: boolean): boolean {
+  const registry = (e: Expr): boolean => named
+    ? e.kind === "Identifier" && e.name === local
+    : e.kind === "MemberExpr" && e.property === "types" && e.object.kind === "Identifier" && e.object.name === local;
+  let enabled = false;
+  program.body = program.body.filter(stmt => {
+    if (stmt.kind !== "ExprStmt" || stmt.expr.kind !== "CallExpr") return true;
+    const { callee, args } = stmt.expr;
+    if (callee.kind !== "MemberExpr" || callee.property !== "setTypeParser" || !registry(callee.object)) return true;
+    const [oid, fn] = args;
+    const date = (oid?.kind === "Literal" && oid.value === 1082) ||
+      (oid?.kind === "MemberExpr" && oid.property === "DATE" && oid.object.kind === "MemberExpr" &&
+        oid.object.property === "builtins" && registry(oid.object.object));
+    if (!date || args.length !== 2 || fn?.kind !== "ArrowExpr" || fn.async || fn.params.length !== 1 ||
+        fn.body.kind !== "Identifier" || fn.body.name !== fn.params[0]!.name || fn.params[0]!.rest || fn.params[0]!.pattern)
+      fail("only the identity parser for PostgreSQL DATE is supported", stmt.pos, "types.setTypeParser(types.builtins.DATE, value => value)");
+    enabled = true;
+    return false;
+  });
+  return enabled;
+}
+
 /**
  * Renames `pg.Pool`, `pg.PoolClient` and `pg.QueryResult` (types and `new`) for the
  * local name of the import, and refuses the rest of the package.
@@ -36,6 +60,28 @@ export function lowerPg(program: Program, local: string, pos: number): void {
     for (const [key, value] of Object.entries(node)) if (key !== "comments" && key !== "after") visit(value);
   };
   visit(program.body);
+  // SQLx installs its health check when constructing the pool. Fold an
+  // immediately following registration before any connection can be used.
+  function listeners(body: Program["body"]): void {
+    for (let i = 0; i < body.length; i++) {
+      const decl = body[i]!;
+      if (decl.kind === "FnDecl") listeners(decl.body.body);
+      const next = body[i + 1];
+      if (decl.kind !== "LetDecl" || decl.init?.kind !== "NewExpr" || !isPgNew(decl.init) ||
+          next?.kind !== "ExprStmt" || next.expr.kind !== "CallExpr") continue;
+      const { callee, args } = next.expr;
+      if (callee.kind !== "MemberExpr" || callee.property !== "on" || callee.object.kind !== "Identifier" ||
+          callee.object.name !== decl.name) continue;
+      const [event, handler] = args;
+      if (event?.kind !== "Literal" || event.value !== "error" || args.length !== 2 ||
+          handler?.kind !== "ArrowExpr" || handler.async || handler.params.length > 1 ||
+          handler.params.some(p => p.rest || p.pattern || p.defaultValue))
+        fail('expected pool.on("error", err => { ... }) directly after creating the pool', next.pos);
+      decl.init.pgIdleError = handler;
+      body.splice(i + 1, 1);
+    }
+  }
+  listeners(program.body);
   for (const s of program.body) {
     const body = s.kind === "FnDecl" ? s.body : s.kind === "ClassDecl" ? undefined : { kind: "Block" as const, body: [s], pos: s.pos };
     if (body) forEachExpr(body, e => {
@@ -48,14 +94,75 @@ export function isPgNew(e: NewExpr): boolean {
   return e.className === "pg:Pool";
 }
 
-/** `new pg.Pool({ connectionString: url })` → a lazy pool, as pg connects on the first query. */
-export function emitPgNew(e: NewExpr, ctx: Ctx, emitStr: (e: Expr) => string): string {
+export function pgListener(e: NewExpr, ctx: Ctx, emit: (arrow: NonNullable<NewExpr["pgIdleError"]>) => string): string | undefined {
+  const listener = e.pgIdleError;
+  if (!listener) return;
+  forEachExpr([{ kind: "ExprStmt", expr: listener, pos: listener.pos }], value => {
+    if (value.kind === "Identifier" && value.name !== listener.params[0]?.name && ctx.lookup(value.name))
+      fail("a pool error listener cannot capture " + value.name, value.pos, "pass the error to a standalone function");
+  });
+  return emit(listener);
+}
+
+/** Evaluate options in source order before splitting connection and pool settings. */
+export function emitPgNew(e: NewExpr, ctx: Ctx, infer: (e: Expr) => Ty, emitStr: (e: Expr) => string, emit: (e: Expr) => string, listener?: string): string {
   const [config] = e.args;
-  const field = config?.kind === "ObjectExpr" && config.fields.length === 1 && config.fields[0]!.name === "connectionString"
-    ? config.fields[0]!.value : undefined;
-  if (e.args.length !== 1 || !field) fail("expected new pg.Pool({ connectionString: url })", e.pos, "other pool options are not supported yet");
+  if (e.args.length > 1 || (config && config.kind !== "ObjectExpr"))
+    fail("expected new pg.Pool() or a pool options object", e.pos);
   ctx.features.add("postgres");
-  return `crate::rust_ts_pg_pool(${emitStr(field)})`;
+  const fields = config?.fields ?? [];
+  const names = new Set<string>();
+  const bindings: string[] = [];
+  const args: string[] = [];
+  let pool = "sqlx::postgres::PgPoolOptions::new()";
+  let connection = "sqlx::postgres::PgConnectOptions::new()";
+  let hasConnectionFields = false;
+  for (const { name, value, pos } of fields) {
+    if (names.has(name)) fail(`duplicate pg.Pool option: ${name}`, pos);
+    names.add(name);
+    const arg = "pg_" + name.replace(/[A-Z]/g, ch => "_" + ch.toLowerCase());
+    bindings.push(arg);
+    const t = infer(value);
+    if (["port", "max", "idleTimeoutMillis", "connectionTimeoutMillis"].includes(name)) {
+      if (!isInt(t) && !isFloat(t)) fail(`pg.Pool option ${name} must be a number`, value.pos);
+      const min = name === "port" || name === "max" ? 1 : 0;
+      const max = name === "port" ? 65535 : 2147483647;
+      if (value.kind === "Literal" && typeof value.value === "number" &&
+          (!Number.isInteger(value.value) || value.value < min || value.value > max))
+        fail(`pg.Pool option ${name} must be an integer from ${min} to ${max}`, value.pos);
+      args.push(`crate::rust_ts_pg_number("${name}", (${emit(value)}) as f64, ${min}, ${max})`);
+      if (name === "port") {
+        hasConnectionFields = true;
+        connection += `.port(${arg} as u16)`;
+      } else if (name === "max") pool += `.max_connections(${arg})`;
+      else if (name === "idleTimeoutMillis")
+        pool += `.idle_timeout((${arg} != 0).then(|| std::time::Duration::from_millis(${arg} as u64)))`;
+      else pool += `.acquire_timeout(std::time::Duration::from_millis(if ${arg} == 0 { 2147483647 } else { ${arg} as u64 }))`;
+    } else if (["host", "user", "password", "database", "application_name", "connectionString"].includes(name)) {
+      if (!isString(t)) fail(`pg.Pool option ${name} must be a string`, value.pos);
+      if (name === "connectionString" && fields.length === 1 && !listener) return `crate::rust_ts_pg_pool(${emitStr(value)})`;
+      args.push(emitStr(value));
+      if (name === "connectionString") connection = arg;
+      else {
+        hasConnectionFields = true;
+        connection += `.${name === "user" ? "username" : name}(${arg})`;
+      }
+    } else fail(`unsupported pg.Pool option: ${name}`, pos);
+  }
+  if (names.has("connectionString") && hasConnectionFields)
+    fail("use either connectionString or individual connection fields", e.pos);
+  if (!names.has("max")) pool += ".max_connections(10)";
+  if (!names.has("idleTimeoutMillis")) pool += ".idle_timeout(std::time::Duration::from_secs(10))";
+  if (listener) pool = `crate::rust_ts_pg_monitor(${pool}, ${listener})`;
+  const build = names.has("connectionString")
+    ? `crate::rust_ts_pg_url_pool(${pool}, ${connection})` : `${pool}.connect_lazy_with(${connection})`;
+  if (!args.length) return build;
+  return `{
+    let (${bindings.join(", ")},) = (
+        ${args.join(",\n        ")},
+    );
+    ${build}
+}`;
 }
 
 export function pgCallSig(recvTy: Ty, property: string, pos: number): FnSig | undefined {
@@ -110,25 +217,39 @@ export function emitPgCall(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx, x: 
     return `crate::rust_ts_pg_connect(${x.receiver(c.object)}).await`;
   }
   const [sql, params] = e.args;
-  if (!sql || e.args.length > 2 || sql.kind !== "Literal" || typeof sql.value !== "string")
-    fail("the SQL text of a query must be a string literal", sql?.pos ?? e.pos, 'pass values as parameters: query("... WHERE id = $1", [id])');
-  if (params && params.kind !== "ArrayExpr") fail("pass the query parameters as an array literal", params.pos, "[id, name]");
-  const { kind, multiple } = command(sql.value);
+  if (!sql || e.args.length > 2 || !isString(x.inferType(sql)))
+    fail("expected query(sql, params?) with a string SQL text", sql?.pos ?? e.pos);
+  const literal = sql.kind === "Literal" && typeof sql.value === "string" ? sql.value : undefined;
+  const array = params && params.kind !== "ArrayExpr" ? params : undefined;
+  const { kind, multiple } = literal === undefined ? { kind: "dynamic", multiple: false } : command(literal);
   const values = params?.kind === "ArrayExpr" ? params.items.map(item => item.value) : [];
   if (multiple && values.length) fail("a query with parameters runs a single statement", sql.pos, "split it into several queries");
-  const count = (sql.value.match(/\$\d+/g) ?? []).reduce((max, p) => Math.max(max, Number(p.slice(1))), 0);
-  if (count !== values.length) fail(`this query uses ${count} parameter(s), ${values.length} given`, (params ?? sql).pos);
+  if (literal !== undefined && !array) {
+    const count = (literal.match(/\$\d+/g) ?? []).reduce((max, p) => Math.max(max, Number(p.slice(1))), 0);
+    if (count !== values.length) fail(`this query uses ${count} parameter(s), ${values.length} given`, (params ?? sql).pos);
+  }
   ctx.features.add("postgres");
   const executor = client ? `${x.emitExpr(c.object)}.as_mut()` : x.receiver(c.object);
-  const text = JSON.stringify(sql.value).replace(/\\u([0-9a-f]{4})/g, "\\u{$1}");
+  const text = literal === undefined ? `&*(${x.emitExpr(sql)})` : JSON.stringify(literal).replace(/\\u([0-9a-f]{4})/g, "\\u{$1}");
   // In a try block, the error of the query goes to the catch block.
   const caught = catches(e, ctx);
-  const result = (method: "rows" | "count", run: string) => caught
+  const result = (method: "rows" | "count" | "dynamic", run: string) => caught
     ? propagate(`crate::RustTsPgResult::try_${method}(${run})`, e, ctx) : `crate::RustTsPgResult::${method}(${run})`;
   // Without parameters, pg uses the simple protocol: several statements are allowed.
-  if (!values.length && kind !== "rows") return result("count", `sqlx::raw_sql(${text}).execute(${executor}).await`);
+  if (!array && !values.length && literal !== undefined && kind !== "rows") return result("count", `sqlx::raw_sql(${text}).execute(${executor}).await`);
   const binds = values.map(v => `.bind(${bindValue(v, ctx, x)})`).join("");
-  const query = `sqlx::query(${text})${binds}`;
+  let query = `sqlx::query(${text})${binds}`;
+  if (array) {
+    const t = x.inferType(array);
+    const elem = t.name === "Vec" && t.args[0];
+    const base = elem && elem.name === "Option" ? elem.args[0] : elem;
+    if (!base || !(isString(base) || isInt(base) || isFloat(base) || base.name === "bool" || base.name === DATE.name))
+      fail("expected an array of SQL parameters", array.pos);
+    // Evaluate SQL before the array, borrowing the values until the await.
+    query = `match (${query}, &(${x.emitExpr(array)})) { (query, values) => values.iter().fold(query, |q, value| q.bind(value)) }`;
+  }
+  if (literal === undefined)
+    return result("dynamic", `crate::RustTsPgResult::collect(${query}, ${executor}).await`);
   return kind === "rows" ? result("rows", `${query}.fetch_all(${executor}).await`)
     : result("count", `${query}.execute(${executor}).await`);
 }
@@ -174,15 +295,44 @@ export function isRowsAccess(e: Expr, inferType: (e: Expr) => Ty): e is MemberEx
 
 export function pgResultMember(property: string, pos: number): Ty {
   if (property === "rowCount") return I32;
-  if (property === "rows") return ty("_");
+  if (property === "rows") return ty("Vec", ty("serde_json::Value"));
   return fail(`result.${property} is not supported yet`, pos, "supported: result.rows as User[] and result.rowCount");
 }
 
 // Errors end the program like an unhandled rejection in Node.js.
 export const pgRuntime = `
 #[allow(dead_code)]
+pub fn rust_ts_pg_monitor(pool: sqlx::postgres::PgPoolOptions, report: fn(&super::error::RustTsError)) -> sqlx::postgres::PgPoolOptions {
+    // Replace SQLx's silent checkout ping with one that reports the failure.
+    pool.test_before_acquire(false).before_acquire(move |connection, _| Box::pin(async move {
+        use sqlx::Connection;
+        match connection.ping().await {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                report(&pg_error(error));
+                Ok(false)
+            }
+        }
+    }))
+}
+
+#[allow(dead_code)]
 pub fn rust_ts_pg_pool(url: &str) -> sqlx::PgPool {
-    sqlx::postgres::PgPoolOptions::new().max_connections(10).connect_lazy(url).unwrap_or_else(|error| {
+    rust_ts_pg_url_pool(sqlx::postgres::PgPoolOptions::new().max_connections(10).idle_timeout(std::time::Duration::from_secs(10)), url)
+}
+
+#[allow(dead_code)]
+pub fn rust_ts_pg_number(name: &str, value: f64, min: u32, max: u32) -> u32 {
+    if value.fract() != 0.0 || value < min as f64 || value > max as f64 {
+        eprintln!("error: pg.Pool option {name} must be an integer from {min} to {max}");
+        std::process::exit(1)
+    }
+    value as u32
+}
+
+#[allow(dead_code)]
+pub fn rust_ts_pg_url_pool(pool: sqlx::postgres::PgPoolOptions, url: &str) -> sqlx::PgPool {
+    pool.connect_lazy(url).unwrap_or_else(|error| {
         eprintln!("error: {error}");
         std::process::exit(1)
     })
@@ -216,6 +366,33 @@ pub struct RustTsPgResult {
 
 #[allow(dead_code)]
 impl RustTsPgResult {
+    // A computed statement can return rows, an affected count, or both.
+    pub async fn collect<'q, 'c>(
+        query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
+        executor: impl sqlx::Executor<'c, Database = sqlx::Postgres>,
+    ) -> Result<Self, sqlx::Error> {
+        let mut stream = executor.fetch_many(query);
+        let mut result = Self { rows: Vec::new(), row_count: 0 };
+        while let Some(event) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            match event? {
+                sqlx::Either::Left(done) => result.row_count = done.rows_affected() as i32,
+                sqlx::Either::Right(row) => result.rows.push(row),
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn try_dynamic(result: Result<Self, sqlx::Error>) -> Result<Self, super::error::RustTsError> {
+        result.map_err(pg_error)
+    }
+
+    pub fn dynamic(result: Result<Self, sqlx::Error>) -> Self {
+        result.unwrap_or_else(|error| {
+            eprintln!("error: {error}");
+            std::process::exit(1)
+        })
+    }
+
     pub fn rows(result: Result<Vec<sqlx::postgres::PgRow>, sqlx::Error>) -> Self {
         let rows = result.unwrap_or_else(|error| {
             eprintln!("error: {error}");

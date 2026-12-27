@@ -238,6 +238,7 @@ export interface CallExpr {
 /** `new Point(1, 2)` → `Point::new(1, 2)` */
 export interface NewExpr {
   kind: "NewExpr";
+  pgIdleError?: ArrowExpr;
   className: string;
   /** `new Map<string, int>()` → [string, int] */
   typeArgs?: TypeNode[];

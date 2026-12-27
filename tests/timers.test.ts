@@ -151,6 +151,34 @@ describe.skipIf(!hasRustc())("timers: Node and native", () => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
+  it("captures the store when scheduling a timer and restores it for async callbacks", async () => {
+    const file = join(dir, "trace-timers.ts");
+    writeFileSync(file, `
+import { AsyncLocalStorage } from "node:async_hooks";
+const trace = new AsyncLocalStorage<string>();
+function current(): string {
+  return trace.getStore() ?? "outside";
+}
+trace.run("first", () => {
+  setTimeout(async () => {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    console.log("async", current());
+  }, 10);
+});
+trace.run("second", () => {
+  setTimeout(() => console.log("sync", current()), 10);
+});
+console.log("main", current());
+`);
+    const build = await run(process.execPath, ["--import", "tsx", "src/index.ts", "build", file, "--dev", "-o", exe("trace")]);
+    expect(build.stderr).not.toMatch(/warning/);
+    const node = await run(process.execPath, ["--import", "tsx", file]);
+    const native = await run(exe("trace"), [], { timeout: 10000 });
+    const lines = (text: string) => text.trim().split(/\r?\n/).sort();
+    expect(lines(native.stdout)).toEqual(lines(node.stdout));
+    expect(lines(native.stdout)).toEqual(["async first", "main outside", "sync second"]);
+  }, 600000);
+
   it("prints what Node.js prints, and ends when the timers are done", async () => {
     const node = await run(process.execPath, ["--import", "tsx", "examples/timers.ts"]);
     const started = Date.now();

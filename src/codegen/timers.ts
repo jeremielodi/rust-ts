@@ -234,6 +234,8 @@ function emitSetter(e: CallExpr, name: string, handle: string | undefined, ctx: 
 /** Rust support code: the timers of the program, and the wait for them at the end of `main`. */
 export function timersRuntime(rust: string): string | undefined {
   if (!/\bRustTsTimer\b/.test(rust)) return undefined;
+  const capture = (indent: string) => rust.includes("fn rust_ts_capture_stores<")
+    ? "\n" + indent + "let work = crate::rust_ts_capture_stores(work);" : "";
   return `/** A timer of setTimeout or setInterval, found again by clearTimeout, clearInterval and unref. */
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RustTsTimer(u64);
@@ -264,7 +266,7 @@ impl RustTsTimers {
 }
 
 /** Runs an async callback to its end; the program waits for it, as Node.js waits for its work. */
-fn rust_ts_hold(work: impl std::future::Future<Output = ()> + Send + 'static) {
+fn rust_ts_hold(work: impl std::future::Future<Output = ()> + Send + 'static) {${capture("    ")}
     rust_ts_timers().held += 1;
     tokio::spawn(async move {
         work.await;
@@ -281,7 +283,7 @@ impl RustTsTimer {
         RustTsTimer(timers.next - 1)
     }
 
-    fn start(self, work: impl std::future::Future<Output = ()> + Send + 'static) -> RustTsTimer {
+    fn start(self, work: impl std::future::Future<Output = ()> + Send + 'static) -> RustTsTimer {${capture("        ")}
         let id = self.0;
         let mut timers = rust_ts_timers();
         let task = tokio::spawn(async move {

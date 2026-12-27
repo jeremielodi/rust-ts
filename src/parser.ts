@@ -243,6 +243,7 @@ class Lowering {
   }
 
   program(n: O.Program): Program {
+    this.socketIO = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "socket.io");
     const body: Stmt[] = [];
     const builtinTest = !bindsTest(n.body);
     const tests = new Set<string>();
@@ -276,7 +277,7 @@ class Lowering {
         const bindings = s.specifiers.map(b => {
           // import express from "express", import routes from "./routes": a default export.
           if (b.type === "ImportDefaultSpecifier" && s.importKind !== "type" &&
-              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
+              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv", "crypto", "node:crypto", "bcrypt", "jsonwebtoken"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
@@ -728,6 +729,7 @@ class Lowering {
    * middleware returned by a factory (`return async (req, res, next) => { ... }`).
    */
   private routeHandlers?: Set<O.Node>;
+  private socketIO = false;
 
   private arguments(args: O.Argument[]): Expr[] {
     return args.map(a => a.type === "SpreadElement" ? { kind: "SpreadExpr", value: this.expr(a.argument), pos: a.start }
@@ -827,7 +829,8 @@ class Lowering {
           path?.type === "Literal" && typeof path.value === "string";
         const outer = this.routeHandlers;
         // Promise.all(items.map(async (item) => ...)): promises.ts.
-        this.routeHandlers = route ? new Set(handlers) : property === "use" ? new Set(n.arguments) : promiseArrows(n, outer);
+        this.routeHandlers = route || property === "run" || (this.socketIO && property === "on")
+          ? new Set(handlers) : property === "use" ? new Set(n.arguments) : promiseArrows(n, outer);
         const args = this.arguments(n.arguments);
         this.routeHandlers = outer;
         const last = args.at(-1);

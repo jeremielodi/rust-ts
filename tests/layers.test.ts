@@ -2,7 +2,7 @@
 // and router.use(middleware), compiled to Axum layers that run for every request under
 // their path, and hand the request they filled to the route handlers.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,27 @@ const CLOSED = 'function closed(req: Request, res: Response, next: NextFunction)
 const compileApp = (body: string, head = "") => compileProject(HEAD + head + "\nconst app = express();\n" + body + "\napp.listen(3000);\n");
 
 describe("Express application middleware", () => {
+  it("scopes async storage to the request and restores nested stores", () => {
+    const source = readFileSync("examples/http/context.ts", "utf8");
+    for (const next of ["next", "() => next()", "() => { next(); }"]) {
+      const p = compileProject(source.replace("label, next", "label, " + next), "examples/http/context.ts");
+      expect(p.rust).toContain("tokio::task_local!");
+      expect(p.rust).toContain("scope(std::cell::RefCell::new(None), next.run(request))");
+      expect(p.rust).toContain("try_with(|slot|");
+      expect(p.rust).toContain("async { tokio::time::sleep");
+    }
+  });
+
+  it("supports aliased storage and rejects unsupported operations", () => {
+    const head = 'import { AsyncLocalStorage as Store } from "async_hooks";\nconst ids = new Store<string>();\n';
+    const p = compileProject(head + 'const id = ids.run("first", () => ids.getStore() ?? "none");\nconsole.log(id);');
+    expect(p.rust).toContain(".sync_scope(");
+    expect(p.features.has("rt")).toBe(true);
+    expect(() => compileProject(head + 'ids.enterWith("a");')).toThrow(/unsupported AsyncLocalStorage/);
+    expect(() => compileProject(head + 'console.log(ids.getStore(1));')).toThrow(/getStore takes no arguments/);
+    expect(() => compileProject(head + 'ids.run(1, () => 2);')).toThrow(/AsyncLocalStorage.run/);
+  });
+
   it("turns app.use(middleware) into a layer that hands the request to the handlers", () => {
     const p = compileApp('app.use(authenticate);\napp.get("/me", (req, res) => res.send(req.user!.name));', USER + SIGN_IN);
     expect(p.rust).toContain("#[derive(Clone, Default)]\nstruct ExpressRequest {");
@@ -151,6 +172,32 @@ describe.skipIf(!hasRustc())("Express application middleware: Node and native", 
     })));
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
+
+  it("isolates concurrent requests across awaits and restores the outer store like Node", async () => {
+    const source = readFileSync("examples/http/context.ts", "utf8");
+    const nativePort = await freePort();
+    const nodePort = await freePort();
+    const nativeFile = join(dir, "context-native.ts");
+    const nodeFile = join(dir, "context-node.ts");
+    const binary = join(dir, process.platform === "win32" ? "context.exe" : "context");
+    mkdirSync(join(dir, "context"));
+    writeFileSync(join(dir, "context", "trace.ts"), readFileSync("examples/http/context/trace.ts"));
+    writeFileSync(nativeFile, source.replace("app.listen(3000", "app.listen(" + nativePort));
+    writeFileSync(nodeFile, source.replace("app.listen(3000", "app.listen(" + nodePort));
+    const build = await run(process.execPath, ["--import", "tsx", "src/index.ts", "build", nativeFile, "--dev", "-o", binary]);
+    expect(build.stderr).not.toMatch(/warning/);
+    await Promise.all([start(binary, [], {}), start(process.execPath, ["--import", "tsx", nodeFile],
+      { NODE_PATH: join(process.cwd(), "node_modules") })]);
+    await Promise.all(Array.from({ length: 24 }, async (_, i) => {
+      const id = "request-" + i;
+      const path = i % 5 === 0 ? "/outside" : "/api/id";
+      const [native, node] = await Promise.all([nativePort, nodePort].map(port =>
+        request(port, "GET", path, { "x-request-id": id })));
+      expect(native).toEqual(node);
+      expect(native!.body).toBe(path === "/outside" ? "outside" : JSON.stringify({ before: id, nested: "inner", after: id }));
+    }));
+    expect((await request(nativePort, "GET", "/api/id")).body).toBe('{"before":"anonymous","nested":"inner","after":"anonymous"}');
+  }, 600000);
 
   it("answers like Express: layers under their path, unknown paths, OPTIONS and JSON errors", async () => {
     const json = { "content-type": "application/json" };

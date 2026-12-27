@@ -20,6 +20,7 @@ import { refuseHelmetChain } from "./expressHelmet.js";
 import { isRateLimitStep, rateLimitStep } from "./expressRateLimit.js";
 import { uploadStep } from "./expressMulter.js";
 import { setsHeaders } from "./expressCarry.js";
+import { lowerStoreNext } from "./asyncLocal.js";
 
 const SHAPES = "a function (req, res, next), an arrow written in place, or a factory called with literal arguments: requireRole(\"admin\")";
 const AUGMENTATION = "declare global { namespace Express { interface Request { user?: User } } }";
@@ -361,6 +362,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
   const next = nextParam?.name;
   const body: Block = arrow.body.kind === "Block" ? arrow.body
     : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
+  if (next) lowerStoreNext(body, next);
 
   // req.path, req.get("Authorization"): reads of the incoming request.
   const names = new Set([...collectNames(body), ...factory.map(p => p.name), ...arrow.params.map(p => p.name)]);

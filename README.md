@@ -115,6 +115,7 @@ Le fichier généré ne contient que la traduction de ton programme. Le code de 
 | `rust_ts/fetch.rs` | `fetch` |
 | `rust_ts/express.rs` | Express et ses middleware : `express.json()`, `cors`, `morgan`, `helmet`, `express-rate-limit`, `multer`... |
 | `rust_ts/postgres.rs` | `pg` |
+| `rust_ts/auth.rs` | `jsonwebtoken` ou `bcrypt` |
 | `rust_ts/ws.rs` | `ws` (`WebSocketServer` attaché au serveur Express) |
 
 Le programme déclare seulement les modules qu'il utilise, puis importe les noms dont il a besoin :
@@ -880,6 +881,42 @@ mod profile {
 
 Voir [office](examples/http/office/server.ts), comparé à Node.js par `tests/middlewareModules.test.ts`.
 
+#### Contexte de requête avec AsyncLocalStorage
+
+Déclare le stockage au niveau du module. Termine le middleware par `run(valeur, next)` pour que les fonctions appelées en aval retrouvent le contexte de cette requête, y compris après un `await`.
+
+```ts
+import express from "express";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+interface Trace {
+  id: string;
+}
+
+const trace = new AsyncLocalStorage<Trace>();
+const app = express();
+app.use("/api", (req, res, next) => {
+  const id = req.get("X-Request-Id") ?? "anonymous";
+  trace.run({ id }, next);
+});
+
+function requestId(): string {
+  const current = trace.getStore();
+  return current?.id ?? "outside";
+}
+
+app.get("/api/id", (req, res) => {
+  res.send(requestId());
+});
+app.listen(3000);
+```
+
+L’identifiant de cet exemple sert au suivi des requêtes. Pour filtrer des données par organisation, utilise une identité vérifiée par le middleware d’authentification et refuse la requête si le contexte requis manque.
+
+Le stockage est local à la tâche Tokio. `getStore()` renvoie `undefined` hors contexte. Les appels imbriqués de `run` rétablissent la valeur précédente. Pour une fonction fléchée asynchrone, écris `await trace.run(valeur, async () => { ... })`. Les callbacks de `setTimeout` et `setInterval` conservent le contexte actif à leur programmation.
+
+En Rust, `getStore()` renvoie une copie. Traite le contexte comme une valeur en lecture seule. Les mutations partagées, `enterWith`, `exit` et `disable` restent hors périmètre. Voir [context.ts](examples/http/context.ts) et [trace.ts](examples/http/context/trace.ts) pour le partage entre modules.
+
 #### Lire la requête
 
 ```ts
@@ -1265,6 +1302,64 @@ Le vrai package [ws](https://github.com/websockets/ws), attaché au serveur Expr
 
 `tests/ws.test.ts` lance [chat.ts](examples/http/chat.ts) et deux autres serveurs sous Node.js et en natif, puis compare les messages reçus, les codes de fermeture, les erreurs, les réponses de poignée de main et la sortie du serveur. Restent hors périmètre, avec un diagnostic : les listeners `async`, `ws.once`, `ping` et `pong`, la requête de mise à niveau (`(ws, req)`), les clients WebSocket, les autres options de `WebSocketServer` et `noServer`. Les messages fragmentés et la compression `permessage-deflate` (désactivée par défaut côté serveur dans ws) ne sont pas testés.
 
+### Socket.IO avec Express
+
+Le compilateur accepte un serveur Socket.IO attaché à la valeur renvoyée par `app.listen`. La couche [socketioxide](https://docs.rs/socketioxide/0.19.2/socketioxide/) gère Engine.IO et le protocole Socket.IO sur le même port que les routes Axum.
+
+```ts
+import express from "express";
+import { Server } from "socket.io";
+
+const app = express();
+app.get("/health", (req, res) => res.send("ready"));
+const server = app.listen(3000);
+const io = new Server(server);
+
+io.on("connection", socket => {
+  socket.emit("welcome", socket.id);
+  socket.on("join", (room: string) => {
+    socket.join(room);
+    io.to(room).emit("joined", socket.id);
+  });
+});
+```
+
+[socket.ts](examples/http/socket.ts) ajoute `io.use`, vérifie un jeton de démonstration dans `socket.handshake.auth.token` et refuse les connexions si `CHAT_TOKEN` manque. Définis cette variable avant de lancer le serveur. Le client Socket.IO 4 se connecte avec `{ transports: ["websocket"], auth: { token } }`. Les salons de cet exemple sont ouverts à tous les clients admis.
+
+- `socket.emit` répond à un client. `io.emit` diffuse à tous. `io.to(room).emit` inclut l’émetteur s’il est membre du salon. `socket.to(room).emit` l’exclut. `socket.leave(room)` quitte le salon.
+- Déclare les écouteurs directement dans `io.on("connection", ...)`. Chaque événement porte un nom littéral et accepte au plus une donnée. Précise le type du paramètre pour recevoir un objet JSON via une interface locale. Sans annotation, le compilateur attend une chaîne. Le gestionnaire de `disconnect` ne reçoit aucun argument.
+- Le périmètre testé couvre le namespace par défaut, un middleware de connexion en ligne et un seul processus. Les accusés de réception, les options personnalisées du serveur, les variables locales de connexion capturées par les écouteurs et la diffusion entre processus restent hors périmètre.
+
+### UUID, bcrypt et jetons JWT
+
+[auth.ts](examples/auth.ts) illustre les trois bibliothèques. Définis `JWT_SECRET` dans l’environnement avant de lancer le programme. L’exemple utilise des identifiants de test.
+
+```ts
+import { randomUUID } from "node:crypto";
+import jwt from "jsonwebtoken";
+import bcrypt from "bcrypt";
+
+interface Claims {
+  sub: string;
+  exp: long;
+}
+
+export async function main(): Promise<void> {
+  const secret = process.env.JWT_SECRET || "";
+  const id = randomUUID();
+  const token = jwt.sign({ sub: id }, secret, { expiresIn: "15m" });
+  const claims = jwt.verify(token, secret, { algorithms: ["HS256"] }) as Claims;
+  const hash = await bcrypt.hash("exemple", 10);
+  const matches = await bcrypt.compare("exemple", hash);
+  console.log(claims.sub === id, matches);
+}
+```
+
+- `crypto.randomUUID()`, l’import nommé `randomUUID` depuis `crypto` ou `node:crypto` et `v4` depuis `uuid` génèrent une chaîne UUID v4. Les options et les tampons de sortie restent hors périmètre.
+- `bcrypt.hash` reçoit une chaîne et un coût entier. `bcrypt.compare` reçoit une chaîne et un hachage. Les deux appels avec `await` passent par `spawn_blocking` de Tokio. Les variantes `hashSync` et `compareSync` s’exécutent sur le fil courant.
+- `jwt.sign` accepte un objet et une clé texte non vide. Seul HS256 est pris en charge. L’option littérale `expiresIn` accepte un nombre entier de secondes ou une durée comme `"15m"`, `"1h"` ou `"7d"`. Sans cette option ni champ `exp`, le jeton n’expire pas.
+- `jwt.verify` vérifie la signature et les dates `exp` et `nbf` lorsqu’elles existent. Indique une interface locale pour le résultat. Une erreur de vérification peut être interceptée dans `try/catch`. Les options de validation d’audience et d’émetteur, les clés asymétriques et les callbacks ne sont pas pris en charge.
+
 ### PostgreSQL avec pg
 
 ```ts
@@ -1295,12 +1390,18 @@ export async function main(): Promise<void> {
 Le même fichier tourne sous Node.js avec le vrai paquet [pg](https://node-postgres.com) (`node --import tsx examples/db/run.mjs examples/db/users.ts <url>`). Il se compile aussi vers [SQLx](https://github.com/launchbadge/sqlx) : `rust-ts run examples/db/users.ts -- <url>`.
 
 - `new pg.Pool({ connectionString })` devient un `sqlx::PgPool` paresseux, qui se connecte à la première requête comme pg. `await pool.end()` ferme le pool.
-- `await pool.query(sql, [a, b])` envoie une requête préparée avec des paramètres `$1`, `$2`. Le texte SQL doit être un littéral, et les paramètres un tableau littéral de nombres, de chaînes, de booléens, de dates ou de leurs `Option` (`NULL` pour `None`). Le compilateur vérifie que le nombre de paramètres correspond. Sans paramètres, la requête passe par le protocole simple : plusieurs instructions séparées par `;` sont alors acceptées.
+- Tu peux aussi écrire `new pg.Pool({ user, host, database, password, port, max: 10 })`. Les champs de connexion séparés acceptent également `application_name`. Choisis entre ces champs et `connectionString`. Dans les deux cas, `max` limite le nombre de connexions et `idleTimeoutMillis` règle leur durée d’inactivité (10 secondes par défaut, 0 pour désactiver ce délai).
+- `connectionTimeoutMillis` règle le délai d’acquisition SQLx, qui inclut l’attente d’une connexion libre. SQLx applique son délai par défaut si l’option est absente. Pour 0, rust-ts utilise un délai fini de 2 147 483 647 ms (environ 25 jours). Le port doit être un entier entre 1 et 65535 et `max` un entier positif. Pour lire un port depuis l’environnement, utilise `Number(process.env.PGPORT || "5432")`.
+- [pool.ts](examples/db/pool.ts) montre comment une méthode de classe peut annuler une transaction après une erreur SQL et rendre la connexion au pool dans `finally`.
+- `await pool.query(sql, [a, b])` accepte des nombres, des chaînes, des booléens, des dates ou leurs `Option` (`NULL` pour `None`). Quand le SQL et le tableau sont littéraux, le compilateur vérifie le nombre de paramètres. Un littéral SQL sans paramètres peut contenir plusieurs instructions séparées par `;` pour les commandes sans lignes de résultat.
+- Tu peux construire une instruction avec `sql += ...` et remplir un tableau typé avec `params.push(...)`. Garde les valeurs dans le tableau et insère uniquement les indices `$1`, `$2` dans le SQL. PostgreSQL vérifie alors les paramètres à l’exécution. Voir [search.ts](examples/db/search.ts).
+- Place `pool.on("error", err => { console.error(err.message); })` juste après la déclaration du pool. La fonction fléchée synchrone peut recevoir l’erreur et ne doit pas capturer de variable locale. SQLx teste la connexion inactive à sa prochaine acquisition. Si ce test échoue, le gestionnaire reçoit l’erreur et le pool remplace la connexion. Sans nouvelle acquisition, il n’y a pas de notification. Selon le système, le message peut décrire la fermeture de la socket au lieu de reprendre le texte de PostgreSQL. Voir [idle.ts](examples/db/idle.ts).
 - Transactions : `const client = await pool.connect()` réserve une connexion du pool. `client.query("BEGIN")`, `"COMMIT"` et `"ROLLBACK"` s'y exécutent, puis `client.release()` la rend au pool. Un pool (`pg.Pool`) ou un client (`pg.PoolClient`) peut être passé à une fonction.
+- `res.json(result.rows)` renvoie les lignes sans interface, dans l’ordre des colonnes du `SELECT`. Voir la route `/catalog` de [api.ts](examples/db/api.ts). Les colonnes `BIGINT` et `NUMERIC` restent des chaînes, `NULL` devient `null` et `JSON` ou `JSONB` conserve sa structure. Le décodeur accepte aussi les entiers, flottants, booléens, textes, dates, horodatages, `BYTEA` et les tableaux simples de `INT4`, `TEXT`, `VARCHAR` ou `BOOL`. Pour un autre type, utilise un cast SQL vers `text`. Lire `result.rows.length` ne décode aucune colonne.
 - `result.rows as User[]`, ou `const users: User[] = result.rows`, décode chaque ligne par nom de colonne dans une interface locale (`#[derive(sqlx::FromRow)]`). Les champs acceptés sont `int`, `long`, `double`, `boolean`, `string`, `Date` et leurs tableaux (sauf `Date`). Un champ optionnel reçoit une colonne qui peut être `NULL`.
 - `result.rowCount` donne le nombre de lignes lues ou modifiées, et `result.rowCount ?? 0` est aussi accepté. Il est refusé après `CREATE`, `BEGIN` et les autres commandes pour lesquelles pg renvoie `null`.
 
-La correspondance entre colonnes et champs se vérifie à l'exécution. Une colonne absente ou d'un autre type arrête le programme avec un message clair, par exemple `error: error occurred while decoding column "id": mismatched types`, alors que Node.js garde la valeur telle quelle. Hors d'un bloc `try`, une erreur SQL arrête aussi le programme, comme un rejet non géré sous Node.js. Dans un `try`, elle arrive au `catch` avec le message de PostgreSQL, comme une `DatabaseError` de pg (`e.name` vaut `"error"`). pg renvoie les colonnes `BIGINT` et `NUMERIC` sous forme de chaînes. En natif, un champ `long` reçoit un nombre : préfère `int` (avec `count(*)::int`, par exemple) pour un comportement identique. `new pg.Client`, `pool.on`, `result.fields` et `query<T>()` restent hors périmètre, avec un diagnostic à la compilation. Les handlers Express `async` peuvent utiliser un pool partagé : voir [api.ts](examples/db/api.ts).
+La correspondance entre colonnes et champs se vérifie à l'exécution. Une colonne absente ou d'un autre type arrête le programme avec un message clair, par exemple `error: error occurred while decoding column "id": mismatched types`, alors que Node.js garde la valeur telle quelle. Hors d'un bloc `try`, une erreur SQL arrête aussi le programme, comme un rejet non géré sous Node.js. Dans un `try`, elle arrive au `catch` avec le message de PostgreSQL, comme une `DatabaseError` de pg (`e.name` vaut `"error"`). pg renvoie les colonnes `BIGINT` et `NUMERIC` sous forme de chaînes. En natif, un champ `long` reçoit un nombre : préfère `int` (avec `count(*)::int`, par exemple) pour un comportement identique. `new pg.Client`, `result.fields` et `query<T>()` restent hors périmètre, avec un diagnostic à la compilation. Les handlers Express `async` peuvent utiliser un pool partagé : voir [api.ts](examples/db/api.ts).
 
 `tests/postgres.test.ts` démarre un PostgreSQL 16 dans Docker sur un port libre. Il lance aussi [api.ts](examples/db/api.ts) sous Node.js et en natif, compare les réponses (y compris 20 requêtes concurrentes), vérifie que `/safe` attrape l'erreur SQL de la même façon, puis que `/broken` arrête les deux serveurs. Il exécute [users.ts](examples/db/users.ts) (écriture validée, puis `ROLLBACK`) et [books.ts](examples/db/books.ts) (`RETURNING`, `UPDATE`, colonne `NULL`) sous Node.js et en natif, puis compare les sorties. Sans Docker, ces tests sont ignorés.
 
@@ -1340,7 +1441,8 @@ async fn events_from(pool: &sqlx::PgPool, from: crate::RustTsDate) -> Vec<Event>
 
 - Un champ `Date` (ou `Date | undefined` pour une colonne `NULL`) reçoit une colonne `TIMESTAMPTZ`, `TIMESTAMP` ou `DATE`, lue comme pg la lit : `TIMESTAMPTZ` donne l'instant, `TIMESTAMP` sans fuseau et `DATE` sont l'heure locale de la machine (`DATE '2026-12-26'` est le 26 à minuit, heure locale). Les microsecondes sont tronquées à la milliseconde.
 - Une `Date` en paramètre part comme l'instant exact, un `timestamptz`. C'est exact pour une colonne `TIMESTAMPTZ`. Pour une colonne `TIMESTAMP` ou `DATE`, PostgreSQL la convertit avec le fuseau du serveur, alors que pg envoie l'heure locale du client : quand le serveur est en UTC (comme dans Docker) et la machine en UTC+1, `2026-12-26T23:30:00Z` est stocké `2026-12-26 23:30:00` en natif et `2026-12-27 00:30:00` par pg. Préfère `TIMESTAMPTZ` pour les dates envoyées par le programme.
-- Une date invalide en paramètre fait échouer la requête, comme avec pg (le message diffère). Les tableaux de dates et `types.setTypeParser` ne sont pas encore pris en charge.
+- Une date invalide en paramètre fait échouer la requête, comme avec pg (le message diffère). Les tableaux de dates restent hors périmètre.
+- Au niveau du module, `pg.types.setTypeParser(pg.types.builtins.DATE, value => value)` conserve la date civile en texte, sans conversion de fuseau horaire. Utilise un champ `string` ou `string | undefined` dans les interfaces. Cette règle vaut aussi pour les lignes JSON sans interface et s’applique à tous les pools du programme. L’import nommé `types` et l’identifiant numérique `1082` sont acceptés. Les horodatages conservent leur décodage habituel. Voir la route `/calendar` de [api.ts](examples/db/api.ts).
 
 [events.ts](examples/db/events.ts) se lance comme users.ts. `tests/pgDates.test.ts` le compare à pg, sur le PostgreSQL donné par la variable `RUST_TS_PG_URL`, ou sinon dans Docker.
 

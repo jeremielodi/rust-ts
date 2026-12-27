@@ -26,6 +26,8 @@ import { rateLimitRuntime } from "./codegen/expressRateLimit.js";
 import { multerRuntime } from "./codegen/expressMulterRuntime.js";
 import { carryRuntime } from "./codegen/expressCarry.js";
 import { pgRuntime } from "./codegen/postgres.js";
+import { authRuntime } from "./codegen/auth.js";
+import { pgExtraRuntime } from "./codegen/pgJson.js";
 import { wsRuntime } from "./codegen/ws.js";
 import { errorRuntime, usesErrors } from "./codegen/errors.js";
 
@@ -40,7 +42,8 @@ export interface RuntimeFile {
 const MODULES: { name: string; about: string; code: (features: Features, ordered: ReadonlySet<string>, rust: string) => string | undefined }[] = [
   { name: "collections", about: "Map and Set that iterate in insertion order, like JavaScript", code: (_, ordered) => runtimeCode(ordered) },
   // fetch and pg have Result forms for try blocks; ws reports its errors with them.
-  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsRegExp::parse\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws")
+  { name: "auth", about: "JWT and bcrypt", code: features => authRuntime(features) },
+  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsRegExp::parse\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws") || features.has("jwt") || features.has("bcrypt")
     ? errorRuntime(features.has("json"), features.has("fs")) : undefined },
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? expressRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
@@ -55,7 +58,8 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "record", about: "Record<string, T>, with the key order of JavaScript", code: (features, _, rust) => recordRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },
   { name: "number", about: "Number(), parseFloat and Number.parseInt as in JavaScript", code: (_, __, rust) => numberParseRuntime(rust) },
   { name: "env", about: "process.env and the .env files of dotenv", code: (_, __, rust) => envRuntime(rust) },
-  { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: features => features.has("postgres") ? pgRuntime : undefined },
+  { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: (features, _, rust) =>
+    features.has("postgres") ? pgRuntime + pgExtraRuntime(rust) : undefined },
   { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
 ];
 

@@ -219,6 +219,10 @@ export class Ctx {
   readonly serializeTypes = new Set<string>();
   /** Interfaces decoded from database rows (derive sqlx::FromRow). */
   readonly rowTypes = new Set<string>();
+  pgDateText = false;
+  readonly asyncStores = new Map<string, { key: string; type: import("../ast.js").TypeNode; exported?: boolean; imported?: boolean }>();
+  readonly requestStoreKeys = new Set<string>();
+  captureTimerStores = false;
   /** The Express application of main, when the file imports express. */
   express?: import("./express.js").ExpressApp;
   /** Inside a route handler: `return;` gives back this response. */

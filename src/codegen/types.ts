@@ -109,6 +109,9 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
     if (args.length) throw new CompileError("Response takes no type arguments", pos);
     return RESPONSE;
   }
+  if (name === "sio:socket") return ty("socketioxide::extract::SocketRef");
+  if (name === "sio:auth") return ty("serde_json::Value");
+  if (name === "sio:io") return ty("socketioxide::SocketIo");
   if (name === "ws:WebSocket") {
     if (args.length) throw new CompileError("WebSocket takes no type arguments", pos);
     return WS_CLIENT;

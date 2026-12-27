@@ -235,7 +235,7 @@ export function emitDateBinary(e: BinaryExpr, ctx: Ctx): string | undefined {
  * `postgres`: dates in query parameters and in the columns of rows (P2-5b).
  */
 export function dateRuntime(rust: string, serde: boolean, postgres = false): string | undefined {
-  if (!rust.includes("RustTsDate")) return undefined;
+  if (!rust.includes("RustTsDate") && !(postgres && /\.json_rows(?:_text_dates)?\(\)|postgres::Pg(?:Nullable)?Text/.test(rust))) return undefined;
   return DATE_RUNTIME + (serde ? DATE_SERDE : "") + (postgres ? DATE_POSTGRES : "");
 }
 
@@ -549,7 +549,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days - era * 146_097;

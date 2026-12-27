@@ -5,10 +5,12 @@ import { bindPath } from "./codegen/nodePath.js";
 import { EXPRESS_APP, collectNames, lowerExpress, type ExpressApp, type ExpressImports } from "./codegen/express.js";
 import type { ModuleReader } from "./codegen/expressModules.js";
 import { bindRequestTypes } from "./codegen/expressImports.js";
-import { lowerPg } from "./codegen/postgres.js";
+import { lowerPg, lowerPgDateParser } from "./codegen/postgres.js";
 import { DOTENV_AT_START, isDotenvImport, lowerDotenv } from "./codegen/dotenv.js";
 import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./codegen/moduleConstants.js";
 import { STRING } from "./codegen/types.js";
+import { authPackages, lowerAuth } from "./codegen/auth.js";
+import { captureFunction, lowerAsyncStores, lowerStoreCalls } from "./codegen/asyncLocal.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ImportDecl, Program } from "./ast.js";
@@ -67,8 +69,14 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
   const lines: string[] = [];
   applyComments(lines, imp.comments);
   for (const b of imp.bindings) {
-    if (ctx.namespaces.has(b.local) || ctx.fns.has(b.local) || ctx.types.has(b.local))
+    if (ctx.namespaces.has(b.local) || ctx.fns.has(b.local) || ctx.types.has(b.local) || ctx.asyncStores.has(b.local))
       fail("duplicate import " + b.local, b.pos);
+    const store = dep.ctx.asyncStores.get(b.name);
+    if (store?.exported) {
+      if (b.typeOnly) fail("import AsyncLocalStorage instances as values", b.pos);
+      ctx.asyncStores.set(b.local, { type: store.type, key: `crate::${dep.name}::${store.key}`, imported: true });
+      continue;
+    }
     if (dep.program.namespaces?.some(ns => ns.exported && ns.name === b.name)) {
       if (b.typeOnly) fail("a namespace cannot be imported as a type", b.pos);
       ctx.namespaces.set(b.local, { ...dep.ctx.namespaces.get(b.name)!, source: dep.path });
@@ -190,7 +198,7 @@ export function compileModules(source: string, file: string, program: Program, e
       // The packages that the compiler maps first (they initialize nothing), then the
       // Express application, then the other imports in their order: the application can
       // take routers and handlers from the local modules before they are visited.
-      const builtin = new Set(["node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
+      const builtin = new Set([...authPackages, "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
       const isLocal = (imp: ImportDecl) => !builtin.has(imp.source);
       const imports = unit.program.imports ?? [];
       let lowered = false;
@@ -200,6 +208,8 @@ export function compileModules(source: string, file: string, program: Program, e
         if (entry && !express?.express && augmentation)
           fail("the Request augmentation needs an Express application", augmentation.pos, 'import express from "express";');
         if (!express) return;
+        if (express.socketIO && (!express.express || express.ws))
+          fail("attach Socket.IO to an Express server without a separate ws server", express.pos);
         if (!express.express) fail(express.ws ? 'a WebSocketServer is attached to an Express server: import express from "express";'
           : express.multer && !express.rateLimit && !express.helmet && !express.cors && !express.morgan
             ? 'multer needs an Express application: import express from "express";'
@@ -219,6 +229,14 @@ export function compileModules(source: string, file: string, program: Program, e
         yield* imports.filter(isLocal);
       }
       for (const imp of importOrder()) {
+        if (imp.source === "node:async_hooks" || imp.source === "async_hooks") {
+          lowerAsyncStores(unit.program, imp, unit.ctx);
+          continue;
+        }
+        if (authPackages.has(imp.source)) {
+          lowerAuth(unit.program, imp);
+          continue;
+        }
         // import dotenv from "dotenv", import "dotenv/config" (dotenv.ts).
         if (isDotenvImport(imp)) {
           if (lowerDotenv(unit.program, imp)) dotenvAtStart = true;
@@ -243,11 +261,14 @@ export function compileModules(source: string, file: string, program: Program, e
           continue;
         }
         if (imp.source === "pg") {
-          const [b] = imp.bindings;
-          if (imp.bindings.length !== 1 || b!.name !== "default")
-            fail("only the default export of pg is supported", imp.pos, 'import pg from "pg"; then new pg.Pool(...)');
-          if (!unit.ctx.unbound(b!.local)) fail("duplicate import " + b!.local, b!.pos);
-          lowerPg(unit.program, b!.local, imp.pos);
+          for (const b of imp.bindings) {
+            if (b.name !== "default" && b.name !== "types")
+              fail("only the default export of pg and types are supported", imp.pos, 'import pg, { types } from "pg";');
+            if (!unit.ctx.unbound(b.local)) fail("duplicate import " + b.local, b.pos);
+            if (!b.typeOnly && lowerPgDateParser(unit.program, b.local, b.name === "types")) unit.ctx.pgDateText = true;
+          }
+          const pg = imp.bindings.find(b => b.name === "default");
+          if (pg) lowerPg(unit.program, pg.local, imp.pos);
           continue;
         }
         if (imp.source === "express" || imp.source === "cors" || imp.source === "morgan" || imp.source === "helmet" || imp.source === "express-rate-limit" ||
@@ -282,6 +303,13 @@ export function compileModules(source: string, file: string, program: Program, e
               fail(`${n.name} is not supported yet`, n.pos, 'supported: import express, { Router, type Request, type Response } from "express"');
             }
           }
+          continue;
+        }
+        if (imp.source === "socket.io") {
+          const [binding] = imp.bindings;
+          if (!entry || express?.socketIO || imp.bindings.length !== 1 || binding?.name !== "Server" || binding.typeOnly)
+            fail('import { Server } from "socket.io" in the Express entry file', imp.pos);
+          express = { ...express, pos: express?.pos ?? imp.pos, socketIO: binding.local } as ExpressImports;
           continue;
         }
         if (imp.source === "ws") {
@@ -351,7 +379,8 @@ export function compileModules(source: string, file: string, program: Program, e
         unit.deps.push(child);
         emission.push(child);
       }
-      if (!entry && unit.program.body.length) unit.name = moduleName(path);
+      if ([...unit.ctx.asyncStores.values()].some(s => s.imported)) lowerStoreCalls(unit.program, unit.ctx);
+      if (!entry && (unit.program.body.length || unit.ctx.asyncStores.size)) unit.name = moduleName(path);
       testCount += unit.program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
       if (!entry) markLibrary(unit.ctx);
       prepare(unit.program, unit.ctx);
@@ -380,10 +409,18 @@ export function compileModules(source: string, file: string, program: Program, e
     }
   }
   initialize(root);
+  if ([...seen].some(unit => unit.ctx.pgDateText))
+    for (const unit of emission) unit.ctx.pgDateText = true;
   const startup = calls.length ? root.ctx.freshName("rust_ts_startup", [...names, ...root.ctx.types.keys()]) : undefined;
   if (startup) for (const unit of emission) unit.ctx.startup = startup;
   // A module schedules timers: the main of the entry waits for them (codegen/timers.ts).
   root.ctx.timers = emission.some(unit => usesTimers(unit.program.body));
+  let timerWork = "work";
+  if (root.ctx.timers) for (const unit of emission) {
+    if (![...unit.ctx.asyncStores.values()].some(store => !store.imported)) continue;
+    unit.ctx.captureTimerStores = true;
+    timerWork = (unit === root ? "" : unit.name + "::") + "rust_ts_local_stores(" + timerWork + ")";
+  }
   const modules: string[] = [];
   let rust = "";
   // Dependencies precede their users. All modules must agree on collection
@@ -395,7 +432,10 @@ export function compileModules(source: string, file: string, program: Program, e
         for (const [sig, bounds] of dep.ctx.inferredBounds) unit.ctx.inferredBounds.set(sig, bounds);
       }
       const label = basename(unit.path).replace(/[\r\n]/g, "_");
-      return generate(unit.program, { file: label, library, ordered }, unit.ctx);
+      const code = generate(unit.program, { file: label, library, ordered }, unit.ctx);
+      if (library) for (const key of unit.ctx.requestStoreKeys)
+        root.ctx.requestStoreKeys.add(key.startsWith("crate::") ? key : `crate::${unit.name}::${key}`);
+      return code;
     });
     if (library) {
       const imports = [...ordered].map(k => k === "HashMap" ? "OrderedMap" : "OrderedSet")
@@ -411,6 +451,7 @@ export function compileModules(source: string, file: string, program: Program, e
       }
     } else rust = code;
   }
+  if (timerWork !== "work") modules.push(captureFunction("rust_ts_capture_stores", timerWork));
   if (startup) modules.push(`fn ${startup}() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {

@@ -8,6 +8,7 @@ import type { ArrowExpr, Block, CallExpr, Comment, Expr, FnDecl, InterfaceDecl, 
 import { fail, forEachExpr, rustName, type Ctx } from "./context.js";
 import { ty, type Ty } from "./types.js";
 import { WS_CLIENTS_FN, WS_EVENTS, WS_SIZE_FN, declareWsFunctions, type WsEventKind } from "./ws.js";
+import { attachSocketIO, type SocketServer } from "./socketIO.js";
 import { collectRouterRoutes, findRouters, handlerOf, type HandlerScope, mountRouter, removeHandlerSources, renameExpressTypes } from "./expressRouter.js";
 import { ExpressModules, at, declarationBodies, type ExpressScope, type ModuleReader } from "./expressModules.js";
 import { dropMiddlewareImports, type RequestSource } from "./expressImports.js";
@@ -45,6 +46,7 @@ export interface ExpressImports {
   multer?: string;
   /** `import { WebSocketServer, WebSocket } from "ws"`: their local names. */
   ws?: { server?: string; socket?: string; pos: number };
+  socketIO?: string;
   pos: number;
 }
 
@@ -132,6 +134,7 @@ export interface ExpressApp {
   bodyVar?: string;
   /** `new WebSocketServer({ server })` after `const server = app.listen(...)`. */
   ws?: WsServer;
+  socketIO?: SocketServer;
   /** The handlers of an imported module: the path of that module. */
   module?: string;
   /** In the entry file: the applications of the modules that hold handlers, by path. */
@@ -206,6 +209,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   renameExpressTypes(program, imports);
   // const server = app.listen(...); const wss = new WebSocketServer({ server }); wss.on("connection", ...)
   const sockets = imports.ws ? attachWebSockets(program, main, stmts, app, imports.ws, ctx) : undefined;
+  if (imports.socketIO) app.socketIO = attachSocketIO(stmts, app.app, imports.socketIO, reserved, ctx);
   const routers = findRouters(stmts, imports, allowed);
   const top = new Map<string, LetDecl>();
   for (const s of stmts) if (s.kind === "LetDecl" && !s.pattern && s !== decl && !routers.has(s.name)) top.set(s.name, s);
@@ -387,6 +391,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   // Imports resolved by the application lose their bindings: their modules stay imported.
   modules.dropConsumed(entry, declarationBodies(program.body));
   for (const scope of modules.scopes.values()) if (!scope.entry) modules.dropConsumed(scope, declarationBodies(scope.program.body));
+  if (app.socketIO) handlers.push(...app.socketIO.functions);
   program.body.splice(program.body.indexOf(main), 0, ...handlers);
   // Imported middleware that only the routes named.
   for (const scope of modules.scopes.values()) dropMiddlewareImports(scope, declarationBodies(scope.program.body));

@@ -17,9 +17,11 @@ import { isThreadType } from "./threads.js";
 import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
 import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route, type Shared, type WsServer } from "./express.js";
 import { WS_CLIENT, WS_EVENTS } from "./ws.js";
+import { emitSocketServer } from "./socketIO.js";
 import { emitClosure } from "./expr.js";
 import { emitLayer } from "./expressLayers.js";
 import { recordResult } from "./postgres.js";
+import { emitStoreStatics, requestScope } from "./asyncLocal.js";
 import { absentGuard, noneTest, presentBranch } from "./optional.js";
 import { SKIP_UNDEFINED } from "./optionalOutput.js";
 import { timerVariable, usesTimers, withTimerName } from "./timers.js";
@@ -150,6 +152,10 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
 
   const statics = emitConstantStatics(ctx);
   if (statics.length) items.unshift(statics);
+  if (ctx.asyncStores.size) {
+    const stores = emitStoreStatics(ctx);
+    if (stores.length) items.unshift(stores);
+  }
   // The regular expression literals, compiled once (regex.ts).
   const regexes = emitRegexStatics(ctx);
   if (regexes.length) items.unshift(regexes);
@@ -254,6 +260,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (route) ctx.fns.get(s.name)!.params.forEach((p, i) => { p.mode = i < route.params.length ? "owned" : "mut"; });
       // The connection handler owns its connection.
       if (ctx.express?.ws?.fn === s) ctx.fns.get(s.name)!.params.forEach((p, i) => { p.mode = i === 0 ? "owned" : "mut"; });
+      if (ctx.express?.socketIO?.functions.includes(s)) ctx.fns.get(s.name)!.params.forEach(p => p.mode = "owned");
     } else if (s.kind === "InterfaceDecl" || s.kind === "ClassDecl") {
       const info = ctx.types.get(s.name);
       if (!info) continue;
@@ -888,7 +895,8 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
     out.dedent();
     out.line(`    .route(${rustStringLiteral(path)}, express_route(${chain}, "${allowList(routes)}")${catchAllLayer(path, ctx)})`);
   }
-  out.line("    .fallback(express_not_found)" + (app.middleware.length ? "" : ";"));
+  const scope = requestScope(ctx);
+  out.line("    .fallback(express_not_found)" + (app.middleware.length || scope ? "" : ";"));
   // The last layer runs first: Express runs middleware in declaration order.
   const layers = [...app.middleware].reverse();
   if (layers.length) {
@@ -899,9 +907,10 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
       out.indent();
       out.comments(m.comments);
       out.dedent();
-      out.line(`    .layer(${layer})${i === layers.length - 1 ? ";" : ""}`);
+      out.line(`    .layer(${layer})${i === layers.length - 1 && !scope ? ";" : ""}`);
     });
   }
+  if (scope) out.line(`    .layer(${scope});`);
   out.comments(app.decl.after);
 }
 
@@ -913,6 +922,7 @@ function emitListen(call: CallExpr, out: Out, ctx: Ctx): void {
   const callback = ready ? emitClosure(ready as ArrowExpr, ctx, ty("Fn", UNIT)) : "|| {}";
   const app = rustName(ctx.express!.app);
   const ws = ctx.express!.ws;
+  if (ctx.express!.socketIO) for (const line of emitSocketServer(ctx.express!.socketIO, app, ctx)) out.line(line);
   if (ws) {
     // new WebSocketServer({ server }): the upgrades reach the connection handler before Express.
     out.comments(ws.comments);
@@ -1779,6 +1789,7 @@ function emitStruct(
   const position = out.lines.length;
   const renames: [number, string][] = [];
   const optionals: number[] = [];
+  const pgText: [number, string[]][] = [];
   ctx.finishStructs.push(() => {
     const serde = [ctx.jsonTypes.has(name) && "serde::Deserialize", (ctx.serializeTypes.has(name) || sharedForJson(info)) && "serde::Serialize"].filter(Boolean);
     const row = ctx.rowTypes.has(name);
@@ -1789,6 +1800,10 @@ function emitStruct(
         ...(serde.length ? [`    #[serde(rename = ${rustStringLiteral(key)})]`] : []),
       ]]);
       // An undefined field is left out of the JSON, as JSON.stringify does (optionalOutput.ts).
+      if (row && pgText.length) {
+        ctx.features.add("pgText");
+        attributes.push(...pgText);
+      }
       if (serde.includes("serde::Serialize")) attributes.push(...optionals.map((index): [number, string[]] => [index, [SKIP_UNDEFINED]]));
       attributes.sort((a, b) => b[0] - a[0]);
       for (const [index, lines] of attributes) for (const line of lines) out.lines.splice(index, 0, line);
@@ -1821,6 +1836,10 @@ function emitStruct(
     const storage = f.boxedLink ? ty("Option", ty("Box", f.ty.args[0]!)) : f.ty;
     if (rustName(fname) !== fname) renames.push([out.lines.length, fname]);
     if (storage.name === "Option") optionals.push(out.lines.length);
+    if (ctx.pgDateText && (isString(storage) || (storage.name === "Option" && isString(storage.args[0]!)))) {
+      const wrapper = isString(storage) ? "PgText" : "PgNullableText";
+      pgText.push([out.lines.length, [`    #[sqlx(try_from = "crate::rust_ts::postgres::${wrapper}")]`]]);
+    }
     out.line(`${fvis}${rustName(fname)}: ${renderType(storage, ctx.uses)},`);
     out.comments(fieldDecls.get(fname)?.after);
   }

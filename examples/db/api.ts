@@ -4,6 +4,14 @@
 import express from "express";
 import pg from "pg";
 
+pg.types.setTypeParser(pg.types.builtins.DATE, value => value);
+
+interface CalendarDay {
+  label: string;
+  day: string;
+  other?: string;
+}
+
 interface Book {
   id: int;
   title: string;
@@ -24,6 +32,17 @@ export async function main(): Promise<void> {
 
   const app = express();
   app.use(express.json());
+
+  app.get("/calendar", async (req, res) => {
+    const result = await pool.query("SELECT 'leap'::text AS label, DATE '2024-02-29' AS day, NULL::date AS other");
+    const days = result.rows as CalendarDay[];
+    res.json({ day: days[0].day, raw: result.rows });
+  });
+
+  app.get("/catalog", async (req, res) => {
+    const result = await pool.query("SELECT b.*, NULL::text AS note, 9007199254740993::bigint AS code, 12.30::numeric AS price, true AS available, '[1,2]'::jsonb AS tags FROM books b ORDER BY id LIMIT 1");
+    res.json(result.rows);
+  });
 
   app.get("/books", async (req, res) => {
     served += 1;

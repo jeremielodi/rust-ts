@@ -8,7 +8,7 @@ import { BYTES, DATE, ERROR, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
-import { PG_CLIENT, PG_RESULT, emitPgCall, emitPgNew, emitRowCount, isPg, isPgNew, isRowsAccess, pgCallSig, pgResultMember, requireRowType, type PgEmitters } from "./postgres.js";
+import { PG_CLIENT, PG_RESULT, emitPgCall, emitPgNew, emitRowCount, isPg, isPgNew, isRowsAccess, pgCallSig, pgListener, pgResultMember, requireRowType, type PgEmitters } from "./postgres.js";
 import { fieldType, instantiate, linkBounds, methodSig, requireBound, turbofish } from "./generics.js";
 import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
@@ -34,6 +34,9 @@ import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
 import { emitValueOr, isValueOr, valueOrType } from "./valueOr.js";
 import { emitEnvRead, emitEnvWrite, envType } from "./processEnv.js";
 import { dotenvSig, emitDotenvConfig } from "./dotenv.js";
+import { authSig, emitAuth } from "./auth.js";
+import { emitSocketCall, socketSig } from "./socketIO.js";
+import { asyncStoreSig, emitAsyncStore } from "./asyncLocal.js";
 import { emitNumberParse, numberParseSig } from "./numberParse.js";
 import { isRecord, emitDelete, emitIn, emitKeyCount, emitObjectCall, emitRecordLiteral, emitRecordRead, emitRecordWrite, objectSig, recordReadType } from "./records.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
@@ -596,6 +599,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return emitBinary(e, ctx);
     case "CastExpr": {
       if (isRowsAccess(e.value, x => inferType(x, ctx))) return emitRows(e.value, resolveType(e.target, ctx.types), ctx);
+      if (e.value.kind === "CallExpr" && e.value.callee.kind === "Identifier" && e.value.callee.name === "auth:verify")
+        return emitCall(e.value, ctx, resolveType(e.target, ctx.types));
       const from = inferType(e.value, ctx);
       const to = resolveType(e.target, ctx.types);
       // (e as Error).message: a caught error already is one.
@@ -633,10 +638,10 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       // new Date(...): dates.ts.
       if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
       if (isRegExpNew(e, ctx)) return emitRegExpNew(e, ctx);
-      if (isPgNew(e)) return emitPgNew(e, ctx, url => {
-        if (!isString(inferType(url, ctx))) fail("the connection string must be a string", url.pos);
-        return url.kind === "Literal" ? rustStringLiteral(String(url.value)) : "&" + wrap(url, ctx, UNARY);
-      });
+      if (isPgNew(e)) return emitPgNew(e, ctx, value => inferType(value, ctx),
+        value => value.kind === "Literal" ? rustStringLiteral(String(value.value)) : "&" + wrap(value, ctx, UNARY),
+        value => emitExpr(value, ctx),
+        pgListener(e, ctx, arrow => emitClosure(arrow, ctx, ty("Fn", ERROR, UNIT))));
       if (isCollectionNew(e, ctx)) return emitCollectionNew(e, ctx, expected);
       if (isMutexNew(e, ctx)) return emitMutexNew(e, ctx);
       if (ctx.typeOnly.has(e.className)) fail(e.className + " was imported as a type only", e.pos);
@@ -889,6 +894,8 @@ function isRecursiveLink(e: Expr, ctx: Ctx): boolean {
 }
 
 function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
+  if (e.property === "length" && isRowsAccess(e.object, x => inferType(x, ctx)))
+    return `(${wrap(e.object.object, ctx, ATOM)}.rows.len() as i32)`;
   // process.env.PORT (processEnv.ts); r.key and Object.keys(r).length on a Record (records.ts).
   const env = emitEnvRead(e, ctx) ?? emitRecordRead(e, ctx) ?? emitKeyCount(e, ctx);
   if (env) return env;
@@ -1019,6 +1026,8 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 }
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
+  const auth = authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e);
+  if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
   const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
@@ -1170,7 +1179,7 @@ function pureStage(e: CallExpr, ctx: Ctx): boolean {
   return pure(a.body);
 }
 
-function requireJsonType(t: Ty, ctx: Ctx, pos: number, what = "JSON.parse"): void {
+export function requireJsonType(t: Ty, ctx: Ctx, pos: number, what = "JSON.parse"): void {
   if (t.name === DATE.name) fail(`${what} gives the text of a date, not a Date`, pos, "declare the field as a string, then convert it: new Date(text)");
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
   if (t.name === "Vec" || t.name === "Option" || isRecord(t)) return requireJsonType(innerOf(t), ctx, pos, what);
@@ -1187,6 +1196,10 @@ const isRowCount = (e: Expr, ctx: Ctx) =>
 
 /** `result.rows as User[]` → `result.decode::<User>()`: rows decoded by column name. */
 function emitRows(e: MemberExpr, target: Ty | undefined, ctx: Ctx): string {
+  if (!target || target.name === "_" || (target.name === "Vec" && target.args[0]?.name === "serde_json::Value")) {
+    ctx.features.add("json");
+    return `${wrap(e.object, ctx, ATOM)}.${ctx.pgDateText ? "json_rows_text_dates" : "json_rows"}()`;
+  }
   if (target?.name !== "Vec" || !target.args[0])
     fail("decode the rows into an array of a local interface", e.pos, "const users = result.rows as User[];");
   requireRowType(target.args[0], ctx, e.pos);
@@ -1223,7 +1236,7 @@ function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
 }
 
 /** Object and array literals keep their key order: `json!({ "id": id, "tags": ["a"] })`. */
-function jsonLiteral(e: Expr, ctx: Ctx): string {
+export function jsonLiteral(e: Expr, ctx: Ctx): string {
   if (e.kind === "ObjectExpr") {
     if (!e.fields.length) return "{}";
     // `{ id, nickname }` with an optional nickname: the key is left out when undefined.
@@ -1248,6 +1261,7 @@ function serializable(e: Expr, ctx: Ctx): Ty {
 
 /** JSON.stringify of primitives, arrays, tuples and local data interfaces (derive Serialize). */
 function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void {
+  if (t.name === "serde_json::Value") return;
   // A date is its ISO text in JSON, or null when invalid (dates.ts).
   if (t.name === DATE.name) return;
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
@@ -1270,6 +1284,8 @@ function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void
 }
 
 function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
+  const auth = emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx);
+  if (auth) return auth;
   const c = e.callee;
   // req.query.search as string | undefined → incoming.query("search")
   const read = emitRequestRead(e, ctx, rustStringLiteral);

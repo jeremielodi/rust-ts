@@ -262,7 +262,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && !ctx.lookup(e.callee.name)) {
             const name = e.callee.name;
             const imported = ctx.importedFns.get(name);
-            if (imported?.source === "node:fs/promises" || (name === "fetch" && ctx.unbound(name))) failing = ["builtin"];
+            if ((name.startsWith("auth:") && name !== "auth:uuid") || imported?.source === "node:fs/promises" || (name === "fetch" && ctx.unbound(name))) failing = ["builtin"];
             else if (!imported && ctx.fns.has(name)) failing = ["call", ctx.fns.get(name)];
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
