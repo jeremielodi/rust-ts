@@ -15,7 +15,8 @@ import { bindTwin, readTwin, twinSignatures, type RustTwin } from "./rustTwins.j
 import { captureFunction, lowerAsyncStores, lowerStoreCalls } from "./codegen/asyncLocal.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import type { ImportDecl, Program } from "./ast.js";
+import type { ImportDecl, Program, Reexport } from "./ast.js";
+import { originImport, reexportOrigin } from "./reexports.js";
 import { applyComments } from "./codegen/comments.js";
 import { Ctx, fail, rustName } from "./codegen/context.js";
 import { generate, prepare } from "./codegen/stmt.js";
@@ -33,6 +34,8 @@ interface Unit {
   runtimeDeps?: Unit[];
   /** Its Rust is written by hand, in the .rs file beside it (rustTwins.ts). */
   twin?: RustTwin;
+  /** The modules it re-exports names of (reexports.ts). */
+  reexported?: { reexport: Reexport; module: Unit }[];
 }
 
 function atSource<T>(unit: Unit, action: () => T): T {
@@ -69,7 +72,9 @@ function resolveImport(file: string, imp: ImportDecl, resolver: ResolverFactory)
   return fail("cannot find module " + spec, imp.pos, "looked for " + candidates.join(" and "));
 }
 
-function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>, http: boolean): void {
+/** Binds the imports of a module; returns the modules that declare the names it re-exports. */
+function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>, http: boolean): Unit[] {
+  const origins: Unit[] = [];
   const lines: string[] = [];
   applyComments(lines, imp.comments);
   for (const b of imp.bindings) {
@@ -84,6 +89,12 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
     if (dep.program.namespaces?.some(ns => ns.exported && ns.name === b.name)) {
       if (b.typeOnly) fail("a namespace cannot be imported as a type", b.pos);
       ctx.namespaces.set(b.local, { ...dep.ctx.namespaces.get(b.name)!, source: dep.path });
+      continue;
+    }
+    // export { f } from "./a": the name is imported from the module that declares it.
+    const origin = reexportOrigin(dep, b.name);
+    if (origin) {
+      origins.push(origin.module, ...bindImports(ctx, origin.module, originImport(imp, b, origin.name), reserved, http));
       continue;
     }
     const decl = dep.program.body.find(s => "exported" in s && s.exported && s.name === b.name);
@@ -105,6 +116,7 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
       reserved.add(local);
       ctx.importedFns.set(b.local, { name: b.name, source: dep.path, rust: local });
     } else {
+      if (local !== name && b.via) fail(`${b.via} is a type, and this module uses the name ${name} too`, b.pos, "rename one of them");
       if (local !== name) fail("type aliases in imports are not supported", b.pos, "import " + name + " under its original name");
       ctx.types.set(local, dep.ctx.types.get(name)!);
       if (http) shareForJson(dep.ctx.types.get(name));
@@ -114,6 +126,7 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
     lines.push(`use crate::${dep.name}::${name}${name === local ? "" : " as " + local};`);
   }
   if (lines.length) ctx.uses.add(lines.join("\n"));
+  return origins;
 }
 
 /** A module written in its own file (folders.ts): its source file and its Rust code. */
@@ -354,10 +367,19 @@ export function compileModules(source: string, file: string, program: Program, e
         const target = resolveImport(path, imp, resolver);
         if (active.has(target)) fail("cyclic import: " + [...active, target].map(p => basename(p)).join(" -> "), imp.pos);
         const dep = units.get(target) ?? visit(target, readFileSync(target, "utf8"));
-        bindImports(unit.ctx, dep, imp, reserved, !!application);
-        unit.deps.push(dep);
+        const origins = bindImports(unit.ctx, dep, imp, reserved, !!application);
+        unit.deps.push(dep, ...origins);
         if (!imp.bindings.length || imp.bindings.some(b => !b.typeOnly))
-          (unit.runtimeDeps ??= []).push(dep);
+          (unit.runtimeDeps ??= []).push(dep, ...origins);
+      }
+      // export { f } from "./a": the module of the names, visited before its importers.
+      for (const reexport of entry ? [] : unit.program.reexports ?? []) {
+        const target = resolveImport(path, { kind: "ImportDecl", source: reexport.source, bindings: [], pos: reexport.pos }, resolver);
+        if (active.has(target)) fail("cyclic import: " + [...active, target].map(p => basename(p)).join(" -> "), reexport.pos);
+        const module = units.get(target) ?? visit(target, readFileSync(target, "utf8"));
+        (unit.reexported ??= []).push({ reexport, module });
+        // As in Node.js, the module of the names is evaluated before the one that re-exports them.
+        if (!reexport.typeOnly) (unit.runtimeDeps ??= []).push(module);
       }
       if (!lowered) lowerApplication();
       // The Express request, global in TypeScript: its types for the modules that use it.

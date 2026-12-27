@@ -367,16 +367,27 @@ export interface ForOfStmt extends Commented {
   pos: number;
 }
 
+/** The names a module exports from another one; without names, all of them (`export *`). */
+export interface Reexport {
+  source: string;
+  names?: { name: string; exported: string; pos: number }[];
+  /** `export type { T } from "./a"`: the module is not evaluated. */
+  typeOnly?: boolean;
+  pos: number;
+}
+
 export interface ImportDecl extends Commented {
   kind: "ImportDecl";
   source: string;
-  bindings: { name: string; local: string; typeOnly: boolean; pos: number }[];
+  bindings: { name: string; local: string; typeOnly: boolean; pos: number; via?: string }[];
   pos: number;
 }
 
 export interface Program {
   namespaces?: { name: string; exported: boolean; pos: number; program: Program }[];
   imports?: ImportDecl[];
+  /** `export { f } from "./a"`, `export * from "./a"` (reexports.ts). */
+  reexports?: Reexport[];
   kind: "Program";
   body: Stmt[];
   /** Comments after the last statement. */

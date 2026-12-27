@@ -458,8 +458,35 @@ L’exemple [modules/main.ts](examples/modules/main.ts) importe une fonction sou
 - Les chemins commencent par `./` ou `../`. Un chemin sans extension cherche d’abord `nom.ts`, puis `nom/index.ts`. Un chemin en `.js` correspond au source `.ts`.
 - Les imports nommés couvrent les fonctions, namespaces, classes, interfaces, enums et unions exportées. Les alias sont disponibles pour les fonctions et les namespaces. Les types conservent leur nom d’origine.
 - Réserve `main` au fichier d’entrée. Les dépendances peuvent déclarer des fonctions et des types privés et exécuter des expressions au chargement. Place les variables modifiées et les structures de contrôle dans des fonctions. Les constantes de niveau supérieur sont permises (voir [Constantes de module](#constantes-de-module)).
-- Le compilateur signale les cycles, les symboles non exportés et les fichiers manquants. `import * as` et les réexportations restent hors périmètre. Les imports par défaut et `export const` servent aux routers et contrôleurs Express (voir [Express en plusieurs fichiers](#express-en-plusieurs-fichiers)) et aux [constantes de module](#constantes-de-module).
+- Le compilateur signale les cycles, les symboles non exportés et les fichiers manquants. `import * as` et les réexportations sont décrits dans [Imports d’espace de noms et réexportations](#imports-despace-de-noms-et-réexportations). Les imports par défaut et `export const` servent aux routers et contrôleurs Express (voir [Express en plusieurs fichiers](#express-en-plusieurs-fichiers)) et aux [constantes de module](#constantes-de-module).
 - `--ast` affiche les imports du fichier demandé. La vérification formelle avec `verify` reste limitée aux programmes autonomes dans un seul fichier.
+
+### Imports d’espace de noms et réexportations
+
+Tu peux importer tout un module sous un nom, et lire ses membres à travers ce nom :
+
+```ts
+import * as shapes from "./index";
+
+const origin: shapes.Point = { x: 1, y: 2 };
+const rect = new shapes.Rect(origin, 3, 4);
+console.log(shapes.distance(origin, rect.corner(shapes.Corner.BottomRight)));
+```
+
+Le compilateur remplace l’espace de noms par les imports nommés des membres que le fichier lit. Le Rust contient donc `use crate::geometry::Point;`, comme avec `import { Point }`. Si le fichier utilise déjà le nom d’un membre, la fonction ou la constante est importée sous un alias (`shapes.distance` devient `use crate::geometry::distance as shapes_distance;`). Un type ne prend pas d’alias : renomme l’un des deux. L’espace de noms se lit seulement par ses membres. `const m = shapes;` et `shapes["distance"]` sont refusés. `import * as path from "node:path"` fonctionne aussi, comme `import { join } from "node:path"`.
+
+Un module peut redonner les noms d’un autre module :
+
+```ts
+// index.ts : le « barrel » du dossier
+export * from "./geometry";
+export { shout as loud, SEPARATOR } from "./text";
+export { line, label } from "./report";
+```
+
+`export { label };` exporte une déclaration du fichier, ou redonne un nom importé. Le fichier qui importe `loud` depuis `./index` l’importe en Rust depuis le module qui le déclare : `use crate::text::shout as loud;`. Un module qui ne fait que réexporter ne produit aucun module Rust. `export *` ne redonne pas l’export par défaut, comme en JavaScript.
+
+Essaie `rust-ts run examples/barrel/main.ts`. Le programme affiche les mêmes lignes que Node.js. `export * as ns from` et l’export d’une déclaration sous un autre nom (`export { f as g };`) restent refusés.
 
 ### Packages TypeScript et initialisation
 

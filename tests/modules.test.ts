@@ -217,7 +217,7 @@ it.each([
   ['import {x} from "./missing";', "", /cannot find module/],
   ['import {x} from "node:fs";', "", /built-ins/],
   ['import x from "./lib";', "", /has no default export/],
-  ['import * as x from "./lib";', "", /named imports/],
+  ['import * as x from "./lib"; console.log(x);', "", /x is a namespace import: rust-ts reads it through its members/],
   ['import {x} from "./lib";', "function x():int{return 1;}", /does not export/],
   ['import {x} from "./lib";', 'import {y} from "./main";', /cyclic/],
   ['import {x} from "./lib";', 'const { state } = { state: 1 };', /only contain declarations/],

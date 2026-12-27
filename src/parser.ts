@@ -11,6 +11,8 @@ import { syntaxError } from "./oxcDiagnostics.js";
 import { lowerOptionalChain } from "./optionalChain.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
+import { expandNamespaceImports, namespaceMember, referencedNames } from "./namespaceImports.js";
+import { exportLocals, sourcedReexport } from "./reexports.js";
 import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
 import { armName, isStructuredArm, structuredArms, type ArmLowering } from "./matchArms.js";
 import { generatorReturnType, yieldStatement } from "./asyncGenerators.js";
@@ -22,6 +24,7 @@ export function parse(source: string, file = "input.ts"): Program {
   });
   const error = result.errors[0];
   if (error) throw syntaxError(source, error);
+  expandNamespaceImports(result.program);
   return lowerDestructuring(new Lowering(source, result.comments).program(result.program));
 }
 
@@ -285,9 +288,18 @@ class Lowering {
     const ids = new Set<string>();
     const imports: NonNullable<Program["imports"]> = [];
     const namespaces: NonNullable<Program["namespaces"]> = [];
+    const reexports: NonNullable<Program["reexports"]> = [];
+    const localExports: O.ExportSpecifier[] = [];
     sqlEnabled = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "pg");
     sqlAliases = sqlEnabled ? sqlValueAliases(n.body) : new Set();
+    const isReexport = (s: Statement) => (s.type === "ExportNamedDeclaration" && !s.declaration) || s.type === "ExportAllDeclaration";
     for (const s of n.body) {
+      // export { f } from "./a", export * from "./a", export { f }; (reexports.ts).
+      if (s.type === "ExportAllDeclaration" || (s.type === "ExportNamedDeclaration" && !s.declaration)) {
+        if (s.source) reexports.push(sourcedReexport(s));
+        else if (s.type === "ExportNamedDeclaration") localExports.push(...s.specifiers);
+        continue;
+      }
       const decl = s.type === "ExportNamedDeclaration" ? s.declaration : s;
       // `type SqlValue = string | int;`: no Rust declaration, the arrays name the runtime type (sqlUnion.ts).
       if (decl?.type === "TSTypeAliasDeclaration" && sqlAliases.has(decl.id.name)) {
@@ -323,8 +335,9 @@ class Lowering {
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
+          const via = namespaceMember(b);
           return { name: b.imported.name, local: b.local.name, pos: b.start,
-            typeOnly: s.importKind === "type" || b.importKind === "type" };
+            typeOnly: s.importKind === "type" || b.importKind === "type", ...(via && { via }) };
         });
         imports.push({ kind: "ImportDecl", source: s.source.value, bindings, pos: s.start,
           comments: this.comments.take(s.start) });
@@ -352,8 +365,12 @@ class Lowering {
           body: block, exported: false, pos: s.start, comments });
       } else if (s.type !== "EmptyStatement") body.push(this.statement(s));
     }
-    return { kind: "Program", body, ...(imports.length && { imports }),
-      ...(namespaces.length && { namespaces }), endComments: this.comments.take(this.source.length) };
+    const program: Program = { kind: "Program", body, ...(imports.length && { imports }),
+      ...(namespaces.length && { namespaces }), ...(reexports.length && { reexports }),
+      endComments: this.comments.take(this.source.length) };
+    if (localExports.length)
+      exportLocals(localExports, program, referencedNames(n.body.filter(s => s.type !== "ImportDeclaration" && !isReexport(s))));
+    return program;
   }
 
   private block(n: O.FunctionBody, functionBody = false): Block {
