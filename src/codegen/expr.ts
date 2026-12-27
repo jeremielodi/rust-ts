@@ -1752,7 +1752,7 @@ function emitArrayMethod(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx
   const arg = e.args[0];
   const method = c.property;
   if (!isKnown(item)) fail("the array needs an element type", c.pos);
-  if (method === "slice") return emitSlice(e, recv, item, ctx);
+  if (method === "slice") return emitSlice(e, recv, item, ctx, false, c.object);
   const standard = ctx.types.get(item.name)?.standard;
   if (method === "sort" && !arg && standard?.order) return emitSort(e, c, recv, "sort()", ctx);
   if (e.args.length > (method === "includes" || method === "reduce" ? 2 : 1) || (!arg && method !== "join"))
@@ -1819,20 +1819,26 @@ export function arrayArrow(arg: Expr, method: string, ctx: Ctx): ArrowExpr {
   return { kind: "ArrowExpr", pos, params, body: { kind: "CallExpr", callee: arg, args, pos } };
 }
 
-function emitSlice(e: CallExpr, recv: string, item: Ty, ctx: Ctx, borrow = false): string {
+function emitSlice(e: CallExpr, recv: string, item: Ty, ctx: Ctx, borrow = false, source?: Expr): string {
   if (e.args.length > 2) fail("slice expects at most two indices", e.pos);
-  if (!borrow && containsTrait(item)) fail("slice cannot copy trait objects", e.pos);
-  if (!borrow) requireBound(item, "Clone", ctx);
+  const local = source && varOf(source, ctx);
+  const move = source && local?.ty.name === "Vec" && local.rustName === recv &&
+    (!local.mode || local.mode === "owned") && !ctx.reused.has(source);
+  if (move && !e.args.length) return recv;
+  if (!borrow && !move && containsTrait(item)) fail("slice cannot copy trait objects", e.pos);
+  if (!borrow && !move) requireBound(item, "Clone", ctx);
   const bounds = e.args.map(a => {
     if (!isInt(inferType(a, ctx))) fail("slice indices must be integers", a.pos);
     return wrap(a, ctx, UNARY) + " as i64";
   });
   // Evaluate the receiver and both bounds once, before introducing local names.
   return `{
-    let (values, start, end) = (&${recv}, ${bounds[0] ?? "0i64"}, ${bounds[1] ?? "i64::MAX"});
+    let (${move ? "mut " : ""}values, start, end) = (${move ? "" : "&"}${recv}, ${bounds[0] ?? "0i64"}, ${bounds[1] ?? "i64::MAX"});
     let bound = |i: i64| if i < 0 { values.len().saturating_sub(i.unsigned_abs() as usize) } else { values.len().min(i as usize) };
     let from = bound(start);
-    ${borrow ? "&" : ""}values[from..bound(end).max(from)]${borrow ? "" : ".to_vec()"}
+    ${move ? `values.truncate(bound(end).max(from));
+    std::mem::drop(values.drain(..from));
+    values` : `${borrow ? "&" : ""}values[from..bound(end).max(from)]${borrow ? "" : ".to_vec()"}`}
 }`;
 }
 
@@ -1840,8 +1846,10 @@ function emitSort(e: CallExpr, c: MemberExpr, recv: string, operation: string, c
   const root = rootVar(c.object, ctx);
   if (root && !root.mutable) fail("cannot sort a constant: " + root.name, c.pos, "declare it with let");
   if (ctx.discarded === e) return `${recv}.${operation}`;
+  if (c.object.kind === "Identifier")
+    return `{ ${recv}.${operation}; ${emitOwned(c.object, ctx)} }`;
   requireBound(inferType(c.object, ctx), "Clone", ctx);
-  if (c.object.kind === "Identifier" || c.object.kind === "MemberExpr")
+  if (c.object.kind === "MemberExpr")
     return `{ ${recv}.${operation}; ${recv}.clone() }`;
   const temp = ctx.freshName("__sorted");
   return `{ let mut ${temp} = ${recv}; ${temp}.${operation}; ${temp} }`;
