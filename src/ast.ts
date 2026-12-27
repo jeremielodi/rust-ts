@@ -373,6 +373,8 @@ export interface TypeParam {
   name: string;
   associated?: boolean;
   bounds?: string[];
+  /** The full reference of each bound that has type arguments (`Source<int>`), aligned with bounds. */
+  boundTypes?: (TypeNode | undefined)[];
   pos: number;
 }
 

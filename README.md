@@ -2563,7 +2563,7 @@ function register(repo: Repository<User>, name: string): void {
 
 Dans [genericTraits.ts](examples/genericTraits.ts), `Users implements Repository<User>` fournit les deux méthodes. Le compilateur vérifie que `find` renvoie un `User` et que `save` en accepte un. Comme `save` modifie le dépôt, `register` emprunte celui-ci avec `&mut dyn Repository<User>`. Lance `rust-ts run examples/genericTraits.ts` pour afficher `Ada`.
 
-Les classes génériques peuvent aussi implémenter ces interfaces. Une classe peut fournir une seule spécialisation par interface. Les contraintes comme `R extends Repository<User>` et les paramètres de type propres à une méthode d’interface restent hors périmètre.
+Les classes génériques peuvent aussi implémenter ces interfaces. Une classe peut fournir une seule spécialisation par interface. Une contrainte comme `R extends Repository<User>` devient `R: Repository<User>` (voir [Types associés](#types-associés)). Les paramètres de type propres à une méthode d’interface restent hors périmètre.
 
 ### Méthodes génériques
 
@@ -2601,6 +2601,42 @@ function describe<T extends Named & Scored>(player: T): string {
 ```
 
 Le compilateur génère `fn describe<T: Named + Scored>` et vérifie que la classe fournie déclare `implements Named, Scored`. Si deux interfaces exigent une méthode du même nom, la contrainte est refusée comme ambiguë. Lance [multipleBounds.ts](examples/multipleBounds.ts) avec `rust-ts run examples/multipleBounds.ts` pour obtenir `Ada: 42`.
+
+### Types associés
+
+Le tag JSDoc `@associatedType` transforme un paramètre d’une interface de méthodes en type associé Rust. Chaque classe qui implémente l’interface fixe ce type une seule fois.
+
+```typescript
+/** @associatedType Item */
+interface Source<Item> {
+  read(): Item;
+}
+
+class Counter implements Source<int> {
+  private count: int = 0;
+
+  read(): int {
+    this.count += 1;
+    return this.count;
+  }
+}
+
+// S: Source<Item = i32> en Rust
+function total<S extends Source<int>>(source: S, times: int): int {
+  let sum = 0;
+  for (let i = 0; i < times; i++) sum += source.read();
+  return sum;
+}
+
+// T vient de l’implémentation de l’argument : int pour Counter.
+function first<T, S extends Source<T>>(source: S): T {
+  return source.read();
+}
+```
+
+Le trait devient `trait Source { type Item; fn read(&mut self) -> Self::Item; }` et `Counter` déclare `type Item = i32;`. Une contrainte avec arguments garde la valeur générique, sans `Box` : `S extends Source<int>` devient `S: Source<Item = i32>`. Un paramètre ordinaire reste positionnel, par exemple `R: Repository<Book>`. Ces contraintes sont acceptées sur les fonctions, les méthodes et les classes. Une contrainte peut nommer un autre paramètre de la même liste, comme `S extends Source<T>`. Le compilateur déduit alors `T` de l’`implements` de la classe passée en argument. Une annotation de type `Source<string>` devient `Box<dyn Source<Item = String>>`.
+
+Le compilateur refuse un argument dont l’implémentation ne correspond pas, par exemple `Repeat<String> implements Source<String>, not Source<i32>`. Il refuse aussi une contrainte sans arguments sur une interface générique. Lance [associatedTypes.ts](examples/associatedTypes.ts) et [associatedBounds.ts](examples/associatedBounds.ts) avec `rust-ts run`. Le second affiche la même sortie que sous Node.js.
 
 ## Types récursifs
 

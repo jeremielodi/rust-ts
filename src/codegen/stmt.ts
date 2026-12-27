@@ -1,6 +1,7 @@
 import { checkTraits } from "./traits.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
+import { boundText } from "./boundArgs.js";
 import { analyzeOwnership } from "./ownership.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
@@ -1875,7 +1876,7 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
     out.indent();
     const projected = s.typeParams?.map(p => {
       if (!p.associated) return ty(p.name);
-      out.line("type " + p.name + (p.bounds ? ": " + p.bounds.join(" + ") : "") + ";");
+      out.line("type " + p.name + (p.bounds ? ": " + boundText(p).join(" + ") : "") + ";");
       return ty("Self::" + p.name);
     });
     const receiver = projected && ty(s.name, ...projected);

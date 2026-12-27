@@ -2,6 +2,7 @@
 
 import type { TypeNode } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
+import { checkTypeBounds } from "./boundArgs.js";
 import { INDEX_TYPE } from "../parser.js";
 import { SQL_VALUE } from "../sqlUnion.js";
 
@@ -93,6 +94,7 @@ type UserTypes = ReadonlyMap<string, {
   typeParams?: import("../ast.js").TypeParam[];
   traits?: ReadonlySet<string>;
   standard?: import("./standard.js").StandardTraits;
+  implementedTypes?: ReadonlyMap<string, Ty>;
 }>;
 
 export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
@@ -195,6 +197,7 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
       }
       return actual;
     });
+    checkTypeBounds(info.typeParams, resolved, args.map(a => a.pos), userTypes);
     const result = ty(name, ...resolved);
     if (info.isTrait) {
       result.trait = true;

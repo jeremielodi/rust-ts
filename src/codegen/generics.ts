@@ -1,28 +1,37 @@
 import type { Expr, TypeNode, TypeParam } from "../ast.js";
 import { fail, type Ctx, type FieldInfo, type FnSig, type MethodInfo } from "./context.js";
 import { isKnown, renderType, resolveType, ty, UNKNOWN, type Ty } from "./types.js";
+import { boundText, boundTypes, checkBoundArgs, inferFromBounds } from "./boundArgs.js";
 
 // Type parameters are visible only while processing their declaration.
 // A constrained parameter exposes the trait's methods, without boxing the value.
 export function enterGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
   for (const p of params ?? []) {
     if (ctx.types.has(p.name)) fail("type parameter conflicts with another type: " + p.name, p.pos);
-    const methods = new Map<string, MethodInfo>();
-    for (const bound of p.bounds ?? []) {
-      const trait = ctx.types.get(bound);
-      if (!trait?.isTrait) fail("expected a method interface for bound " + bound, p.pos);
-      if (trait.typeParams) fail("generic trait bounds require type arguments and are not supported yet", p.pos);
-      for (const [name, method] of trait.methods) {
-        if (methods.has(name)) fail("ambiguous method " + name + " in bounds of " + p.name, p.pos,
-          "use distinct method names in the interfaces");
-        methods.set(name, method);
-      }
-    }
     ctx.types.set(p.name, {
       name: p.name, parameter: p,
       isClass: false, isTrait: false, traits: new Set(p.bounds),
-      privateMembers: new Set(), fields: new Map(), methods, ctor: undefined,
+      privateMembers: new Set(), fields: new Map(), methods: new Map(), ctor: undefined,
     });
+  }
+  // Bounds may name the other parameters of the list (S extends Source<T>).
+  for (const p of params ?? []) {
+    const info = ctx.types.get(p.name)!;
+    const methods = new Map<string, MethodInfo>();
+    const resolved = boundTypes(p, ctx);
+    for (const bound of p.bounds ?? []) {
+      const trait = ctx.types.get(bound);
+      if (!trait?.isTrait) fail("expected a method interface for bound " + bound, p.pos);
+      const args = resolved?.get(bound);
+      if (trait.typeParams && !args) fail("generic trait bounds require type arguments", p.pos, `${p.name} extends ${bound}<...>`);
+      for (const [name, method] of trait.methods) {
+        if (methods.has(name)) fail("ambiguous method " + name + " in bounds of " + p.name, p.pos,
+          "use distinct method names in the interfaces");
+        methods.set(name, args ? methodSig(args, name, ctx)! : method);
+      }
+    }
+    info.methods = methods;
+    if (resolved?.size) info.implementedTypes = resolved;
   }
 }
 
@@ -33,7 +42,7 @@ export function leaveGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
 export function genericList(params?: TypeParam[], declared = false, extra?: Map<string, Set<string>>): string {
   if (!params?.length) return "";
   return "<" + params.map(p => {
-    const bounds = [...(declared ? p.bounds ?? [] : []), ...(extra?.get(p.name) ?? [])];
+    const bounds = [...(declared ? boundText(p) : []), ...(extra?.get(p.name) ?? [])];
     return bounds.length ? p.name + ": " + bounds.join(" + ") : p.name;
   }).join(", ") + ">";
 }
@@ -86,7 +95,7 @@ export function requireBound(t: Ty, bound: string, ctx: Ctx): void {
 
 type Bindings = Map<string, Ty>;
 
-function substitute(t: Ty, bindings: Bindings): Ty {
+export function substitute(t: Ty, bindings: Bindings): Ty {
   return bindings.get(t.name) ?? (t.args.length ? { ...t, args: t.args.map(a => substitute(a, bindings)) } : t);
 }
 
@@ -152,6 +161,7 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
       const value = call.args[i];
       if (value) match(p.input ?? p.ty, infer(value, ctx));
     });
+    inferFromBounds(params, bindings, ctx, match);
   }
   const args = params.map(p => {
     const actual = bindings.get(p.name) ?? UNKNOWN;
@@ -163,6 +173,7 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
     bindings.set(p.name, actual);
     return actual;
   });
+  if (validate) checkBoundArgs(params, bindings, ctx, call.pos);
   if (validate) linkBounds(declaration, params, args, ctx);
   return { sig: specialized(sig, bindings), args };
 }

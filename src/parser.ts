@@ -200,14 +200,18 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
     names.add(name);
     if (p.default || p.const || p.in || p.out) return unsupported(p);
     const bounds = new Set<string>();
+    const boundTypes: (TypeNode | undefined)[] = [];
     function addBound(bound: O.TSType): void {
       if (bound.type === "TSIntersectionType") return bound.types.forEach(addBound);
-      if (bound.type !== "TSTypeReference" || bound.typeName.type !== "Identifier" || bound.typeArguments)
+      if (bound.type !== "TSTypeReference" || bound.typeName.type !== "Identifier")
         fail(bound, "a type parameter bound must name a method interface");
+      if (bounds.has(bound.typeName.name)) fail(bound, "duplicate bound " + bound.typeName.name);
       bounds.add(bound.typeName.name);
+      boundTypes.push(bound.typeArguments ? typeNode(bound) : undefined);
     }
     if (p.constraint) addBound(p.constraint);
-    return { name, pos: p.start, ...(bounds.size && { bounds: [...bounds] }) };
+    return { name, pos: p.start, ...(bounds.size && { bounds: [...bounds] }),
+      ...(boundTypes.some(Boolean) && { boundTypes }) };
   });
   return { typeParams };
 }
