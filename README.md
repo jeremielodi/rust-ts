@@ -1482,7 +1482,7 @@ Une construction reconnue par Oxc doit encore avoir une traduction Rust pour êt
 - Types précis via [prelude/rust-ts.d.ts](prelude/rust-ts.d.ts) : `int` (= `number`, i32), `long`, `double`, `float`, `i64`, `u8`...
 - `let` = modifiable, `const` = immuable ; `export` = public ; `function main(): int` = code de sortie.
 - Le compilateur refuse `null`, `any` et l’héritage de classes. `undefined` est la valeur absente d’une `Option` : `T | undefined` s’écrit comme en TypeScript (voir [Valeurs optionnelles](#valeurs-optionnelles)), et `undefined` saute aussi un argument facultatif ou doté d’une valeur par défaut.
-- `Option` / `Result` (`Some`, `None`, `Ok`, `Err`), `match(valeur, { Ok: (v) => ..., Err: (e) => ... })`, propagation `f().try()` (→ `?`) et les méthodes `map`, `andThen`, `okOr`, `mapErr`... (voir [Option et Result](#option-et-result)).
+- `Option` / `Result` (`Some`, `None`, `Ok`, `Err`), `match(valeur, { Ok: (v) => ..., Err: (e) => ... })` avec gardes `when(test, bras)` et motifs imbriqués (voir [Gardes et motifs imbriqués](#gardes-et-motifs-imbriqués)), propagation `f().try()` (→ `?`) et les méthodes `map`, `andThen`, `okOr`, `mapErr`... (voir [Option et Result](#option-et-result)).
 - Les commentaires du `.ts` sont conservés dans le `.rs` (`/** */` reste un commentaire de doc sur les fonctions, structs, champs et méthodes).
 - Une interface de champs produit une structure. Une interface de méthodes produit un trait que les classes déclarent avec `implements`. Le compilateur vérifie les signatures et les accès aux membres privés.
 
@@ -1749,6 +1749,34 @@ function port(key: string): Result<int, ConfigError> {
 ```
 
 Pour convertir une `Option` dans une fonction qui renvoie un `Result`, utilise `okOr(erreur).try()`. Dans l’autre sens, utilise `ok().try()`. Lance [optionResult.ts](examples/optionResult.ts) avec `rust-ts run examples/optionResult.ts`. Ces exemples ne tournent pas sous Node.js, qui ne connaît pas `Option` ni `Result`.
+
+#### Gardes et motifs imbriqués
+
+Dans `match`, un bras peut être une liste. Chaque élément est soit `when(test, bras)`, soit une fonction fléchée, et Rust les essaie dans l’ordre. `when` devient une garde Rust (`Some(n) if n > 100 => ...`). Le dernier élément de la liste n’a pas de `when`. À la place d’un bras, un objet filtre la valeur contenue dans `Some`, `Ok` ou `Err` : `Ok: { Some: ..., None: ... }` devient `Ok(Some(x))` et `Ok(None)`.
+
+```ts
+function describe(id: int): string {
+  return match(lookup(id), {               // Result<Option<int>, string>
+    Ok: {
+      Some: [
+        when(n => n > 100, n => "large: " + n), // Ok(Some(n)) if n > 100
+        n => "small: " + n,                     // Ok(Some(n))
+      ],
+      None: () => "not found",                  // Ok(None)
+    },
+    Err: (e) => "error: " + e,
+  });
+}
+
+function label(code: int, strict: boolean): string {
+  return match(code, {
+    404: [when(() => strict, () => "missing (strict)"), () => "missing"], // 404 if strict
+    _: [when(c => c >= 500, c => "server error " + c), (c) => "other " + c],
+  });
+}
+```
+
+Le test et le bras de `when` reçoivent la même valeur et doivent lui donner le même nom. Le test peut aussi ignorer la valeur et lire une autre variable, comme `strict`. Les bras gardés ne comptent pas pour l’exhaustivité, comme en Rust. Il faut donc toujours un bras sans `when` pour chaque cas. rust-ts vérifie chaque niveau : le type de la valeur intérieure, les cas manquants (`case Ok(None) is missing`) et un `_` placé avant d’autres bras. Une chaîne à l’intérieur de `Some` se teste avec `when(s => s === "admin", ...)`, pas avec un bras littéral. Lance [matchGuards.ts](examples/matchGuards.ts) avec `rust-ts run examples/matchGuards.ts`.
 
 ### Opérateurs
 

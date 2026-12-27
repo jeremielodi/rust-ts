@@ -12,6 +12,7 @@ import { lowerOptionalChain } from "./optionalChain.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
 import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
+import { armName, isStructuredArm, structuredArms, type ArmLowering } from "./matchArms.js";
 
 export function parse(source: string, file = "input.ts"): Program {
   const result = parseSync(file, source, {
@@ -728,7 +729,19 @@ class Lowering {
     const subject = this.expr(arg);
     const seen = new Set<string>();
     const arms: MatchArm[] = [];
+    // Lists of guarded arms and nested arms (matchArms.ts).
+    const lower: ArmLowering = {
+      expr: e => this.expr(e), block: b => this.block(b), literal: l => this.literal(l),
+      params: f => signature(f).params.map(p => p.name), comments: until => this.comments.take(until),
+    };
     for (const prop of object.properties) {
+      if (isStructuredArm(prop) && prop.type === "Property") {
+        const name = armName(prop.key, lower);
+        if (seen.has(name)) fail(prop.key, "the arm " + name + " appears twice");
+        seen.add(name);
+        arms.push(...structuredArms(prop as O.ObjectProperty, lower));
+        continue;
+      }
       if (prop.type !== "Property" || prop.computed || prop.method || prop.value.type !== "ArrowFunctionExpression")
         fail(prop, "each arm must be an arrow function", hint);
       const { key, value } = prop;

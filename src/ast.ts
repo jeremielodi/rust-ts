@@ -261,6 +261,8 @@ export interface MatchExpr {
 
 export interface MatchArm extends Commented {
   pattern: Pattern;
+  /** `when(n => n > 10, n => ...)`: the arm applies only when this test holds (matchArms.ts). */
+  guard?: Expr;
   /** Arrow function body: an expression, or a block whose final `return` gives the arm's value. */
   body: Expr | Block;
   pos: number;
@@ -268,7 +270,9 @@ export interface MatchArm extends Commented {
 
 export type Pattern =
   /** `Some: (x) =>`, `None: () =>`, `Ok: (v) =>`, `Err: (e) =>` */
-  | { kind: "VariantPattern"; variant: "Some" | "None" | "Ok" | "Err"; binding: string | undefined }
+  | { kind: "VariantPattern"; variant: "Some" | "None" | "Ok" | "Err"; binding: string | undefined;
+      /** `Ok: { Some: (x) => ... }`: the pattern of the value inside, in place of a binding. */
+      inner?: Pattern }
   /** `1: () =>`, `"abc": () =>`, `true: () =>` */
   | { kind: "LiteralPattern"; literal: Literal }
   /** `_: () =>` or `_: (x) =>` (binds the whole value) */

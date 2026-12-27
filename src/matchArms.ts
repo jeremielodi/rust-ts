@@ -1,0 +1,153 @@
+// P7-6: guards and nested patterns in match(...), lowered to flat arms.
+//
+//   match(r, {
+//     Ok: {
+//       Some: [when(n => n > 10, n => "big"), n => "small"],
+//       None: () => "empty",
+//     },
+//     Err: (e) => "error",
+//   })
+//
+// gives the arms Ok(Some(n)) if n > 10, Ok(Some(n)), Ok(None) and Err(e), in this order.
+
+import type * as O from "oxc-parser";
+import type { Block, Comment, Expr, Literal, MatchArm, Pattern } from "./ast.js";
+import { CompileError } from "./diagnostics.js";
+
+/** What the parser lends to this module. */
+export interface ArmLowering {
+  expr(e: O.Expression): Expr;
+  block(b: O.BlockStatement): Block;
+  literal(l: Extract<O.Expression, { type: "Literal" }>): Literal;
+  /** The parameter names of an arrow function. */
+  params(f: O.ArrowFunctionExpression): string[];
+  comments(until: number): Comment[] | undefined;
+}
+
+function fail(node: O.Span, message: string, hint?: string): never {
+  throw new CompileError(message, node.start, hint);
+}
+
+const HINT = "Some: [when(n => n > 0, n => ...), n => ...], or Ok: { Some: (x) => ..., None: () => ... }";
+
+/** Whether a property of the arms object needs this module: its value is a list of arms or nested arms. */
+export function isStructuredArm(prop: O.ObjectExpression["properties"][number]): boolean {
+  return prop.type === "Property" && !prop.computed && !prop.method &&
+    (prop.value.type === "ArrayExpression" || prop.value.type === "ObjectExpression");
+}
+
+/** The name of an arm, to find duplicates: `Some`, `_`, `1`, `"a"`. */
+export function armName(key: O.PropertyKey, lower: ArmLowering): string {
+  if (key.type === "Identifier") return key.name;
+  if (key.type === "Literal") return JSON.stringify(lower.literal(key as Extract<O.Expression, { type: "Literal" }>).value);
+  return fail(key, "unsupported match arm");
+}
+
+interface Leaf {
+  pattern: Pattern;
+  guard?: Expr;
+  body: Expr | Block;
+  pos: number;
+}
+
+/** The pattern of a key, around the binding of its value or a nested pattern. */
+function keyPattern(key: O.PropertyKey, lower: ArmLowering, binding: string | undefined, inner?: Pattern): Pattern {
+  if (key.type === "Identifier") {
+    switch (key.name) {
+      case "Some": case "None": case "Ok": case "Err":
+        return { kind: "VariantPattern", variant: key.name, binding, ...(inner && { inner }) };
+      case "_": return { kind: "WildcardPattern", binding };
+      case "true": case "false":
+        return { kind: "LiteralPattern", literal: { kind: "Literal", litKind: "boolean", value: key.name === "true", raw: key.name, pos: key.start } };
+    }
+    return fail(key, "unknown match arm `" + key.name + "`", "possible arms: Some, None, Ok, Err, a literal or _");
+  }
+  if (key.type === "Literal") return { kind: "LiteralPattern", literal: lower.literal(key as Extract<O.Expression, { type: "Literal" }>) };
+  return fail(key, "unsupported match arm");
+}
+
+/** Whether the key gives a value to its arm (Some, Ok, Err, _). */
+function holdsValue(key: O.PropertyKey): boolean {
+  return key.type === "Identifier" && ["Some", "Ok", "Err", "_"].includes(key.name);
+}
+
+/** An arrow function arm: its binding and its body. */
+function arrowArm(key: O.PropertyKey, arrow: O.ArrowFunctionExpression, lower: ArmLowering): { binding?: string; body: Expr | Block } {
+  if (arrow.async) fail(arrow, "async callbacks are not supported yet");
+  const params = lower.params(arrow);
+  if (params.length > 1) fail(arrow, "a match arm takes at most one parameter");
+  if (params.length && !holdsValue(key))
+    fail(arrow, key.type === "Identifier" && key.name === "None" ? "None holds no value" : "a literal arm receives no value",
+      key.type === "Identifier" && key.name === "None" ? "write None: () => ..." : undefined);
+  const name = params[0];
+  const body = arrow.body.type === "BlockStatement" ? lower.block(arrow.body) : lower.expr(arrow.body as O.Expression);
+  return { binding: name === "_" ? undefined : name, body };
+}
+
+/** `when(test, body)`: the guard and the arm. The test and the arm share the name of the value. */
+function guardedArm(key: O.PropertyKey, call: O.CallExpression, lower: ArmLowering): { binding?: string; guard: Expr; body: Expr | Block } {
+  const [test, arm] = call.arguments;
+  if (call.arguments.length !== 2 || test?.type !== "ArrowFunctionExpression" || arm?.type !== "ArrowFunctionExpression")
+    fail(call, "`when` takes a test and an arm, both arrow functions", "when(n => n > 0, n => ...)");
+  const tested = lower.params(test);
+  if (tested.length > 1) fail(test, "the test of `when` takes at most one parameter");
+  if (tested.length && !holdsValue(key)) fail(test, "this arm gives no value to test", "when(() => condition, () => ...)");
+  if (test.body.type === "BlockStatement") fail(test, "the test of `when` is an expression", "when(n => n > 0, n => ...)");
+  const { binding, body } = arrowArm(key, arm, lower);
+  const name = tested[0] === "_" ? undefined : tested[0];
+  if (name && binding && name !== binding)
+    fail(test, `the test and the arm of \`when\` name the value differently: ${name} and ${binding}`, `use the same name: when(${binding} => ..., ${binding} => ...)`);
+  return { binding: binding ?? name, guard: lower.expr(test.body as O.Expression), body };
+}
+
+/** The flat arms of one key, in the order Rust tries them. */
+function leaves(key: O.PropertyKey, value: O.Expression, lower: ArmLowering): Leaf[] {
+  if (value.type === "ArrowFunctionExpression") {
+    const { binding, body } = arrowArm(key, value, lower);
+    return [{ pattern: keyPattern(key, lower, binding), body, pos: key.start }];
+  }
+  if (value.type === "ArrayExpression") {
+    if (!value.elements.length) fail(value, "an empty list of arms", HINT);
+    return value.elements.map((element, i) => {
+      if (element?.type === "CallExpression" && element.callee.type === "Identifier" && element.callee.name === "when") {
+        const { binding, guard, body } = guardedArm(key, element, lower);
+        return { pattern: keyPattern(key, lower, binding), guard, body, pos: element.start };
+      }
+      if (element?.type === "ArrowFunctionExpression") {
+        if (i !== value.elements.length - 1)
+          fail(element, "an arm without when(...) must be the last of its list", "the arms after it would never be reached");
+        const { binding, body } = arrowArm(key, element, lower);
+        return { pattern: keyPattern(key, lower, binding), body, pos: element.start };
+      }
+      return fail(element ?? value, "each arm of the list is when(test, arm) or an arrow function", HINT);
+    });
+  }
+  if (value.type === "ObjectExpression") {
+    if (!holdsValue(key) || (key.type === "Identifier" && key.name === "_"))
+      fail(value, "nested arms need a value to match: Some, Ok or Err", HINT);
+    if (!value.properties.length) fail(value, "an empty object of arms", HINT);
+    const seen = new Set<string>();
+    return value.properties.flatMap(prop => {
+      if (prop.type !== "Property" || prop.computed || prop.method) return fail(prop, "each arm must be an arrow function", HINT);
+      const name = armName(prop.key, lower);
+      if (seen.has(name)) fail(prop.key, "the arm " + name + " appears twice");
+      seen.add(name);
+      return leaves(prop.key, prop.value as O.Expression, lower).map(leaf => ({
+        ...leaf, pattern: keyPattern(key, lower, undefined, leaf.pattern),
+      }));
+    });
+  }
+  return fail(value, "each arm must be an arrow function", HINT);
+}
+
+/** The arms of a property whose value is a list of arms or nested arms. */
+export function structuredArms(prop: O.ObjectProperty, lower: ArmLowering): MatchArm[] {
+  const comments = lower.comments(prop.start);
+  return leaves(prop.key, prop.value as O.Expression, lower).map((leaf, i) => ({
+    pattern: leaf.pattern,
+    ...(leaf.guard && { guard: leaf.guard }),
+    body: leaf.body,
+    pos: leaf.pos,
+    ...(i === 0 && comments && { comments }),
+  }));
+}

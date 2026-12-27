@@ -7,6 +7,7 @@ import { isSharedType, refuseSharedChange } from "./shared.js";
 import { consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
 import { analyzeErrors } from "./errors.js";
 import { callSig, inferType, patternBindingType } from "./expr.js";
+import { patternLeaf } from "./matchPatterns.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { tagAccess, tagTest, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
@@ -353,8 +354,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           armDepth++;
           branches(e.arms.map(arm => () => {
             ctx.pushScope();
-            const p = arm.pattern;
-            if ("binding" in p && p.binding) bind(p.binding, patternBindingType(p, t), p);
+            const p = patternLeaf(arm.pattern); // `Ok(Some(n))`: n (matchPatterns.ts)
+            if ("binding" in p && p.binding) bind(p.binding, patternBindingType(arm.pattern, t), p);
+            if (arm.guard) visit(arm.guard);
             if (arm.body.kind === "Block") stmt(arm.body);
             else visit(arm.body, mode);
             ctx.popScope();

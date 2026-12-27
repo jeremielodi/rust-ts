@@ -44,6 +44,7 @@ import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, 
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { emitSharedCall, emitSharedNew, emitSharedValue, isSharedNew, isSharedType, isSharedValue, sharedMemberType, sharedMethodSig, sharedNewType, sharedPrintError } from "./shared.js";
 import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
+import { checkStructuredArms, guardCode, isStructuredMatch, patternLeaf } from "./matchPatterns.js";
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
@@ -2110,11 +2111,15 @@ function checkTry(t: Ty, pos: number, ctx: Ctx): void {
 
 export function patternBindingType(p: Pattern, subject: Ty): Ty {
   if (p.kind === "WildcardPattern") return subject;
-  if (p.kind === "VariantPattern") return p.variant === "Err" ? innerOf(subject, 1) : innerOf(subject);
+  if (p.kind === "VariantPattern") {
+    const inner = p.variant === "Err" ? innerOf(subject, 1) : innerOf(subject);
+    return p.inner ? patternBindingType(p.inner, inner) : inner; // `Ok(Some(n))`: the type of n (matchPatterns.ts)
+  }
   return UNKNOWN;
 }
 
 function patternBinding(p: Pattern): string | undefined {
+  p = patternLeaf(p);
   return p.kind === "LiteralPattern" ? undefined : p.binding;
 }
 
@@ -2155,14 +2160,15 @@ export function usesName(body: Expr | Block, name: string): boolean {
   return used;
 }
 
-function patternCode(p: Pattern, body: Expr | Block): string {
-  const bound = (b: string | undefined) => (b && usesName(body, b) ? rustName(b) : "_");
+function patternCode(p: Pattern, body: Expr | Block, guard?: Expr): string {
+  const bound = (b: string | undefined) => (b && (usesName(body, b) || (guard && usesName(guard, b))) ? rustName(b) : "_");
   switch (p.kind) {
     case "WildcardPattern":
       return bound(p.binding);
     case "LiteralPattern":
       return p.literal.litKind === "string" ? rustStringLiteral(String(p.literal.value)) : String(p.literal.raw);
     case "VariantPattern":
+      if (p.inner) return `${p.variant}(${patternCode(p.inner, body, guard)})`;
       return p.variant === "None" ? "None" : `${p.variant}(${bound(p.binding)})`;
   }
 }
@@ -2175,6 +2181,7 @@ function patternLabel(p: Pattern): string {
 
 /** Checks that the arms fit the subject's type and cover every case. */
 function checkArms(e: MatchExpr, subjectTy: Ty): void {
+  if (isStructuredMatch(e)) return checkStructuredArms(e, subjectTy);
   const variants = new Set<string>(e.arms.flatMap((a) => (a.pattern.kind === "VariantPattern" ? [a.pattern.variant] : [])));
   const literals = e.arms.flatMap((a) => (a.pattern.kind === "LiteralPattern" ? [a.pattern.literal] : []));
   const wildcard = e.arms.findIndex((a) => a.pattern.kind === "WildcardPattern");
@@ -2252,7 +2259,7 @@ export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, stat
     withArmScope(arm, subjectTy, ctx, () => {
       const binding = patternBinding(arm.pattern);
       if (link && binding) ctx.lookup(binding)!.mode = "ref";
-      const pat = patternCode(arm.pattern, arm.body);
+      const pat = patternCode(arm.pattern, arm.body, arm.guard) + guardCode(arm, ctx, g => inferType(g, ctx), g => emitExpr(g, ctx));
       if (arm.body.kind === "Block") {
         const emitBlock = ctx.emitArmBlock;
         if (!emitBlock) throw new Error("emitArmBlock is not initialized");

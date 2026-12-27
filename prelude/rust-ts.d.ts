@@ -372,11 +372,63 @@ declare function Err<E>(error: E): Result<never, E>;
  * ```
  * `_` covers every other case. In a block arm `{ ... }`, the final `return` gives the arm's value.
  */
+/**
+ * With guards (`when`) and nested arms (`Ok: { Some: ..., None: ... }`): one signature for every value,
+ * declared first, since TypeScript types the arrow functions, and the `when` calls, with the first one it tries.
+ * → Rust `Ok(Some(x)) if test => ...` (arm types below)
+ */
+declare function match<V, R>(value: V, arms: MatchArms<V, R>): R;
 declare function match<T, R>(value: Option<T>, arms: { Some?: (value: T) => R; None?: () => R; _?: () => R }): R;
 /** Optional interface fields are represented as Option in generated Rust. */
 declare function match<T, R>(value: T & (undefined extends T ? unknown : never), arms: { Some: (value: Exclude<T, undefined>) => R; None: () => R }): R;
 declare function match<T, E, R>(value: Result<T, E>, arms: { Ok?: (value: T) => R; Err?: (error: E) => R; _?: () => R }): R;
 declare function match<R>(value: number | string | boolean, arms: { [literal: string]: () => R } & { _?: (value: never) => R }): R;
+
+// ---------- Guards and nested patterns ----------
+
+declare const __guarded: unique symbol;
+/** An arm that applies only when its test holds: built by `when`. */
+interface Guarded<T, R> {
+  readonly [__guarded]: (value: T) => R;
+}
+/**
+ * An arm with a test. → Rust guard `x if test => ...`
+ * ```ts
+ * match(score, {
+ *   Some: [when(s => s >= 90, () => "A"), s => "other " + s],
+ *   None: () => "absent",
+ * });
+ * ```
+ * In a list of arms, Rust tries them in order; the last one has no `when`.
+ */
+declare function when<T, R>(test: (value: T) => boolean, arm: (value: T) => R): Guarded<T, R>;
+
+/** An arm that receives a value: an arrow function, or a list of arms ending without `when`. */
+type ValueArm<T, R> = ((value: T) => R) | (Guarded<T, R> | ((value: T) => R))[];
+/** An arm that receives no value (None, a literal). */
+type EmptyArm<R> = (() => R) | (Guarded<unknown, R> | (() => R))[];
+/** The arms of a value inside Some, Ok or Err: an arm, or nested arms when it is an Option or a Result. */
+type NestedArm<T, R> = ValueArm<T, R> | NestedArms<T, R>;
+type OptionValue<V> = V extends Option<infer T> ? T : never;
+type ResultValue<V> = V extends Result<infer T, unknown> ? T : never;
+type ResultError<V> = V extends Result<unknown, infer E> ? E : never;
+/**
+ * The arms of a value, by the cases of its type. The conditional types stay in the type arguments:
+ * at the top, TypeScript would not resolve them in time to type the `when` calls.
+ */
+interface NestedArms<V, R> {
+  Some?: NestedArm<OptionValue<V>, R>;
+  None?: EmptyArm<R>;
+  Ok?: NestedArm<ResultValue<V>, R>;
+  Err?: NestedArm<ResultError<V>, R>;
+  _?: ValueArm<V, R>;
+}
+/** The arms of match: also an optional field (`Some` gets the value without undefined) and literals. */
+interface MatchArms<V, R> extends NestedArms<V, R> {
+  Some?: NestedArm<OptionValue<V> | (V extends Option<unknown> | Result<unknown, unknown> ? never : Exclude<V, undefined>), R>;
+  /** A literal arm receives no value. Inside Some, Ok or Err, a literal is tested with when. */
+  [literal: string]: NestedArm<never, R> | EmptyArm<R> | undefined;
+}
 
 // ---------- Console ----------
 

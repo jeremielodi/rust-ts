@@ -379,6 +379,7 @@ export function forEachExpr(node: Block | Stmt[], visit: (e: Expr) => void): voi
       case "MatchExpr":
         visitExpr(e.subject);
         for (const arm of e.arms) {
+          if (arm.guard) visitExpr(arm.guard);
           if (arm.body.kind === "Block") arm.body.body.forEach(visitStmt);
           else visitExpr(arm.body);
         }
