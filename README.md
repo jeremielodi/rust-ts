@@ -2849,6 +2849,31 @@ console.log(total, hits.get());
 
 Les valeurs capturées sont déplacées dans le thread. Une valeur encore utilisée après le `spawn` (ou au tour de boucle suivant) est clonée juste avant, et un paramètre capturé par un thread est pris par valeur : l'appelant le donne sans copie. Un thread ne peut pas modifier une variable capturée ni utiliser `this` : pour partager une valeur modifiable, utilise un `Mutex<T>`, qui devient `Arc<Mutex<T>>`. Ses méthodes sont `get()` (une copie), `set(v)`, `update(n => n + 1)` (remplacement atomique) et `lock(items => items.push(x))` (travail sur place, le résultat du callback est renvoyé). Un Mutex ou un handle ne peut pas encore être un champ d'objet. Node.js ne connaît pas `spawn` ni `Mutex` : ces programmes s'exécutent seulement compilés. Voir [threads.ts](examples/threads.ts).
 
+`m.set(m.get() + 1)` calcule d’abord la nouvelle valeur, puis verrouille le `Mutex` pour l’écrire. Le verrou de `get` est donc relâché avant celui de `set`, ce qui évite l’interblocage. Pour une modification atomique, préfère `update`.
+
+### Canaux, atomiques et RwLock
+
+```ts
+const [tx, rx] = channel<long>();          // mpsc::channel::<i64>()
+for (let p = 0; p < 4; p++) workers.push(worker(parts[p], tx));
+tx.close();                                 // drop(tx)
+let total: long = 0;
+for (const sum of rx) total += sum;         // for sum in rx.iter()
+
+const hits = new AtomicI32(0);              // Arc<AtomicI32>
+spawn(() => { hits.fetchAdd(1); });         // fetch_add(1, Ordering::SeqCst)
+
+const names = new RwLock<string[]>(["Ada"]); // Arc<RwLock<Vec<String>>>
+names.read(list => list.length);            // verrou partagé
+names.write(list => list.push("Grace"));    // verrou exclusif
+```
+
+- **Canaux** : `channel<T>()` renvoie un `Sender<T>` et un `Receiver<T>`. Chaque thread qui capture le `Sender` reçoit sa propre copie. `tx.send(v)` déplace le message, ou le clone s’il sert encore ensuite. `rx.recv()` attend le message suivant et renvoie `None` une fois tous les `Sender` fermés. `rx.tryRecv()` n’attend pas : il renvoie `None` si aucun message n’est déjà arrivé. Une boucle `for (const m of rx)` lit les messages jusqu’à la fermeture de tous les `Sender`. Ferme celui du thread courant avec `tx.close()` avant cette boucle, sinon elle ne s’arrête jamais. Un `Receiver` appartient à un seul thread : le partager est refusé, et utiliser `tx` après `close()` aussi.
+- **Atomiques** : `AtomicI32`, `AtomicI64`, `AtomicUsize` et `AtomicBool` deviennent `Arc<AtomicI32>`... Leurs méthodes sont `load`, `store`, `swap` et `compareExchange(actuelle, nouvelle)`, qui renvoie `Ok(précédente)` ou `Err(valeur réelle)`. Les entiers ont aussi `fetchAdd`, `fetchSub`, `fetchMax` et `fetchMin`. Toutes utilisent `Ordering::SeqCst`, et `fetchAdd` reboucle en cas de dépassement, comme en Rust.
+- **RwLock** : `new RwLock(v)` devient `Arc<RwLock<T>>`. `get`, `set` et `update` fonctionnent comme sur un `Mutex`. `read(f)` prend un verrou partagé, donc plusieurs lecteurs peuvent travailler en même temps, mais le callback ne peut pas modifier la valeur. `write(f)` prend le verrou exclusif.
+
+Comme `Mutex`, ces valeurs ne peuvent pas encore être des champs d’objet, et elles ne s’exécutent que compilées. Voir [channels.ts](examples/channels.ts).
+
 ## Statut
 
 Les étapes 1 à 13 et 15 à 25 sont terminées. Les mesures de performance de l’étape 14 sont reportées. Les contrats inspirés de [Rattle](https://github.com/anthropics/rattle) sont vérifiés à l’exécution. La commande `verify` couvre un sous-ensemble des fonctions non génériques. Voir [next_steps.md](next_steps.md).

@@ -110,6 +110,90 @@ declare class Mutex<T> {
   lock<R>(f: (value: T) => R): R;
 }
 
+/** A value shared between threads: many readers at once, or one writer. → Rust `Arc<RwLock<T>>` */
+declare class RwLock<T> {
+  constructor(value: T);
+  /** A copy of the value (shared lock). */
+  get(): T;
+  /** Replaces the value (exclusive lock). */
+  set(value: T): void;
+  /** Replaces the value with `f(value)` under the exclusive lock. */
+  update(f: (value: T) => T): void;
+  /** Reads the value under a shared lock: other readers may run at the same time. → `.read().unwrap()` */
+  read<R>(f: (value: T) => R): R;
+  /** Works on the value in place under the exclusive lock. → `.write().unwrap()` */
+  write<R>(f: (value: T) => R): R;
+}
+
+/** The sending side of a channel. Each thread gets its own copy. → Rust `mpsc::Sender<T>` */
+interface Sender<T> {
+  /** Sends a message; aborts the program if the receiver is gone. → `.send(v).unwrap()` */
+  send(value: T): void;
+  /** Closes this sender. The receiver's loop ends when every sender is closed. → `drop(tx)` */
+  close(): void;
+}
+
+/** The receiving side of a channel, owned by one thread. → Rust `mpsc::Receiver<T>` */
+interface Receiver<T> {
+  /** Waits for the next message; None once every sender is closed. → `.recv().ok()` */
+  recv(): Option<T>;
+  /** The next message if one is waiting, without blocking. → `.try_recv().ok()` */
+  tryRecv(): Option<T>;
+  /** `for (const m of rx)`: every message, until every sender is closed. */
+  [Symbol.iterator](): Iterator<T>;
+}
+
+/** A channel between threads: `const [tx, rx] = channel<int>()`. → `mpsc::channel::<T>()` */
+declare function channel<T>(): [Sender<T>, Receiver<T>];
+
+/** An integer shared between threads without a lock (sequentially consistent). → Rust `Arc<AtomicI32>` */
+declare class AtomicI32 {
+  constructor(value: i32);
+  load(): i32;
+  store(value: i32): void;
+  /** Stores `value` and gives the previous value. */
+  swap(value: i32): i32;
+  /** Stores `next` if the value is `current`: Ok(previous), otherwise Err(actual value). */
+  compareExchange(current: i32, next: i32): Result<i32, i32>;
+  /** Adds and gives the previous value (wraps around on overflow). */
+  fetchAdd(value: i32): i32;
+  fetchSub(value: i32): i32;
+  fetchMax(value: i32): i32;
+  fetchMin(value: i32): i32;
+}
+/** → Rust `Arc<AtomicI64>` */
+declare class AtomicI64 {
+  constructor(value: i64);
+  load(): i64;
+  store(value: i64): void;
+  swap(value: i64): i64;
+  compareExchange(current: i64, next: i64): Result<i64, i64>;
+  fetchAdd(value: i64): i64;
+  fetchSub(value: i64): i64;
+  fetchMax(value: i64): i64;
+  fetchMin(value: i64): i64;
+}
+/** → Rust `Arc<AtomicUsize>` */
+declare class AtomicUsize {
+  constructor(value: usize);
+  load(): usize;
+  store(value: usize): void;
+  swap(value: usize): usize;
+  compareExchange(current: usize, next: usize): Result<usize, usize>;
+  fetchAdd(value: usize): usize;
+  fetchSub(value: usize): usize;
+  fetchMax(value: usize): usize;
+  fetchMin(value: usize): usize;
+}
+/** A boolean shared between threads without a lock. → Rust `Arc<AtomicBool>` */
+declare class AtomicBool {
+  constructor(value: boolean);
+  load(): boolean;
+  store(value: boolean): void;
+  swap(value: boolean): boolean;
+  compareExchange(current: boolean, next: boolean): Result<boolean, boolean>;
+}
+
 // ---------- Numeric types (number → int by default) ----------
 
 /** 32-bit integer (Rust `i32`). This is also what `number` means. */

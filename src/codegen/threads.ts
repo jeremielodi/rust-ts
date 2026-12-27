@@ -6,10 +6,11 @@ import { requireBound } from "./generics.js";
 import { fail, rustName, type Ctx, type FnSig, type VarInfo } from "./context.js";
 import { callbackType, checkFieldValue, emitAssign, emitClosure, emitExpr, emitOwned, inferType } from "./expr.js";
 import { varOf } from "./unions.js";
+import { isSyncType } from "./syncTypes.js";
 import { UNIT, UNKNOWN, containsTrait, isCopy, isKnown, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 /** Values that cannot be printed, compared or stored in a struct yet. */
-export const isThreadType = (t: Ty): boolean => t.name === "Mutex" || t.name === "JoinHandle" || t.args.some(isThreadType);
+export const isThreadType = (t: Ty): boolean => t.name === "Mutex" || t.name === "JoinHandle" || isSyncType(t) || t.args.some(isThreadType);
 
 /** What the ownership pass learns about a `spawn` call. */
 export interface SpawnInfo {
@@ -121,7 +122,7 @@ function references(node: unknown, found: Expr[] = [], repeated?: Set<Expr>, inL
   }
   // Callbacks may run many times, except those of Mutex.update / Mutex.lock (run once).
   const once = n.kind === "CallExpr" && (n as CallExpr).callee.kind === "MemberExpr" &&
-    ["update", "lock"].includes(((n as CallExpr).callee as MemberExpr).property);
+    ["update", "lock", "read", "write"].includes(((n as CallExpr).callee as MemberExpr).property);
   const loop = inLoop || n.kind === "LoopStmt" || n.kind === "ForOfStmt" || (n.kind === "ArrowExpr" && !onceArrows.has(n));
   if (once) (n as CallExpr).args.forEach(arg => onceArrows.add(arg));
   for (const [key, value] of Object.entries(node)) if (key !== "comments" && key !== "after") references(value, found, repeated, loop);
@@ -164,7 +165,8 @@ export function emitSpawn(e: CallExpr, ctx: Ctx): string {
       const shared = borrowed || info?.live.has(name) || info?.crossing.has(name);
       if (!shared) continue;
       if (v.ty.name === "JoinHandle") fail(`a thread handle cannot be shared: \`${name}\``, arrow.pos, "join it in the thread that created it");
-      if (v.ty.name !== "Mutex") requireBound(v.ty, "Clone", ctx);
+      if (v.ty.name === "Receiver") fail(`a Receiver cannot be shared: \`${name}\``, arrow.pos, "give it to one thread, and receive every message there");
+      if (v.ty.name !== "Mutex" && !isSyncType(v.ty)) requireBound(v.ty, "Clone", ctx);
       const copy = borrowed && isString(v.ty) ? `${v.rustName}.to_owned()` : `${v.rustName}.clone()`;
       lets.push(`let ${v.rustName} = ${copy};`);
       ctx.declare(name, { rustName: v.rustName, ty: v.ty, mutable: false });
@@ -195,6 +197,17 @@ export function emitJoin(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
   return `${emitExpr(h, ctx)}.join().unwrap()`;
 }
 
+/**
+ * `*m.lock().unwrap() = value`. A value with calls is computed first: in `m.set(m.get() + 1)`,
+ * the guard of `get` would otherwise live until the end of the statement and block `set`.
+ */
+export function lockedSet(value: Expr, lock: string, inner: Ty, ctx: Ctx): string {
+  const code = emitOwned(value, ctx, inner);
+  if (value.kind === "Literal" || value.kind === "Identifier") return `*${lock} = ${code}`;
+  const name = ctx.freshName("value", []);
+  return `{\n    let ${name} = ${code};\n    *${lock} = ${name};\n}`;
+}
+
 function indent(code: string): string {
   return code.split("\n").map(l => (l ? "    " + l : l)).join("\n");
 }
@@ -214,7 +227,7 @@ export function emitMutexCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, c
       if (e.args.length !== 1 || !value) fail("`set` expects the new value", e.pos, "m.set(value)");
       if (ctx.discarded !== e) fail("`set` returns nothing", e.pos, "write it as a statement: m.set(value);");
       checkFieldValue(value, inner, "the value of Mutex.set", ctx);
-      return `*${lock} = ${emitOwned(value, ctx, inner)}`;
+      return lockedSet(value, lock, inner, ctx);
     }
     case "update":
     case "lock":
@@ -228,7 +241,7 @@ export function emitMutexCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, c
  * `m.update(n => n + 1)` → `{ let mut guard = m.lock().unwrap(); let n = *guard; *guard = n + 1; }`;
  * `m.lock(xs => xs.push(1))` → the callback works on the locked value (`&mut *guard`) and gives its result.
  */
-function emitLocked(e: CallExpr, c: MemberExpr, lock: string, inner: Ty, ctx: Ctx): string {
+export function emitLocked(e: CallExpr, c: MemberExpr, lock: string, inner: Ty, ctx: Ctx): string {
   const arrow = e.args[0];
   const usage = c.property === "update" ? "m.update(n => n + 1)" : "m.lock(items => items.push(1))";
   if (e.args.length !== 1 || arrow?.kind !== "ArrowExpr" || arrow.params.length !== 1)

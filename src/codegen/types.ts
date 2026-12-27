@@ -3,6 +3,7 @@
 import type { TypeNode } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { checkTypeBounds } from "./boundArgs.js";
+import { isSyncName, renderSyncType, resolveSyncType } from "./syncTypes.js";
 import { INDEX_TYPE } from "../parser.js";
 import { SQL_VALUE } from "../sqlUnion.js";
 
@@ -168,6 +169,9 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   }
   if (INTS.includes(name) || FLOATS.includes(name)) return ty(name);
 
+  if (isSyncName(name)) return resolveSyncType(name, args.map(a => resolveType(a, userTypes)), message => {
+    throw new CompileError(message, pos);
+  })!;
   const generic = GENERICS[name];
   if (generic) {
     const [rustName, arity] = generic;
@@ -270,6 +274,8 @@ export function renderType(t: Ty, uses?: Set<string>): string {
   }
   if (t.trait) return "Box<dyn " + traitPath(t, uses) + ">";
   if (t.name === "Tuple") return `(${t.args.map(a => renderType(a, uses)).join(", ")}${t.args.length === 1 ? "," : ""})`;
+  const sync = renderSyncType(t, uses);
+  if (sync) return sync;
   // A Mutex is shared between threads: Arc<Mutex<T>>.
   if (t.name === "Mutex") {
     uses?.add("use std::sync::Arc;");

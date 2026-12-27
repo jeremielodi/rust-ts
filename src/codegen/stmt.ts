@@ -3,6 +3,7 @@ import { emitStandardTraits, standardTraits } from "./standard.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
+import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
@@ -1510,6 +1511,7 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
     return true;
   };
   if (source.kind === "entries") return entriesHeader(s, source, recv, mutableSource, ctx);
+  if (source.kind === "channel") return receiverHeader(s, source, recv, ctx);
   const method = source.kind === "vec" || source.kind === "set" ? "iter" : source.kind;
   if (s.pattern) {
     // for (const [n, name] of pairs) → for &(n, ref name) in pairs.iter()

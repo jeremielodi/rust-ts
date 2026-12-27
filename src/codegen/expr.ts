@@ -42,6 +42,7 @@ import { emitNumberParse, numberParseSig } from "./numberParse.js";
 import { isRecord, emitDelete, emitIn, emitKeyCount, emitObjectCall, emitRecordLiteral, emitRecordRead, emitRecordWrite, objectSig, recordReadType } from "./records.js";
 import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
+import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
@@ -83,7 +84,7 @@ function precOf(e: Expr, ctx: Ctx): number {
   // m.get() on a Mutex of Copy values reads as `*m.lock().unwrap()`.
   if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && e.callee.property === "get" && !e.args.length) {
     const t = inferType(e.callee.object, ctx);
-    if (t.name === "Mutex" && isCopy(t.args[0] ?? UNKNOWN)) return UNARY;
+    if ((t.name === "Mutex" || t.name === "RwLock") && isCopy(t.args[0] ?? UNKNOWN)) return UNARY;
   }
   if (e.kind === "AssignExpr") return 1;
   if (e.kind === "MatchExpr") return 0; // `match x { ... }`: parenthesized when used as an operand
@@ -221,6 +222,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (isPgNew(e)) return resolveType({ kind: "TypeRef", name: "pg:Pool", args: [], pos: e.pos }, ctx.types);
       if (isCollectionNew(e, ctx)) return collectionNewType(e, ctx);
       if (isMutexNew(e, ctx)) return mutexNewType(e, ctx);
+      if (isSyncNew(e, ctx)) return syncNewType(e, ctx);
       const info = ctx.types.get(e.className);
       if (!info?.typeParams) return ty(e.className);
       return constructorInstance(e, ctx).sig.ret;
@@ -381,6 +383,10 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     }
     const t = inferType(part.expr, ctx);
     if (t.name === "()") fail("an expression without a value cannot be printed", part.expr.pos);
+    if (isSyncType(t)) {
+      const [message, hint] = syncPrintError(t);
+      fail(message, part.expr.pos, hint);
+    }
     if (isThreadType(t)) {
       fail(t.name === "JoinHandle" ? "a thread handle cannot be printed" : t.name === "Mutex" ? "a Mutex cannot be printed" : "a value containing a Mutex or a thread handle cannot be printed",
         part.expr.pos, t.name === "JoinHandle" ? "print its result: h.join()" : "print the value it holds: m.get()");
@@ -649,6 +655,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         pgListener(e, ctx, arrow => emitClosure(arrow, ctx, ty("Fn", ERROR, UNIT))));
       if (isCollectionNew(e, ctx)) return emitCollectionNew(e, ctx, expected);
       if (isMutexNew(e, ctx)) return emitMutexNew(e, ctx);
+      if (isSyncNew(e, ctx)) return emitSyncNew(e, ctx);
       if (ctx.typeOnly.has(e.className)) fail(e.className + " was imported as a type only", e.pos);
       const info = ctx.types.get(e.className);
       if (!info) fail(`unknown class \`${e.className}\``, e.pos);
@@ -1052,6 +1059,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (c.name === "assert") return { params: [], ret: UNIT };
     if (c.name === "String" || URI_FUNCTIONS.has(c.name)) return { params: [], ret: STRING };
     if (isSpawn(e, ctx)) return spawnSig(e, ctx);
+    if (isChannelCall(e, ctx)) return channelSig(e, ctx);
     if (c.name === "parseInt" || c.name === "tryInto")
       return { params: [], ret: ty("Result", integerTarget(e, c.name, ctx), STRING) };
     const arg = e.args[0];
@@ -1078,6 +1086,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (recvTy.name === EXPRESS_APP.name) return { params: [], ret: UNIT };
   if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
+  if (isSyncType(recvTy)) return syncMethodSig(e, c, recvTy, ctx);
   if (recvTy.name === "Vec") {
     if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
     if (c.property === "includes") return { params: [], ret: BOOL };
@@ -1438,6 +1447,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
 
   if (c.kind === "Identifier") {
     if (isSpawn(e, ctx)) return emitSpawn(e, ctx);
+    if (isChannelCall(e, ctx)) return emitChannel(e, ctx);
     if (ctx.types.has(c.name)) fail(`\`${c.name}\` is a type`, c.pos, `to create an instance: new ${c.name}(...)`);
     if (ctx.namespaces.has(c.name)) fail(c.name + " is a namespace, not a function", c.pos);
     if (c.name === "test")
@@ -1518,6 +1528,7 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     ? emitMember(c.object, ctx, true) : consumes ? emitOwned(c.object, ctx) : wrap(c.object, ctx, ATOM);
   if (isBytes(objTy) && c.property === "toString") return emitBufferString(e, recv);
   if (objTy.name === "Mutex") return emitMutexCall(e, c, recv, objTy, ctx);
+  if (isSyncType(objTy)) return emitSyncCall(e, c, recv, objTy, ctx);
   if (objTy.name === "JoinHandle") {
     if (c.property !== "join") fail(`a thread handle has no method \`${c.property}\``, c.pos, "available method: join");
     return emitJoin(e, c, ctx);
