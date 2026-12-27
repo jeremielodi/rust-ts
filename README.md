@@ -2388,6 +2388,25 @@ Le paramètre `f` devient `impl Fn(i32) -> i32`. Annote les paramètres d’une 
 
 Dans [iterators.ts](examples/iterators.ts), `values.slice(1, -1).map(scale)` emprunte une tranche du tableau. Une tranche stockée séparément garde sa propre copie. Le compilateur fusionne les chaînes simples de `map` et `filter` sur des valeurs copiables. Les blocs et les appels de fonctions conservent l’ordre d’évaluation par étape.
 
+### Itérateurs paresseux
+
+Les *iterator helpers* d’ES2025 (Node.js 22 et plus) donnent une seule chaîne d’itérateurs Rust, sans tableau entre les étapes. Le point de départ est `values()` d’un tableau, d’une `Map` ou d’un `Set`, ou bien `keys()` d’une `Map` ou d’un `Set`. Les étapes sont `map`, `filter`, `take`, `drop` et `flatMap`. La chaîne ne s’exécute qu’au dernier appel (`toArray`, `reduce`, `forEach`, `some`, `every` ou `find`) ou dans une boucle `for...of`.
+
+```ts
+const large = orders.values().filter(o => o.total >= 75).map(o => o.customer.toUpperCase()).take(2).toArray();
+// → orders.iter().filter(|&o| o.total >= 75).map(|o| o.customer.to_uppercase()).take(2).collect()
+
+for (const name of orders.values().filter(o => o.items.length === 0).map(o => o.customer)) {
+  console.log("no items:", name);
+}
+```
+
+La chaîne s’arrête dès que `take(2)` a ses deux éléments, comme en JavaScript. Les éléments ne sont copiés qu’à la fin, par `toArray` ou `find`. Avant cela, les fonctions fléchées les empruntent. Un indice (`map((o, rank) => ...)`) compte les éléments qui arrivent à cette étape. Un `take` négatif arrête le programme, comme le `RangeError` de JavaScript.
+
+Les chaînes de tableaux qui se terminent par `reduce`, `find`, `findIndex`, `some`, `every`, `forEach`, `.length` ou une boucle `for...of` sont fusionnées de la même façon. C’est aussi le cas des chaînes de plusieurs `map` et `filter` sur des objets. Par exemple, `orders.filter(o => o.total > 50).length` devient `.filter(...).count()`, sans tableau intermédiaire. JavaScript exécute chaque étape sur tout le tableau avant la suivante. La fusion n’a donc lieu que si les fonctions de `map` et `filter` n’ont aucun effet visible : pas d’appel de fonction (sauf les méthodes de chaînes et de `Math` sans effet), pas d’écriture, pas d’indexation ni de division entière par un élément. Sinon, les étapes restent séparées.
+
+Pour l’instant, un itérateur s’utilise là où il est construit : le stocker dans une variable ou le passer à une fonction est refusé. Modifier la collection pendant le parcours, ou modifier un objet obtenu par une chaîne, est aussi refusé. Lance [lazyIterators.ts](examples/lazyIterators.ts) avec `rust-ts run examples/lazyIterators.ts` ou `node --import tsx examples/lazyIterators.ts` : la sortie est la même.
+
 ## Objets et chaînes interpolées
 
 ```ts

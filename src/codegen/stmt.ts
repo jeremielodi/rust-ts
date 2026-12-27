@@ -3,6 +3,7 @@ import { emitStandardTraits, standardTraits } from "./standard.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
+import { lazyForOf } from "./lazyChains.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
@@ -1493,6 +1494,9 @@ const fullyKnown = (t: Ty): boolean => isKnown(t) && t.args.every(fullyKnown);
  * `for (const [k, v] of m)` → `for (k, v) in m.iter()`. Declares the loop variables.
  */
 function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
+  // Over an iterator chain, or an array chain fused into one iterator (lazyChains.ts).
+  const lazy = lazyForOf(s, ctx);
+  if (lazy) return lazy;
   const source = iterSource(s.iterable, ctx);
   if (!source || !fullyKnown(source.item)) fail("for...of requires a typed array, Set or Map", s.pos);
   const what = source.kind === "vec" ? "array" : source.kind === "set" ? "Set" : "Map";

@@ -430,6 +430,46 @@ interface MatchArms<V, R> extends NestedArms<V, R> {
   [literal: string]: NestedArm<never, R> | EmptyArm<R> | undefined;
 }
 
+// ---------- Lazy iterators ----------
+
+/**
+ * The iterator helpers of ES2025 (Node.js 22 and later), with the signatures of TypeScript's
+ * lib.esnext.iterator, so that `xs.values()`, `m.keys()` and `s.values()` can be chained:
+ * ```ts
+ * const firstSquares = xs.values().filter(x => x > 0).map(x => x * x).take(3).toArray();
+ * ```
+ * → one Rust iterator chain: `xs.iter().copied().filter(|&x| x > 0).map(|x| x * x).take(3).collect()`.
+ * Nothing runs before the last call (toArray, reduce, forEach, some, every, find) or a for...of loop.
+ */
+interface IteratorObject<T, TReturn, TNext> {
+  /** → `.map(|x| ...)` */
+  map<U>(callbackfn: (value: T, index: number) => U): IteratorObject<U, undefined, unknown>;
+  /** → `.filter(|x| ...)` */
+  filter<S extends T>(predicate: (value: T, index: number) => value is S): IteratorObject<S, undefined, unknown>;
+  filter(predicate: (value: T, index: number) => unknown): IteratorObject<T, undefined, unknown>;
+  /** The first `limit` elements. → `.take(limit)` */
+  take(limit: number): IteratorObject<T, undefined, unknown>;
+  /** Skips `count` elements. → `.skip(count)` */
+  drop(count: number): IteratorObject<T, undefined, unknown>;
+  /** The elements of the array each element gives. → `.flat_map(|x| ...)` */
+  flatMap<U>(callback: (value: T, index: number) => Iterator<U, unknown, undefined> | Iterable<U, unknown, undefined>): IteratorObject<U, undefined, unknown>;
+  /** → `.fold(initial, |acc, x| ...)` */
+  reduce(callbackfn: (previousValue: T, currentValue: T, currentIndex: number) => T): T;
+  reduce(callbackfn: (previousValue: T, currentValue: T, currentIndex: number) => T, initialValue: T): T;
+  reduce<U>(callbackfn: (previousValue: U, currentValue: T, currentIndex: number) => U, initialValue: U): U;
+  /** → `.collect::<Vec<_>>()` */
+  toArray(): T[];
+  /** → `.for_each(|x| ...)` */
+  forEach(callbackfn: (value: T, index: number) => void): void;
+  /** → `.any(|x| ...)` */
+  some(predicate: (value: T, index: number) => unknown): boolean;
+  /** → `.all(|x| ...)` */
+  every(predicate: (value: T, index: number) => unknown): boolean;
+  /** → `.find(|x| ...)` */
+  find<S extends T>(predicate: (value: T, index: number) => value is S): S | undefined;
+  find(predicate: (value: T, index: number) => unknown): T | undefined;
+}
+
 // ---------- Console ----------
 
 /** Must hold on entry, including optimized builds. */

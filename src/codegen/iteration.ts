@@ -10,7 +10,7 @@ import { receiverSource } from "./sync.js";
 
 export interface IterSource {
   /** vec/set: the elements; keys/values: of a Map; entries: `[k, v]` pairs of a Map. */
-  kind: "vec" | "set" | "keys" | "values" | "entries" | "channel";
+  kind: "vec" | "set" | "keys" | "values" | "entries" | "channel" | "lazy";
   /** The collection itself (`m` for `m.keys()`). */
   collection: Expr;
   /** Element type (`Tuple(K, V)` for entries). */
@@ -39,12 +39,14 @@ export function iterSource(e: Expr, ctx: Ctx): IterSource | undefined {
   if (t.name === "Vec") return { kind: "vec", collection: e, type: t, item: a };
   if (t.name === "HashSet") return { kind: "set", collection: e, type: t, item: a };
   if (t.name === "HashMap") return { kind: "entries", collection: e, type: t, item: ty("Tuple", a, b) };
+  // An iterator chain: xs.values().map(f) (lazyChains.ts).
+  if (t.name === "Iterator") return { kind: "lazy", collection: e, type: t, item: a };
   return receiverSource(t, e);
 }
 
 /** Iterating a Map or a Set makes the program use insertion-ordered collections (JS order). */
 export function markIterated(source: IterSource | undefined, ctx: Ctx): void {
-  if (source && source.kind !== "vec" && source.kind !== "channel") ctx.iterated.add(source.type.name);
+  if (source && source.kind !== "vec" && source.kind !== "channel" && source.kind !== "lazy") ctx.iterated.add(source.type.name);
 }
 
 /** Bindings of a pattern with their types: tuple elements, array items, struct fields. */

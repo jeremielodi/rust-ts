@@ -45,6 +45,7 @@ import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { emitSharedCall, emitSharedNew, emitSharedValue, isSharedNew, isSharedType, isSharedValue, sharedMemberType, sharedMethodSig, sharedNewType, sharedPrintError } from "./shared.js";
 import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
 import { checkStructuredArms, guardCode, isStructuredMatch, patternLeaf } from "./matchPatterns.js";
+import { emitLazyCall, emitLazyCollect, emitLazyLength, lazyCallType } from "./lazyChains.js";
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
@@ -126,6 +127,7 @@ function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
   if (!source) fail("`Array.from` expects an array, a Set, a Map or keys()/values()/entries()", pos);
   if (containsTrait(source.item)) fail("cannot copy a trait object", pos);
   if (source.kind === "vec") return emitOwned(source.collection, ctx);
+  if (source.kind === "lazy") return emitLazyCollect(source.collection, ctx); // Array.from(xs.values().map(f)) (lazyChains.ts)
   requireBound(source.item, "Clone", ctx);
   const recv = wrap(source.collection, ctx, ATOM);
   const copy = isCopy(source.item);
@@ -987,7 +989,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   }
   checkAccess(ctx, objTy.name, e.property, e.pos);
   if (e.property === "length" && isString(objTy)) return `${obj}.encode_utf16().count() as i32`;
-  if (e.property === "length" && objTy.name === "Vec") return `${obj}.len() as i32`;
+  if (e.property === "length" && objTy.name === "Vec") return emitLazyLength(e, ctx) ?? `${obj}.len() as i32`;
   if (objTy.name === "Tuple") {
     if (e.property !== "length") fail(`a tuple has no property \`${e.property}\``, e.pos, "read an element: t[0]");
     return String(objTy.args.length);
@@ -1095,6 +1097,9 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (isPg(recvTy)) return pgCallSig(recvTy, c.property, c.pos);
   if (isWs(recvTy)) return wsCallSig(c.property, c.pos);
   if (recvTy.name === EXPRESS_APP.name) return { params: [], ret: UNIT };
+  // Lazy iterators: xs.values(), m.keys() and the iterator helpers (lazyChains.ts).
+  const lazy = lazyCallType(e, c, recvTy, ctx);
+  if (lazy) return { params: [], ret: lazy };
   if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
   if (isSyncType(recvTy)) return syncMethodSig(e, c, recvTy, ctx);
@@ -1529,6 +1534,9 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
   const objTy = c.object.kind === "ThisExpr" ? (ctx.currentClass ? ty(ctx.currentClass.name) : UNKNOWN) : inferType(c.object, ctx);
   if (c.object.kind === "ThisExpr" && ctx.ctorLocals) fail("calling a method in the constructor is not supported", c.pos);
   const consumes = ["Option", "Result"].includes(objTy.name) && consumingMethods.has(c.property) || wrapperConsumes(objTy, c.property);
+  // Iterator chains, and array chains fused into one iterator (lazyChains.ts).
+  const lazyCall = emitLazyCall(e, c, objTy, ctx, expected);
+  if (lazyCall !== undefined) return lazyCall;
   const source = c.object;
   const fused = source.kind === "CallExpr" && pureStage(e, ctx) && pureStage(source, ctx);
   const slice = objTy.name === "Vec" && source.kind === "CallExpr" && source.callee.kind === "MemberExpr" &&
@@ -1801,7 +1809,7 @@ function emitArrayMethod(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx
 }
 
 // Adapt a named callback to the same argument binding rules as inline arrows.
-function arrayArrow(arg: Expr, method: string, ctx: Ctx): ArrowExpr {
+export function arrayArrow(arg: Expr, method: string, ctx: Ctx): ArrowExpr {
   if (arg.kind === "ArrowExpr") return arg;
   const sig = closureSig(inferType(arg, ctx));
   if (!sig || arg.kind !== "Identifier") return fail(method + " expects a callback", arg.pos);
