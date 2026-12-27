@@ -59,8 +59,15 @@ function dependencies(features: Features): string[] {
   return lines;
 }
 
-function manifestFor(features: Features): string {
-  return manifest.replace("[dependencies]", ["[dependencies]", ...dependencies(features)].join("\n"));
+/** Generated destructors must run when an uncaught throw unwinds a native stack. */
+export function needsUnwind(rust: string, runtime: RuntimeFile[]): boolean {
+  const hasDrop = (code: string) => /^\s*impl(?:<.*>)? std::ops::Drop for /m.test(code);
+  return hasDrop(rust) || runtime.some(file => hasDrop(file.code));
+}
+
+function manifestFor(features: Features, unwind = false): string {
+  const profile = unwind ? manifest.replace('panic = "abort"', '# rust-ts: run destructors\npanic = "unwind"') : manifest;
+  return profile.replace("[dependencies]", ["[dependencies]", ...dependencies(features)].join("\n"));
 }
 
 // Update dependencies only when the entire manifest matches a generated profile.
@@ -83,7 +90,7 @@ function managedManifest(current: string): boolean {
   const tokio = /^tokio = .*/m.exec(current)?.[0] ?? "";
   for (const name of ["rt", "fs", "time"] as const) if (tokio.includes('"' + name + '"')) features.add(name);
   if (tokio.includes('"sync"')) features.add("timers");
-  return manifestFor(features) === current;
+  return manifestFor(features) === current || manifestFor(features, true) === current;
 }
 
 function generatedMain(rust: string): string {
@@ -104,7 +111,7 @@ function replaceable(path: string): boolean {
 
 // Only refresh our own unmodified source. Cargo owns its lockfile and target/.
 export function writeCargoProject(dir: string, rust: string, features: Features, runtime: RuntimeFile[] = []): string {
-  const desired = manifestFor(features);
+  const desired = manifestFor(features, needsUnwind(rust, runtime));
   const toml = join(dir, "Cargo.toml");
   const src = join(dir, "src");
   const main = join(src, "main.rs");

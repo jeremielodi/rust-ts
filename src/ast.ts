@@ -425,6 +425,7 @@ export type BindingPattern =
   | { kind: "ObjectPattern"; props: (Binding & { key: string })[]; pos: number };
 
 export interface LetDecl extends Commented {
+  using?: boolean;
   kind: "LetDecl";
   /** Empty when `pattern` is set. */
   name: string;

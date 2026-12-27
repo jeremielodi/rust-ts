@@ -399,13 +399,17 @@ class Lowering {
   }
 
   private variable(s: O.VariableDeclaration): LetDecl {
-    if (s.kind !== "const" && s.kind !== "let" && s.kind !== "var" || s.declare) return unsupported(s);
+    if (s.kind === "await using") fail(s, "await using requires asynchronous disposal, which is not supported");
+    const resource = s.kind === "using";
+    if (!resource && s.kind !== "const" && s.kind !== "let" && s.kind !== "var" || s.declare) return unsupported(s);
     const v = s.declarations[0];
     if (!v || s.declarations.length !== 1) fail(s, "one variable per declaration");
     if (v.definite) return unsupported(v);
+    if (resource && (!v.init || v.id.type !== "Identifier")) fail(s, "using requires an initialized local name");
     const pattern = v.id.type === "Identifier" ? undefined : bindingPattern(v.id, e => this.expr(e));
     return { kind: "LetDecl", name: v.id.type === "Identifier" ? v.id.name : "", pattern, type: annotation(v.id.typeAnnotation),
-      mutable: s.kind !== "const", init: v.init ? this.expr(v.init) : undefined, pos: s.start };
+      mutable: !resource && s.kind !== "const", ...(resource && { using: true }),
+      init: v.init ? this.expr(v.init) : undefined, pos: s.start };
   }
 
   private lowerStatement(s: Statement): Stmt {
@@ -606,8 +610,12 @@ class Lowering {
       const comments = this.comments.take(pos, prev);
       if (m.type !== "TSMethodSignature" && m.type !== "TSPropertySignature" &&
           m.type !== "PropertyDefinition" && m.type !== "MethodDefinition") return unsupported(m);
-      if (m.computed || ("decorators" in m && m.decorators.length)) return unsupported(m);
-      const name = named(m.key);
+      const dispose = m.type === "MethodDefinition" && m.computed && m.key.type === "MemberExpression" &&
+        !m.key.computed && m.key.object.type === "Identifier" && m.key.object.name === "Symbol" &&
+        m.key.property.type === "Identifier" && m.key.property.name === "dispose";
+      if (m.computed && !dispose || ("decorators" in m && m.decorators.length)) return unsupported(m);
+      const name = dispose ? "[Symbol.dispose]" : named(m.key);
+      if (!dispose && name === "[Symbol.dispose]") fail(m, "use the computed method [Symbol.dispose]()");
       const isPrivate = m.accessibility === "private" || m.accessibility === "protected";
       if (m.type === "TSPropertySignature" || m.type === "PropertyDefinition") {
         if (m.static || ("declare" in m && m.declare)) return unsupported(m);
@@ -621,6 +629,8 @@ class Lowering {
         const isAsync = "async" in fn && fn.async;
         if (isAsync && m.kind === "constructor") fail(m, "a constructor cannot be async");
         const sig = signature(fn, e => this.expr(e), isAsync);
+        if (dispose && (m.static || isAsync || fn.typeParameters || sig.params.length || sig.returnType || isPrivate))
+          fail(m, "[Symbol.dispose]() must be a public synchronous instance method without parameters returning void");
         // async list(req, res): Promise<void> → returns void; the code generator checks its use.
         if (isAsync && sig.returnType) {
           const t = sig.returnType;

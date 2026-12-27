@@ -11,6 +11,9 @@ interface Response {
   json(): Promise<any>;
 }
 declare function fetch(url: string): Promise<Response>;
+/** Consume an owned local and release it immediately. */
+declare function drop<T>(value: T): void;
+
 interface Array<T> {
   /**
    * A view of the elements from `start` to `end` (excluded; negative indices count from the end):

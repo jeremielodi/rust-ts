@@ -1,5 +1,6 @@
 import { checkTraits } from "./traits.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
+import { checkDisposableClone, checkUsing, declaresDispose, DISPOSE, emitDropImpl } from "./dispose.js";
 import { emitViewLet } from "./views.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
@@ -1756,6 +1757,7 @@ function emitExprStmt(e: Expr, ctx: Ctx): string {
 function emitLet(s: LetDecl, ctx: Ctx): string {
   if (s.pattern) return emitLetPattern(s, s.pattern, ctx);
   let declared: Ty | undefined = s.type ? resolveType(s.type, ctx.types) : undefined;
+  checkUsing(s, declared, ctx);
   // `let x: number = 1.5` → f64 (rule: number becomes double when initialized with a decimal)
   if (declared && s.type?.kind === "TypeRef" && s.type.name === "number" && s.init?.kind === "Literal" && /[.eE]/.test(s.init.raw)) {
     declared = F64;
@@ -1779,12 +1781,13 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   const rn = timerVariable(s, ctx) ?? typeofOnlyName(s, rustName(s.name)) ?? rustName(s.name);
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
-  const mut = ((s.mutable || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
-  ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s });
+  const mut = ((s.mutable || s.using || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
+  ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s, using: s.using });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
   const annotation = shown && shown.name !== "Fn" ? `: ${renderType(shown, ctx.uses)}` : "";
-  return `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
+  const guard = s.using ? "#[allow(unused_variables)]\n" : "";
+  return guard + `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
 }
 
 // ---------- interfaces and classes ----------
@@ -1796,8 +1799,11 @@ const STRUCT_TRAITS = ["std::fmt::Debug", "Clone", "PartialEq"];
 function prepareDerives(program: Program, ctx: Ctx): void {
   for (const s of program.body) {
     if (s.kind !== "ClassDecl" && s.kind !== "InterfaceDecl") continue;
-    if (!ctx.types.get(s.name)?.isTrait)
-      ctx.derives.set(s.name, new Set(s.exported ? STRUCT_TRAITS : []));
+    if (!ctx.types.get(s.name)?.isTrait) {
+      const traits = new Set(s.exported ? STRUCT_TRAITS : []);
+      if (declaresDispose(s)) traits.delete("Clone");
+      ctx.derives.set(s.name, traits);
+    }
   }
   for (const [name, info] of ctx.types) {
     const source = ctx.derives.get(name);
@@ -1856,6 +1862,7 @@ function emitStruct(
     // `req.query as BookQuery`: the values are read one by one, the struct documents them.
     if (isQueryInterface(decls) && !exported) out.lines.splice(position, 0, "#[allow(dead_code)]");
     const required = ctx.derives.get(name);
+    checkDisposableClone(name, required, decls[0]?.pos ?? 0, ctx);
     const traits = STRUCT_TRAITS.filter(b => required?.has(b) && !(b === "PartialEq" && info.standard?.equality));
     // The ExpressRequest of the layers of app.use starts empty (expressLayers.ts).
     traits.push(...derives);
@@ -1930,6 +1937,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   emitConstructor(s, info, out, ctx);
   const traits = [...info.traits].map(name => ctx.types.get(name)!);
   for (const m of s.methods) {
+    if (m.name === DISPOSE) continue;
     if (traits.some(t => t.methods.has(m.name))) continue;
     out.line();
     emitMethod(m, info, s.exported, out, ctx);
@@ -1937,6 +1945,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   out.comments(s.endComments, { blankLines: false });
   out.dedent();
   out.line("}");
+  emitDropImpl(s, generics, target, out, m => emitMethod(m, info, false, out, ctx));
   for (const trait of traits) {
     out.line();
     const impl = info.implementedTypes!.get(trait.name)!;
@@ -1990,14 +1999,15 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   ctx.currentRet = mi.ret;
   ctx.currentFn = m.name;
   ctx.pushScope();
-  const self = mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
+  const dispose = m.name === DISPOSE;
+  const self = dispose || mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
   const params = m.params.map((p, i) => declareParam(p.name, mi.params[i]!, ctx));
   const vis = exported && !m.isPrivate ? "pub " : "";
   const retCode = mi.ret.name === "()" ? "" : ` -> ${renderType(mi.ret, ctx.uses)}`;
   out.comments(m.comments, { doc: true });
   const display = m.name === "toString" && info.standard?.display &&
     ![...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name));
-  const method = display ? "__rust_ts_display" :
+  const method = dispose ? "drop" : display ? "__rust_ts_display" :
     m.name === "default" && info.standard?.factory ? "__rust_ts_default" : rustName(m.name);
   const head = `${vis}${asyncPrefix(mi)}fn ${method}${genericList(m.typeParams, true)}(${[...self, ...params].join(", ")})${retCode}`;
   if (info.isTrait) out.line(head + ";");

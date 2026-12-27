@@ -2,6 +2,7 @@
 
 import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, MatchArm, MatchExpr, MemberExpr, Pattern } from "../ast.js";
 import { applyComments } from "./comments.js";
+import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from "./dispose.js";
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
@@ -485,6 +486,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (borrowedFieldRead(e, ctx)) return code + ".to_owned()";
   if (isCopy(actual)) return code;
   function cloneValue(): string {
+    refuseDisposableClone(actual, e.pos, ctx);
     requireBound(actual, "Clone", ctx);
     if (containsTrait(actual)) fail("cannot copy a trait object", e.pos, "borrow the value, or move it at its last use");
     return code + ".clone()";
@@ -494,6 +496,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (isRecursiveLink(e, ctx)) return code;
   if (e.kind === "Identifier") {
     const v = varOf(e, ctx);
+    refuseUsingMove(v, e.pos);
     if (v?.sliceView) return code + ".to_vec()";
     if (v?.mode === "ref" && isString(v.ty)) return code + ".to_owned()";
     if (v?.mode === "ref" || v?.mode === "mut" || ctx.reused.has(e)) return cloneValue();
@@ -503,8 +506,10 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (e.kind === "MemberExpr") {
     let root: Expr = e;
     while (root.kind === "MemberExpr") root = root.object;
+    // Rust forbids moving a field out of a value whose destructor still needs it.
+    const owner = root.kind === "Identifier" ? ctx.lookup(root.name) : undefined;
     if (root.kind === "IndexExpr" || root.kind === "ThisExpr" || (root.kind === "Identifier" &&
-        (ctx.reused.has(root) || ["ref", "mut"].includes(ctx.lookup(root.name)?.mode ?? "")))) return cloneValue();
+        (ctx.reused.has(root) || ownsDestructor(owner, ctx) || owner?.mode === "ref" || owner?.mode === "mut"))) return cloneValue();
   }
   return code;
 }
@@ -1343,6 +1348,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   const auth = emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
+  const dropped = emitDrop(e, ctx);
+  if (dropped) return dropped;
   // req.query.search as string | undefined → incoming.query("search")
   const read = emitRequestRead(e, ctx, rustStringLiteral);
   if (read) return read;
@@ -2053,7 +2060,7 @@ function rootVar(e: Expr, ctx: Ctx): { name: string; mutable: boolean } | undefi
   if (cur.kind !== "Identifier") return undefined;
   const v = ctx.lookup(cur.name);
   // A `const` pg client: its queries need the connection, not a new value.
-  return v ? { name: cur.name, mutable: v.mutable || v.ty.name === PG_CLIENT.name } : undefined;
+  return v ? { name: cur.name, mutable: v.mutable || !!v.using || v.ty.name === PG_CLIENT.name } : undefined;
 }
 
 // ---------- Option / Result ----------

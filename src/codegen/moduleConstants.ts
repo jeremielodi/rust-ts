@@ -171,6 +171,7 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
   const constants = registry(ctx);
   for (const decl of tops) {
     if (!chosen.has(decl)) continue;
+    if (decl.using) fail("a using binding cannot be shared as a module constant", decl.pos);
     if (decl.mutable)
       fail(`\`${decl.name}\` is a module variable${library ? "" : " that functions read"}: modified module state is not supported yet`, decl.pos,
         `declare it with const, or keep the state in an object: const ${decl.name} = ...;`);

@@ -10,7 +10,7 @@ import { CompileError, formatError } from "./diagnostics.js";
 import { parse } from "./parser.js";
 import { runTests } from "./testRunner.js";
 import { buildCache, withCargoTarget } from "./buildCache.js";
-import { writeCargoProject, type Features } from "./cargo.js";
+import { needsUnwind, writeCargoProject, type Features } from "./cargo.js";
 import type { RuntimeFile } from "./runtimeModules.js";
 import { wasmBindings } from "./wasm.js";
 import { compileFolder } from "./folders.js";
@@ -71,7 +71,7 @@ function writeRuntime(rs: string, runtime: RuntimeFile[]): void {
 
 function build(rs: string, exe: string, rust: string, native: boolean, dev: boolean, features: Features, runtime: RuntimeFile[]): void {
   const flags = dev ? ["opt-level=0", "debug-assertions=yes", "overflow-checks=yes"]
-    : ["opt-level=3", "codegen-units=1", "lto=fat", "panic=abort"];
+    : ["opt-level=3", "codegen-units=1", "lto=fat", needsUnwind(rust, runtime) ? "panic=unwind" : "panic=abort"];
   if (native) flags.push("target-cpu=native");
   // An explicit crate name also accepts input paths containing spaces and dots.
   const args = [rs, "--edition=2021", "--crate-name", "rust_ts_app", ...flags.flatMap(flag => ["-C", flag]), "-o", exe];

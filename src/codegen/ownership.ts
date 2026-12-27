@@ -308,6 +308,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
           const consumesArg = e.kind === "CallExpr" && (
+            (e.callee.kind === "Identifier" && e.callee.name === "drop" && ctx.unbound("drop")) ||
             (e.callee.kind === "Identifier" && ctx.unbound(e.callee.name) && ["Some", "Ok", "Err"].includes(e.callee.name)) ||
             (e.callee.kind === "MemberExpr" && e.callee.property === "push" && inferType(e.callee.object, ctx).name === "Vec") ||
             consumesCollectionArgs(e, ctx)

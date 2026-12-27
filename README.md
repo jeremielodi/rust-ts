@@ -3117,3 +3117,29 @@ fn read_input<'a>(parser: &'a Parser) -> &'a str { parser.input }
 ```
 
 Cette première inférence vise les fonctions privées synchrones à retour direct. Elle couvre aussi les retours de `xs.subarray(...)` et `s.slice(...)`. Une tranche de texte utilise `Cow<'a, str>` pour pouvoir remplacer un demi-caractère UTF-16 si nécessaire. Les structures prises en charge ont un champ texte emprunté et une seule fonction de construction. Les appels directs peuvent conserver une vue locale constante au dernier usage de la source. Les fonctions passées en rappel gardent leur signature possédée. Sous Node.js, lance l'exemple avec `node --import tsx --import ./prelude/node.mjs examples/async/run.mjs examples/borrowedReturns.ts`.
+
+## Libération des ressources avec `using`
+
+Une classe qui déclare une méthode publique synchrone `[Symbol.dispose](): void` reçoit une implémentation de `std::ops::Drop`. Le compilateur applique donc le destructeur à toutes les instances de cette classe, même celles créées avec `let` ou `const`.
+
+```ts
+class Guard {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](): void { console.log("close", this.name); }
+}
+
+function main() {
+  using outer = new Guard("outer");
+  using inner = new Guard("inner");
+  drop(inner);
+  console.log("done");
+}
+```
+
+Ce programme affiche `close inner`, puis `done`, puis `close outer`. Sans `drop(inner)`, les deux ressources sont libérées après `done`, dans l’ordre inverse de leur déclaration. Voir [l’exemple complet](examples/dispose.ts) pour les blocs imbriqués et le retour anticipé.
+
+- Une liaison `using` garde la ressource dans son bloc. Tu peux appeler ses méthodes et emprunter sa valeur. Le compilateur refuse de déplacer la liaison par valeur hors du bloc.
+- `drop(x)` est une extension de rust-ts. Elle consomme immédiatement une variable locale propriétaire dont le type ne se copie pas implicitement. Toute lecture ultérieure sur le même chemin est refusée. JavaScript n'a pas d'équivalent : un `using` garde la méthode de libération lue à sa déclaration. L'exemple ne tourne donc qu'en natif.
+- La libération s’effectue en sortie de bloc, y compris sur `return`, `break`, `continue` et lors de la propagation d’une exception. Les profils natifs générés pour ces programmes activent le déroulement de pile sur panique. Un arrêt brutal du processus ou un profil personnalisé configuré avec `panic = "abort"` peut empêcher cette libération.
+- `await using` et `[Symbol.asyncDispose]()` restent à implémenter.
