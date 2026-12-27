@@ -34,6 +34,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
   while (changed) {
     changed = false;
     ctx.reused = new WeakSet();
+    ctx.lastCallInputs = new WeakSet();
     ctx.writes = new WeakSet();
     ctx.mutated = new WeakSet();
     ctx.consumed = new WeakSet();
@@ -161,6 +162,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "Identifier": {
           const v = ctx.lookup(e.name);
           // A function used as a value: its errors would come from a callback.
+          if (v && ctx.fns.has(e.name)) ctx.shadowedFunctions.add(e);
           if (!v && ctx.fns.has(e.name) && !ctx.importedFns.has(e.name)) site(e, "value", e.pos, ctx.fns.get(e.name));
           const b = v && bindings.get(v);
           if (!b) return;
@@ -269,6 +271,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const from = e.kind === "CallExpr" ? arrayFrom(e, ctx) : undefined;
           if (from) markIterated(iterSource(from, ctx), ctx);
           const fn = e.kind === "NewExpr" ? ctx.types.get(e.className)?.ctor : callSig(e, ctx);
+          if (e.kind === "CallExpr" && e.callee.kind === "Identifier" &&
+              ctx.fns.has(e.callee.name) && ctx.lookup(e.callee.name)) ctx.shadowedFunctions.add(e.callee);
           // Recorded after the arguments: the error happens once they are evaluated.
           let failing: [ErrorSite["kind"], FnSig?] | undefined;
           if (e.kind === "NewExpr" && fn) failing = ["method", fn];
@@ -347,6 +351,17 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             }
           });
           if (held.length) uses.push(live => held.forEach(b => live.add(b)));
+          // Inspect liveness after the call, before adding temporary argument borrows.
+          if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && fn) {
+            for (const arg of e.args) {
+              if (arg.kind !== "Identifier") continue;
+              const v = ctx.lookup(arg.name);
+              const b = v && bindings.get(v);
+              if (b && depth === b.depth) uses.push(live => {
+                if (!live.has(b)) ctx.lastCallInputs.add(arg);
+              });
+            }
+          }
           if (spawn && e.args[0]?.kind === "ArrowExpr") {
             spawnStack.pop();
             const call = spawn.call as CallExpr;

@@ -8,6 +8,7 @@ import { lazyForOf } from "./lazyChains.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
+import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn, inferBorrows, type BorrowedReturn } from "./borrows.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
 import type { BindingPattern, Block, ClassDecl, Comment, Contract, EnumDecl, Expr, FieldDecl, FnDecl, ForOfStmt, InterfaceDecl, LetDecl, MethodDecl, Program, Stmt, SwitchCase, SwitchStmt, TryStmt, UnionDecl } from "../ast.js";
@@ -330,6 +331,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   checkTraits(program, ctx);
   collectModuleConstants(program, ctx);
   analyzeOwnership(program, ctx);
+  inferBorrows(program, ctx);
 }
 
 // Only inline fields affect struct size. Vec and other collection handles
@@ -429,9 +431,10 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   if (ctx.resultMode && fn.body.contracts?.some(c => c.kind === "ensures"))
     fail(`\`${fn.name}\` has ensures contracts, and its errors reach a try/catch`, fn.pos, "catch the errors inside the function");
   ctx.pushScope();
-  const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx));
-  const retCode = ctx.resultMode ? ` -> Result<${renderType(ret, ctx.uses)}, crate::RustTsError>`
-    : ret.name === "()" ? "" : ` -> ${renderType(ret, ctx.uses)}`;
+  const borrow = ctx.borrowedReturns.get(fn.name);
+  const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx, borrow?.param === i ? borrow.kind : undefined));
+  const retCode = borrowedReturnType(borrow, ret, ctx) ?? (ctx.resultMode ? ` -> Result<${renderType(ret, ctx.uses)}, crate::RustTsError>`
+    : ret.name === "()" ? "" : ` -> ${renderType(ret, ctx.uses)}`);
   const header = out.lines.length;
   beginBounds(sig, fn.typeParams, ctx);
   out.line();
@@ -440,7 +443,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   ctx.inAsync = false;
   ctx.resultMode = false;
   ctx.genericHeaders.push(() => {
-    const generics = genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
+    const generics = borrow ? "<'a>" : genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
     out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}fn ${name}${generics}(${params.join(", ")})${retCode} {`;
   });
   out.line("}");
@@ -449,7 +452,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   return out.lines;
 }
 
-export function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
+export function declareParam(name: string, param: ParamInfo, ctx: Ctx, borrow?: BorrowedReturn["kind"]): string {
   const { ty: t, mode } = param;
   const rn = typeofOnlyName(param, rustName(name)) ?? rustName(name);
   ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode, decl: param });
@@ -458,6 +461,7 @@ export function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
     return `${mut}${rn}: Option<${renderType(param.input, ctx.uses)}>`;
   }
   const type = t.trait && mode !== "owned" ? "dyn " + traitPath(t, ctx.uses) : renderType(t, ctx.uses);
+  if (borrow) return borrowedParam(rn, t, type, borrow, ctx);
   if (t.name === "Fn") return rn + ": " + type;
   if (mode === "ref") return rn + ": &" + (type === "String" ? "str" : type);
   if (mode === "mut") return rn + ": &mut " + type;
@@ -1051,6 +1055,8 @@ function alwaysReturns(stmts: Stmt[], ctx: Ctx): boolean {
 const okValue = (code: string, ctx: Ctx) => ctx.resultMode ? `Ok(${code})` : code;
 
 function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
+  const borrowed = emitBorrowedReturn(value, ret, ctx);
+  if (borrowed) return borrowed;
   if (ret.name === "Fn" && value.kind === "ArrowExpr") return "move " + emitOwned(value, ctx, ret);
   if (ret.name === "()") fail("this function returns nothing (`void`)", pos, "remove the value, or declare a return type");
   return emitOwned(value, ctx, ret);
@@ -1755,8 +1761,8 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
     declared = F64;
   }
   if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
-  // Views without a copy (views.ts).
-  const view = emitViewLet(s, declared, ctx);
+  // Views and borrowed results, without a copy (borrows.ts, views.ts).
+  const view = emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx);
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
@@ -1861,7 +1867,8 @@ function emitStruct(
     out.comments(endComments, { blankLines: false });
     return;
   }
-  out.line(`${vis}struct ${name}${genericList(info.typeParams)} {`);
+  const borrowedField = ctx.borrowedFields.get(name);
+  out.line(`${vis}struct ${name}${borrowedField ? "<'a>" : genericList(info.typeParams)} {`);
   out.indent();
   for (const [fname, f] of info.fields) {
     const fvis = exported && !privateFields.has(fname) ? "pub " : "";
@@ -1876,7 +1883,7 @@ function emitStruct(
       const wrapper = isString(storage) ? "PgText" : "PgNullableText";
       pgText.push([out.lines.length, [`    #[sqlx(try_from = "crate::rust_ts::postgres::${wrapper}")]`]]);
     }
-    out.line(`${fvis}${rustName(fname)}: ${renderType(storage, ctx.uses)},`);
+    out.line(`${fvis}${rustName(fname)}: ${borrowedField === fname ? "&'a str" : renderType(storage, ctx.uses)},`);
     out.comments(fieldDecls.get(fname)?.after);
   }
   out.dedent();

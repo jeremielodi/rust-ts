@@ -3,6 +3,7 @@
 import type { ArrowExpr, AssignExpr, Block, CallExpr, Commented, Expr, Literal, MatchArm, MatchExpr, MemberExpr, Pattern } from "../ast.js";
 import { applyComments } from "./comments.js";
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
+import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
 import { BYTES, DATE, ERROR, isBytes, REGEXP, RESPONSE } from "./types.js";
@@ -481,6 +482,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   const code = emitExpr(e, ctx, expected);
   const actual = inferType(e, ctx);
   if (borrowedRead(e)) return code + ".to_owned()";
+  if (borrowedFieldRead(e, ctx)) return code + ".to_owned()";
   if (isCopy(actual)) return code;
   function cloneValue(): string {
     requireBound(actual, "Clone", ctx);
@@ -653,7 +655,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (isRowsAccess(e, x => inferType(x, ctx))) return emitRows(e, expected, ctx);
       return emitMember(e, ctx);
     case "CallExpr":
-      return emitCall(e, ctx, expected);
+      return borrowedCallCode(e, emitCall(e, ctx, expected), ctx);
     case "NewExpr": {
       // new Date(...): dates.ts.
       if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
@@ -780,7 +782,7 @@ function structLiteral(e: ObjectLiteral, path: string, label: string, fields: Ma
     if (!field) fail(`unknown field: ${label}.${f.name}`, f.pos, "available fields: " + ([...fields.keys()].join(", ") || "(none)"));
     remaining.delete(f.name);
     const name = rustName(f.name);
-    const value = emitFieldValue(f.value, field, label + "." + f.name, ctx);
+    const value = borrowedFieldValue(f, label, ctx) ?? emitFieldValue(f.value, field, label + "." + f.name, ctx);
     return { field: f, code: name === value ? name : `${name}: ${value}` };
   });
   for (const [name, field] of remaining) {
@@ -1326,7 +1328,7 @@ function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void
   for (const field of info.fields.values()) requireSerializable(field.ty, ctx, pos, true);
 }
 
-function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
+export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
   if (e.typeArgs && e.callee.kind === "MemberExpr") {
     const c = e.callee;
     const owner = c.object.kind === "Identifier" && !ctx.lookup(c.object.name) && ctx.types.has(c.object.name)

@@ -3105,3 +3105,15 @@ Dans [examples/views.ts](examples/views.ts), `xs.subarray(a, b)` crée une vue d
 `subarray` n'existe en JavaScript que sur les tableaux typés. Le prélude de rust-ts le déclare sur les tableaux, et `prelude/node.mjs` l'ajoute à Node.js : `node --import tsx --import ./prelude/node.mjs examples/views.ts` affiche la même chose que `rust-ts run examples/views.ts`. Dans un projet qui dépend de rust-ts, écris `--import rust-ts/prelude/node.mjs`.
 
 Pour `const part = s.slice(a, b)`, le compilateur peut emprunter une tranche de texte au dernier usage de `s`. Les indices restent exprimés en unités UTF-16. Si une borne coupe une paire de substituts, la tranche utilise une chaîne allouée avec le caractère de remplacement U+FFFD. Les valeurs qui doivent devenir propriétaires de leurs données peuvent encore entraîner une copie.
+
+## Retours et champs empruntés
+
+Dans [examples/borrowedReturns.ts](examples/borrowedReturns.ts), la fonction `parser(input: string): Parser` renvoie `{ input }`. Le compilateur relie la durée de vie du champ à celle du paramètre. La fonction `readInput(parser: Parser): string` peut ensuite renvoyer une référence à ce champ. Toute la syntaxe des durées de vie reste dans le Rust généré.
+
+```rust
+struct Parser<'a> { input: &'a str }
+fn parser<'a>(input: &'a str) -> Parser<'a> { Parser { input } }
+fn read_input<'a>(parser: &'a Parser) -> &'a str { parser.input }
+```
+
+Cette première inférence vise les fonctions privées synchrones à retour direct. Elle couvre aussi les retours de `xs.subarray(...)` et `s.slice(...)`. Une tranche de texte utilise `Cow<'a, str>` pour pouvoir remplacer un demi-caractère UTF-16 si nécessaire. Les structures prises en charge ont un champ texte emprunté et une seule fonction de construction. Les appels directs peuvent conserver une vue locale constante au dernier usage de la source. Les fonctions passées en rappel gardent leur signature possédée. Sous Node.js, lance l'exemple avec `node --import tsx --import ./prelude/node.mjs examples/async/run.mjs examples/borrowedReturns.ts`.

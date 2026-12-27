@@ -218,6 +218,11 @@ export function rustName(name: string): string {
 }
 
 export class Ctx {
+  readonly borrowedFields = new Map<string, string>();
+  readonly borrowedReturns = new Map<string, import("./borrows.js").BorrowedReturn>();
+  readonly borrowedCalls = new WeakMap<CallExpr, import("./borrows.js").BorrowedReturn>();
+  lastCallInputs = new WeakSet<Expr>();
+  readonly shadowedFunctions = new WeakSet<Expr>();
   readonly features = new Set<import("../cargo.js").CargoFeature>();
   readonly jsonTypes = new Set<string>();
   /** Interfaces serialized by res.json (derive Serialize). */

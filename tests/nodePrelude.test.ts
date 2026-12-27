@@ -27,7 +27,7 @@ describe("Node prelude: subarray", () => {
 });
 
 describe.skipIf(!hasRustc())("Node prelude: the examples", () => {
-  for (const [file, runner] of [["examples/views.ts", []]] as const) {
+  for (const [file, runner] of [["examples/views.ts", []], ["examples/borrowedReturns.ts", ["examples/async/run.mjs"]]] as const) {
     it(`prints what Node.js prints for ${file}`, () => {
       const native = runRust(compile(readFileSync(file, "utf8"), file));
       expect(native.warnings).toBe("");
