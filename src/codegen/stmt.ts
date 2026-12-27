@@ -1,6 +1,6 @@
 import { checkTraits } from "./traits.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
-import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, requireBound } from "./generics.js";
+import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { analyzeOwnership } from "./ownership.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
@@ -12,7 +12,7 @@ import { applyComments, type CommentOptions } from "./comments.js";
 import { isCollection } from "./collections.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
-import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, ty, type Ty } from "./types.js";
+import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { isThreadType } from "./threads.js";
 import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
 import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route, type Shared, type WsServer } from "./express.js";
@@ -211,9 +211,9 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       const isTrait = s.kind === "InterfaceDecl" && s.methods.length > 0;
       ctx.types.set(s.name, {
         name: s.name, isClass: s.kind === "ClassDecl", isTrait,
-        typeParams: s.kind === "ClassDecl" ? s.typeParams : undefined,
+        typeParams: s.typeParams,
         standard: s.kind === "ClassDecl" ? standardTraits(s) : undefined,
-        traits: new Set(s.kind === "ClassDecl" ? s.implements : []),
+        traits: new Set(s.kind === "ClassDecl" ? s.implements.map(t => t.name) : []),
         privateMembers: new Set([...s.fields, ...s.methods].filter(m => m.isPrivate).map(m => m.name)),
         fields: new Map(), methods: new Map(), ctor: undefined,
       });
@@ -266,6 +266,14 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (!info) continue;
       const rustFields = new Map<string, string>();
       enterGenerics(info.typeParams, ctx);
+      if (s.kind === "ClassDecl" && s.implements.length) {
+        info.implementedTypes = new Map();
+        for (const ref of s.implements) {
+          if (!names.get(ref.name)?.isTrait) fail(ref.name + " is not a trait", ref.pos, "use an interface of methods");
+          if (info.implementedTypes.has(ref.name)) fail("duplicate implementation of " + ref.name, ref.pos);
+          info.implementedTypes.set(ref.name, resolveType(ref, names));
+        }
+      }
       for (const f of s.fields) {
         if (info.fields.has(f.name)) fail(`field \`${f.name}\` is declared twice`, f.pos);
         const key = rustName(f.name);
@@ -289,12 +297,21 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (s.kind === "ClassDecl" && s.ctor?.isPrivate) info.privateMembers.add("constructor");
       for (const m of s.methods) {
         if (info.methods.has(m.name)) fail(`method \`${m.name}\` is declared twice`, m.pos);
-        info.methods.set(m.name, { ...sigOf(m.params, m.returnType), receiver: m.isStatic ? "none" : "ref", ...methodAsync(m, s, ctx) });
+        if (m.typeParams && m.isStatic && info.typeParams)
+          fail("a static generic method on a generic class is not supported yet", m.pos, "use a generic function or an instance method");
+        if (m.typeParams && [...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name)))
+          fail("a generic method cannot implement a non-generic interface method", m.pos);
+        enterGenerics(m.typeParams, ctx);
+        info.methods.set(m.name, { ...sigOf(m.params, m.returnType), typeParams: m.typeParams,
+          receiver: m.isStatic ? "none" : "ref", ...methodAsync(m, s, ctx) });
+        leaveGenerics(m.typeParams, ctx);
       }
       const uses = (t: Ty, name: string): boolean => t.name === name || t.args.some(a => uses(a, name));
       for (const p of info.typeParams ?? []) {
+        if (info.isTrait && [...info.methods.values()].some(m =>
+          uses(m.ret, p.name) || m.params.some(arg => uses(arg.ty, p.name)))) continue;
         if (![...info.fields.values()].some(f => uses(f.ty, p.name)))
-          fail("unused class type parameter " + p.name, p.pos, "use it in a field");
+          fail("unused " + (s.kind === "ClassDecl" ? "class" : "interface") + " type parameter " + p.name, p.pos, "use it in a field");
       }
       leaveGenerics(info.typeParams, ctx);
     }
@@ -433,7 +450,7 @@ function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
     const mut = !param.defaultValue && ctx.mutated.has(param) ? "mut " : "";
     return `${mut}${rn}: Option<${renderType(param.input, ctx.uses)}>`;
   }
-  const type = t.trait && mode !== "owned" ? "dyn " + t.name : renderType(t, ctx.uses);
+  const type = t.trait && mode !== "owned" ? "dyn " + traitPath(t, ctx.uses) : renderType(t, ctx.uses);
   if (t.name === "Fn") return rn + ": " + type;
   if (mode === "ref") return rn + ": &" + (type === "String" ? "str" : type);
   if (mode === "mut") return rn + ": &mut " + type;
@@ -1852,9 +1869,18 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
   out.comments(comments, { doc: true });
   const info = ctx.types.get(s.name);
   if (info?.isTrait) {
-    out.line((s.exported ? "pub " : "") + "trait " + s.name + " {");
+    enterGenerics(s.typeParams, ctx);
+    const params = s.typeParams?.filter(p => !p.associated);
+    out.line((s.exported ? "pub " : "") + "trait " + s.name + genericList(params, true) + " {");
     out.indent();
-    for (const m of s.methods) emitMethod(m, info, false, out, ctx);
+    const projected = s.typeParams?.map(p => {
+      if (!p.associated) return ty(p.name);
+      out.line("type " + p.name + (p.bounds ? ": " + p.bounds.join(" + ") : "") + ";");
+      return ty("Self::" + p.name);
+    });
+    const receiver = projected && ty(s.name, ...projected);
+    for (const m of s.methods) emitMethod(m, info, false, out, ctx, receiver && methodSig(receiver, m.name, ctx));
+    leaveGenerics(s.typeParams, ctx);
     out.comments(s.endComments, { blankLines: false });
     out.dedent();
     out.line("}");
@@ -1887,8 +1913,24 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   out.line("}");
   for (const trait of traits) {
     out.line();
-    out.line(`impl${generics} ${trait.name} for ${target} {`);
+    const impl = info.implementedTypes!.get(trait.name)!;
+    const header = out.lines.length;
+    const path = traitPath(impl, ctx.uses, true);
+    out.line(`impl${generics} ${path} for ${target} {`);
+    // Rust requires the implementation itself to satisfy all bounds used by its methods.
+    if (s.typeParams) ctx.genericHeaders.push(() => {
+      const extra = new Map<string, Set<string>>();
+      for (const name of trait.methods.keys()) {
+        const sig = info.methods.get(name)!;
+        for (const [param, bounds] of ctx.inferredBounds.get(sig) ?? [])
+          extra.set(param, new Set([...(extra.get(param) ?? []), ...bounds]));
+      }
+      out.lines[header] = `impl${genericList(s.typeParams, true, extra)} ${path} for ${target} {`;
+    });
     out.indent();
+    impl.associated?.forEach((name, i) => {
+      if (name) out.line(`type ${name} = ${renderType(impl.args[i]!, ctx.uses)};`);
+    });
     for (const m of s.methods) {
       if (trait.methods.has(m.name)) emitMethod(m, info, false, out, ctx);
     }
@@ -1902,8 +1944,9 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
 function methodHeader(head: string, info: TypeInfo, sig: FnSig, out: Out, ctx: Ctx): void {
   const header = out.lines.length;
   out.line(head + " {");
-  if (!info.typeParams) return;
+  if (!info.typeParams && !sig.typeParams) return;
   beginBounds(sig, info.typeParams, ctx);
+  beginBounds(sig, sig.typeParams, ctx);
   ctx.genericHeaders.push(() => {
     const clauses: string[] = [];
     for (const [name, bounds] of ctx.inferredBounds.get(sig) ?? []) {
@@ -1913,8 +1956,9 @@ function methodHeader(head: string, info: TypeInfo, sig: FnSig, out: Out, ctx: C
   });
 }
 
-function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, ctx: Ctx): void {
-  const mi = info.methods.get(m.name) as MethodInfo;
+function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, ctx: Ctx, signature?: MethodInfo): void {
+  enterGenerics(m.typeParams, ctx);
+  const mi = signature ?? info.methods.get(m.name)!;
   const body = m.body ?? { kind: "Block" as const, body: [], pos: m.pos };
   ctx.currentRet = mi.ret;
   ctx.currentFn = m.name;
@@ -1928,7 +1972,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
     ![...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name));
   const method = display ? "__rust_ts_display" :
     m.name === "default" && info.standard?.factory ? "__rust_ts_default" : rustName(m.name);
-  const head = `${vis}${asyncPrefix(mi)}fn ${method}(${[...self, ...params].join(", ")})${retCode}`;
+  const head = `${vis}${asyncPrefix(mi)}fn ${method}${genericList(m.typeParams, true)}(${[...self, ...params].join(", ")})${retCode}`;
   if (info.isTrait) out.line(head + ";");
   else {
     methodHeader(head, info, mi, out, ctx);
@@ -1939,6 +1983,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   }
   out.comments(m.after);
   ctx.popScope();
+  leaveGenerics(m.typeParams, ctx);
 }
 
 /**

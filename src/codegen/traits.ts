@@ -1,6 +1,7 @@
 import type { Program } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
-import { isCopy, renderType, type Ty } from "./types.js";
+import { isCopy, renderType, ty, type Ty } from "./types.js";
+import { implementedType, methodSig } from "./generics.js";
 
 export function checkTraits(program: Program, ctx: Ctx): void {
   for (const s of program.body) {
@@ -9,17 +10,19 @@ export function checkTraits(program: Program, ctx: Ctx): void {
       for (const m of s.methods) {
         if (m.isStatic || m.isPrivate) fail("a trait requires public instance methods", m.pos);
         for (const p of ctx.types.get(s.name)!.methods.get(m.name)!.params) {
-          if (!p.input && !isCopy(p.ty)) p.mode = "ref";
+          if (s.typeParams?.some(t => t.name === p.ty.name)) p.mode = "owned";
+          else if (!p.input && !isCopy(p.ty)) p.mode = "ref";
         }
       }
     }
     if (s.kind !== "ClassDecl") continue;
     const cls = ctx.types.get(s.name)!;
     const seen = new Set<string>();
-    for (const name of s.implements) {
+    for (const { name } of s.implements) {
       const trait = ctx.types.get(name);
       if (!trait?.isTrait) fail(name + " is not a trait", s.pos, "use an interface of methods");
-      for (const [key, required] of trait.methods) {
+      for (const key of trait.methods.keys()) {
+        const required = methodSig(cls.implementedTypes!.get(name)!, key, ctx)!;
         if (seen.has(key)) fail("ambiguous method in the traits: " + key, s.pos);
         seen.add(key);
         const actual = cls.methods.get(key);
@@ -66,6 +69,12 @@ export function unifyTraits(ctx: Ctx): boolean {
 }
 
 export function checkImplementation(actual: Ty, trait: Ty, pos: number, ctx: Ctx): void {
+  if (trait.args.length) {
+    const impl = actual.name === trait.name ? actual : implementedType(actual, trait.name, ctx);
+    if (!impl || renderType(impl) !== renderType(trait))
+      fail(renderType(actual) + " does not implement " + renderType(ty(trait.name, ...trait.args)), pos);
+    return;
+  }
   if (actual.name !== trait.name && !ctx.types.get(actual.name)?.traits.has(trait.name))
     fail(actual.name + " does not implement " + trait.name, pos, "declare implements " + trait.name);
 }

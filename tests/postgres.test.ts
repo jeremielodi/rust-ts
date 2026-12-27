@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { io, type Socket } from "socket.io-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileProject } from "../src/compiler.js";
 import { hasRustc, runRust } from "./helpers.js";
@@ -316,6 +317,53 @@ describe.skipIf(!hasRustc() || (!pgBin && !hasDocker()))("pg: Node and native", 
       child.on("exit", code => reject(new Error(`server exited with ${code}: ${log}`)));
     });
   }
+
+  it("relays Socket.IO broadcasts between two native processes and Node", async () => {
+    const file = "examples/http/socketCluster.ts";
+    expect((await build("socketCluster", file)).stderr).not.toMatch(/warning/);
+    await psql("-c", "CREATE TABLE socket_io_attachments (id bigserial UNIQUE, created_at timestamptz DEFAULT NOW(), payload bytea)");
+    const token = randomUUID();
+    const clients: Socket[] = [];
+    const event = (socket: Socket, name: string) => new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("missing " + name + " on client " + clients.indexOf(socket))), 8000);
+      socket.once(name, value => { clearTimeout(timer); resolve(value); });
+    });
+    async function send(sender: Socket, action: string, payload: unknown, reply: string, targets: Socket[]) {
+      const pending = Promise.all(targets.map(client => event(client, reply)));
+      sender.emit(action, payload);
+      return pending;
+    }
+    try {
+      for (const native of [false, true, true]) {
+        const port = await freePort();
+        const args = [url, String(port)];
+        await start(native ? exe("socketCluster") : process.execPath,
+          native ? args : ["--import", "tsx", file, ...args], { CHAT_TOKEN: token });
+        const client = io("http://127.0.0.1:" + port, { auth: { token }, transports: ["websocket"], reconnection: false });
+        clients.push(client);
+        expect(await event(client, "welcome")).toBe(client.id);
+        expect(await send(client, "join", "chat", "joined", [client])).toEqual(["chat"]);
+      }
+      const [node, a, b] = clients as [Socket, Socket, Socket];
+      const seen = clients.map(() => [] as string[]);
+      clients.forEach((client, i) => client.on("message", post => seen[i]!.push(post.text)));
+      for (const sender of [a, node]) {
+        for (const text of ["hi", "é".repeat(4200)]) {
+          const results = await send(sender, "post", { room: "chat", text }, "message", clients);
+          expect(results).toEqual(clients.map(() => ({ from: sender.id, text })));
+        }
+      }
+      expect(await send(b, "typing", "chat", "typing", [node, a])).toEqual([b.id, b.id]);
+      await send(a, "leave", "chat", "left", [a]);
+      await send(node, "post", { room: "chat", text: "last" }, "message", [node, b]);
+      expect(await send(node, "notice", "all", "notice", clients)).toEqual(["all", "all", "all"]);
+      expect(seen.map(values => values.length)).toEqual([5, 4, 5]);
+      b.disconnect();
+      expect(await send(a, "notice", "bye", "notice", [node, a])).toEqual(["bye", "bye"]);
+    } finally {
+      clients.forEach(client => client.disconnect());
+    }
+  }, 900000);
 
   async function request(port: number, method: string, path: string, body?: string) {
     const headers = body ? { "content-type": "application/json" } : undefined;

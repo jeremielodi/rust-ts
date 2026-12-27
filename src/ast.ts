@@ -371,7 +371,8 @@ export interface Program {
 
 export interface TypeParam {
   name: string;
-  bound?: string;
+  associated?: boolean;
+  bounds?: string[];
   pos: number;
 }
 
@@ -433,6 +434,7 @@ export interface FieldDecl extends Commented {
 }
 
 export interface MethodDecl extends Commented {
+  typeParams?: TypeParam[];
   name: string;
   params: Param[];
   returnType: TypeNode | undefined;
@@ -447,6 +449,7 @@ export interface MethodDecl extends Commented {
 
 /** Fields only → struct; methods only → trait (decided during codegen). */
 export interface InterfaceDecl extends Commented {
+  typeParams?: TypeParam[];
   kind: "InterfaceDecl";
   name: string;
   fields: FieldDecl[];
@@ -468,7 +471,7 @@ export interface ClassDecl extends Commented {
   typeParams?: TypeParam[];
   kind: "ClassDecl";
   name: string;
-  implements: string[];
+  implements: TypeRef[];
   fields: FieldDecl[];
   ctor: MethodDecl | undefined;
   methods: MethodDecl[];

@@ -186,7 +186,7 @@ describe("interfaces and classes", () => {
         kind: "ClassDecl",
         name: "Counter",
         exported: true,
-        implements: ["Printable"],
+        implements: [tref("Printable")],
         fields: [
           { name: "count", isPrivate: true, init: num(0) },
           { name: "name", type: tref("string"), init: undefined },

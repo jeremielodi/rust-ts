@@ -13,6 +13,32 @@ interface Response {
 declare function fetch(url: string): Promise<Response>;
 
 declare const process: { readonly argv: string[]; readonly env: { [name: string]: string | undefined } };
+declare module "rust:uuid" {
+  export class Uuid {
+    private constructor();
+    static newV4(): Uuid;
+    static nil(): Uuid;
+    isNil(): boolean;
+    toString(): string;
+  }
+}
+
+declare module "rust:std/time" {
+  export class Duration {
+    private constructor();
+    static fromSecs(value: number): Duration;
+    static fromMillis(value: number): Duration;
+    static fromMicros(value: number): Duration;
+    static fromNanos(value: number): Duration;
+    asSecs(): u64;
+    asSecsF64(): double;
+    asMillis(): u128;
+    asMicros(): u128;
+    asNanos(): u128;
+    isZero(): boolean;
+  }
+}
+
 declare module "dotenv" {
   export interface DotenvConfigOptions { path?: string; override?: boolean; quiet?: boolean; debug?: boolean; encoding?: string }
   /** Adds the variables of the .env file to process.env. */

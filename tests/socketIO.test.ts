@@ -12,16 +12,25 @@ import { compileProject } from "../src/compiler.js";
 import { hasRustc } from "./helpers.js";
 
 const source = readFileSync("examples/http/socket.ts", "utf8");
+const cluster = readFileSync("examples/http/socketCluster.ts", "utf8");
 const run = promisify(execFile);
 
 it("attaches the Socket.IO layer to Express and decodes event payloads", () => {
   const p = compileProject(source);
   expect(p.features.has("socketio")).toBe(true);
+  expect(p.features.has("socketPg")).toBe(false);
   expect(p.features.has("ws")).toBe(false);
   expect(p.rust).toContain("sio_connect.with(sio_gate)");
   expect(p.rust).toContain("socketioxide::extract::Data<Post>");
   expect(p.rust).toContain("#[derive(serde::Deserialize)]");
   expect(p.rust).toContain("let app = app.layer(sio_layer)");
+});
+
+it("accepts an aliased adapter factory and checks its pool and options", () => {
+  const aliased = cluster.replace("{ createAdapter }", "{ createAdapter as adapter }").replace("createAdapter(pool)", "adapter(pool)");
+  expect(compileProject(aliased).features.has("socketPg")).toBe(true);
+  expect(() => compileProject(cluster.replace("createAdapter(pool)", "createAdapter(pool, {})"))).toThrow(/io.adapter/);
+  expect(() => compileProject(cluster.replace("createAdapter(pool)", "createAdapter(missing)"))).toThrow(/pg.Pool/);
 });
 
 it.each([

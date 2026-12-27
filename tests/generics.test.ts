@@ -5,6 +5,135 @@ import { compileAndRun, hasRustc, rust } from "./helpers.js";
 const example = readFileSync("examples/generics.ts", "utf8");
 const native = it.skipIf(!hasRustc());
 
+native("combines method interfaces on functions, methods and field interfaces", () => {
+  const r = compileAndRun(readFileSync("examples/multipleBounds.ts", "utf8"));
+  expect(r.rust).toContain("fn describe<T: Named + Scored>");
+  expect(r.rust).toContain("fn show<T: Named + Scored>");
+  expect(r).toMatchObject({ warnings: "", code: 0, stdout: "Ada: 42\n" });
+});
+
+const bounds = `
+  interface A { a(): int; }
+  interface B { b(): int; }
+  class OnlyA implements A { a(): int { return 1; } }
+  interface Row<T extends A & B> { item: T; }
+  function total<T extends A & B>(x: T): int { return x.a() + x.b(); }
+`;
+
+native("validates class constraints and forwards them through generic annotations", () => {
+  const r = compileAndRun(bounds + `
+    class Both implements A, B { a(): int { return 1; } b(): int { return 2; } }
+    class Pair<T extends A & B> {
+      row: Row<T>;
+      constructor(row: Row<T>) { this.row = row; }
+      sum(): int { return total(this.row.item); }
+    }
+    const row: Row<Both> = { item: new Both() };
+    const pair = new Pair(row);
+    console.log(pair.sum());
+  `);
+  expect(r.stdout).toBe("3\n");
+});
+
+it.each([
+  ["total(new OnlyA());", /OnlyA does not implement B/],
+  ["total<OnlyA>(new OnlyA());", /OnlyA does not implement B/],
+  ["const row: Row<OnlyA> = { item: new OnlyA() };", /OnlyA does not implement B in Row/],
+  ["function f<X extends A>(row: Row<X>): void {}", /X does not implement B/],
+  ["function f<X extends A & Missing>(x: X): void {}", /method interface for bound Missing/],
+  ["interface C { a(): int; } function f<X extends A & C>(x: X): void {}", /ambiguous method a/],
+  ["function f<X extends A | B>(x: X): void {}", /must name a method interface/],
+])("checks every bound in %s", (source, error) => {
+  expect(() => rust(bounds + source)).toThrow(error);
+});
+
+native("combines class and method parameters with explicit and inferred calls", () => {
+  const r = compileAndRun(readFileSync("examples/genericMethods.ts", "utf8"));
+  expect(r.rust).toContain("fn with_value<V>(&self, value: V) -> Entry<K, V> where K: Clone");
+  expect(r.rust).toContain("Lists::first::<String>");
+  expect(r).toMatchObject({ warnings: "", code: 0, stdout: "score 42 READY\nAda\n" });
+});
+
+native("propagates generic method bounds through a generic caller and this", () => {
+  const r = compileAndRun(`
+    class Reader {
+      read<U>(items: U[]): U { return this.first<U>(items); }
+      first<T>(items: T[]): T { return items[0]; }
+    }
+    function read<V>(items: V[]): V {
+      const reader = new Reader();
+      return reader.read(items);
+    }
+    console.log(read(["Ada"]));
+  `);
+  expect(r.stdout).toBe("Ada\n");
+  expect(r.rust).toContain("fn read<V: Clone>");
+});
+
+native("checks method constraints and specializes a static generic result", () => {
+  const r = compileAndRun(`
+    interface Scored { score(): int; }
+    class Player implements Scored { score(): int { return 5; } }
+    class Scores {
+      static total<T extends Scored>(item: T): int { return item.score(); }
+    }
+    console.log(Scores.total(new Player()));
+  `);
+  expect(r.stdout).toBe("5\n");
+});
+
+it("supports awaited generic methods", () => {
+  const code = rust(`
+    class Store { async read<T>(x: T): Promise<T> { return x; } }
+    async function main(): Promise<void> {
+      const store = new Store();
+      const value = await store.read<string>("ok");
+      console.log(value.toUpperCase());
+    }
+  `);
+  expect(code).toContain("async fn read<T>");
+  expect(code).toContain("store.read::<String>");
+});
+
+it.each([
+  ["class A { f<T>(x:T):T {return x;} } const a=new A(); a.f<int,string>(1);", /expected 1 type argument/],
+  ["class A { f<T>(x:T):T {return x;} } const a=new A(); a.f<int>(true);", /mismatched types/],
+  ["class A { f():int {return 1;} } const a=new A(); a.f<int>();", /not generic/],
+  ["interface S { score():int; } class A { static f<T extends S>(x:T):int {return x.score();} } A.f(1);", /does not implement/],
+  ["class A<K> { key:K; constructor(k:K){this.key=k;} f<K>(x:K):K {return x;} }", /type parameter conflicts/],
+  ["class A<K> { key:K; constructor(k:K){this.key=k;} static f<T>(x:T):T {return x;} }", /static generic method/],
+])("diagnoses generic method errors in %s", (source, error) => {
+  expect(() => rust(source)).toThrow(error);
+});
+
+native("specializes nested field interfaces and generic return values", () => {
+  const r = compileAndRun(readFileSync("examples/genericInterfaces.ts", "utf8"));
+  expect(r.rust).toContain("struct Entry<K, V>");
+  expect(r.rust).toContain("Page::<Entry<i32, String>>");
+  expect(r).toMatchObject({ warnings: "", code: 0, stdout: "7 Ada cursor\n42 end\n" });
+});
+
+native("keeps optional fields distinct across instantiations and writes", () => {
+  const r = compileAndRun(`
+    interface Slot<T> { item?: T; }
+    let a: Slot<string> = {};
+    const b: Slot<int> = { item: 7 };
+    a.item = "ready";
+    console.log(a.item ?? "empty", b.item ?? 0);
+  `);
+  expect(r.stdout).toBe("ready 7\n");
+});
+
+it.each([
+  ["interface Slot<T> { item: T; } const a: Slot<int> = { item: true };", /Slot.item: expected i32/],
+  ["interface Slot<T> { item: T; } let a: Slot<int> = { item: 1 }; a.item = false;", /Slot.item: expected i32/],
+  ["interface Slot<T> { item: T; } const a: Slot = { item: 1 };", /expects 1 type argument/],
+  ["interface Slot<T> { item: string; }", /unused interface type parameter/],
+  ["interface Slot<T> { get(): int; }", /unused interface type parameter/],
+])("diagnoses generic field interface errors in %s", (source, error) => {
+  expect(() => rust(source)).toThrow(error);
+});
+
 native("passes inferred Clone requirements to a concrete type declared after the caller", () => {
   const r = compileAndRun(`
     function read(rows: Row[]): Row { return first(rows); }

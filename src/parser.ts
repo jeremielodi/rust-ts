@@ -199,17 +199,23 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
     if (names.has(name)) fail(p, "duplicate type parameter " + name);
     names.add(name);
     if (p.default || p.const || p.in || p.out) return unsupported(p);
-    const bound = p.constraint;
-    if (bound && (bound.type !== "TSTypeReference" || bound.typeName.type !== "Identifier" || bound.typeArguments))
-      return fail(bound, "a type parameter bound must name a method interface");
-    return { name, pos: p.start, ...(bound?.type === "TSTypeReference" && bound.typeName.type === "Identifier" && { bound: bound.typeName.name }) };
+    const bounds = new Set<string>();
+    function addBound(bound: O.TSType): void {
+      if (bound.type === "TSIntersectionType") return bound.types.forEach(addBound);
+      if (bound.type !== "TSTypeReference" || bound.typeName.type !== "Identifier" || bound.typeArguments)
+        fail(bound, "a type parameter bound must name a method interface");
+      bounds.add(bound.typeName.name);
+    }
+    if (p.constraint) addBound(p.constraint);
+    return { name, pos: p.start, ...(bounds.size && { bounds: [...bounds] }) };
   });
   return { typeParams };
 }
 
 function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsync = false,
   patterns?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
-  if (n.typeParameters && n.type !== "FunctionDeclaration") fail(n, "declare type parameters on a function or class");
+  if (n.typeParameters && n.type !== "FunctionDeclaration" && n.type !== "FunctionExpression")
+    fail(n, "declare type parameters on a function, class or class method");
   // Async arrows and methods are checked by the code generator: only route handlers and methods may be async.
   if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration" && !allowAsync)))
     fail(n, "async methods, async callbacks and generators are not supported yet");
@@ -366,6 +372,17 @@ class Lowering {
     const comments = this.comments.take(s.start, prev);
     const stmt = this.lowerStatement(s);
     if (comments) stmt.comments = comments;
+    const doc = comments?.at(-1);
+    if (doc?.text.startsWith("/**") && !doc.blankAfter) {
+      for (const tag of doc.text.matchAll(/(?:^|\n)\s*(?:\/\*\*|\*)?\s*@associatedType\b(?:[ \t]+([\w$]+))?/g)) {
+        if (stmt.kind !== "InterfaceDecl" || !stmt.methods.length)
+          fail(s, "@associatedType requires an interface of methods");
+        const param = stmt.typeParams?.find(p => p.name === tag[1]);
+        if (!param) fail(s, "@associatedType must name an interface type parameter");
+        if (param.associated) fail(s, "duplicate @associatedType " + param.name);
+        param.associated = true;
+      }
+    }
     return stmt;
   }
 
@@ -552,7 +569,7 @@ class Lowering {
   }
 
   private structure(s: O.Class | O.TSInterfaceDeclaration): ClassDecl | InterfaceDecl {
-    if (s.declare || (s.type === "TSInterfaceDeclaration" && s.typeParameters)) return unsupported(s);
+    if (s.declare) return unsupported(s);
     if (s.type === "TSInterfaceDeclaration") {
       if (s.extends.length) fail(s, "extends is not supported on an interface");
     } else {
@@ -589,7 +606,8 @@ class Lowering {
           if (t.kind !== "TypeRef" || t.name !== "Promise" || t.args.length !== 1) fail(m, "an async method returns a Promise<T>");
           sig.returnType = returnType(t.args[0]);
         }
-        const method: MethodDecl = { name, ...sig, isPrivate, isStatic: m.static, ...(isAsync && { async: true }),
+        if (fn.typeParameters && m.kind === "constructor") fail(m, "declare constructor type parameters on the class");
+        const method: MethodDecl = { name, ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && { async: true }),
           body: "body" in fn && fn.body ? this.block(fn.body, true) : undefined, comments, pos };
         if (m.type === "MethodDefinition" && !method.body) fail(m, "method body expected");
         if (m.kind === "constructor") {
@@ -602,10 +620,13 @@ class Lowering {
     const endComments = this.comments.take(s.body.end - 1, prev);
     if (!s.id) return unsupported(s);
     const common = { name: s.id.name, fields, methods, exported: false, pos: s.start, endComments };
-    if (s.type === "TSInterfaceDeclaration") return { kind: "InterfaceDecl", ...common };
+    if (s.type === "TSInterfaceDeclaration") {
+      const params = generics(s.typeParameters);
+      return { kind: "InterfaceDecl", ...common, ...params };
+    }
     const traits = (s.implements ?? []).map(t => {
-      if (t.expression.type !== "Identifier" || t.typeArguments) return unsupported(t);
-      return t.expression.name;
+      if (t.expression.type !== "Identifier") return unsupported(t);
+      return { kind: "TypeRef" as const, name: t.expression.name, args: t.typeArguments?.params.map(typeNode) ?? [], pos: t.start };
     });
     return { kind: "ClassDecl", ...common, ...generics(s.typeParameters), ctor, implements: traits };
   }
@@ -829,7 +850,7 @@ class Lowering {
         return { kind: "MemberExpr", object, property: n.property.name, pos: n.property.start, ...(nonNull && { nonNull }), ...optional };
       }
       case "CallExpression": {
-        if (n.typeArguments && n.callee.type !== "Identifier")
+        if (n.typeArguments && n.callee.type !== "Identifier" && n.callee.type !== "MemberExpression")
           return fail(n.typeArguments, "type arguments on a method call are not supported yet", "annotate the result instead: const users = result.rows as User[];");
         if (n.callee.type === "Identifier" && !n.optional) {
           if (n.callee.name === "match") return this.match(n);

@@ -9,7 +9,7 @@ import { callResult, catches, emitInstanceof, errorMemberType, propagate } from 
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
 import { PG_CLIENT, PG_RESULT, emitPgCall, emitPgNew, emitRowCount, isPg, isPgNew, isRowsAccess, pgCallSig, pgListener, pgResultMember, requireRowType, type PgEmitters } from "./postgres.js";
-import { fieldType, instantiate, linkBounds, methodSig, requireBound, turbofish } from "./generics.js";
+import { fieldType, instantiate, linkBounds, methodSig, requireBound, specializedFields, turbofish } from "./generics.js";
 import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
 } from "./collections.js";
@@ -35,6 +35,7 @@ import { emitValueOr, isValueOr, valueOrType } from "./valueOr.js";
 import { emitEnvRead, emitEnvWrite, envType } from "./processEnv.js";
 import { dotenvSig, emitDotenvConfig } from "./dotenv.js";
 import { authSig, emitAuth } from "./auth.js";
+import { rustCall, emitRustCall } from "./rustImports.js";
 import { emitSocketCall, socketSig } from "./socketIO.js";
 import { asyncStoreSig, emitAsyncStore } from "./asyncLocal.js";
 import { emitNumberParse, numberParseSig } from "./numberParse.js";
@@ -721,6 +722,10 @@ function emitObject(e: ObjectLiteral, ctx: Ctx, expected?: Ty): string {
   if (!info || info.isTrait || info.isClass)
     fail("an object literal needs an interface of fields", e.pos,
       info?.isClass ? `use new ${info.name}(...)` : "give the type: const user: User = { ... };");
+  if (info.typeParams && expected) {
+    const fields = specializedFields(expected, info.fields, ctx);
+    return structLiteral(e, info.name + turbofish(expected.args, ctx), info.name, fields, info.tags, ctx);
+  }
   return structLiteral(e, info.name, info.name, info.fields, info.tags, ctx);
 }
 
@@ -1031,7 +1036,7 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 }
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
-  const auth = authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e);
+  const auth = authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1094,7 +1099,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   }
   if (c.object.kind === "Identifier" && c.object.name === "console" && !ctx.lookup("console")) return { params: [], ret: UNIT };
   if (c.object.kind === "Identifier" && !ctx.lookup(c.object.name) && ctx.types.has(c.object.name)) {
-    return ctx.types.get(c.object.name)?.methods.get(c.property);
+    const m = ctx.types.get(c.object.name)?.methods.get(c.property);
+    return m?.typeParams ? instantiate(m, m.typeParams, e, ctx, inferType).sig : m;
   }
   if (isString(recvTy)) {
     if (["split", "chars"].includes(c.property)) return { params: [], ret: ty("Vec", STRING) };
@@ -1102,7 +1108,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (Object.hasOwn(STRING_METHODS, c.property) || ["toString", "slice", "charAt"].includes(c.property))
       return { params: [], ret: STRING };
   }
-  return methodSig(recvTy, c.property, ctx);
+  const m = methodSig(recvTy, c.property, ctx);
+  return m?.typeParams ? instantiate(m, m.typeParams, e, ctx, inferType).sig : m;
 }
 
 function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx): string {
@@ -1289,7 +1296,18 @@ function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void
 }
 
 function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
-  const auth = emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx);
+  if (e.typeArgs && e.callee.kind === "MemberExpr") {
+    const c = e.callee;
+    const owner = c.object.kind === "Identifier" && !ctx.lookup(c.object.name) && ctx.types.has(c.object.name)
+      ? c.object.name : inferType(c.object, ctx).name;
+    const method = ctx.types.get(owner)?.methods.get(c.property);
+    if (!method?.typeParams) {
+      if (method) fail("method " + c.property + " is not generic", c.pos);
+      fail("type arguments on a method call are not supported yet for " + c.property, c.pos,
+        "only user-defined generic class methods accept type arguments");
+    }
+  }
+  const auth = emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   // req.query.search as string | undefined → incoming.query("search")
@@ -1477,7 +1495,9 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     const m = info?.methods.get(c.property);
     if (!info || !m) return fail(`\`${c.object.name}\` has no method \`${c.property}\``, c.pos);
     if (m.receiver !== "none") fail(`\`${c.property}\` is not a static method`, c.pos, `call it on an instance: obj.${c.property}()`);
-    return awaitMethod(`${info.name}::${rustName(c.property)}(${emitArgs(e.args, m, `\`${info.name}.${c.property}\``, e.pos, ctx)})`, e, m, info, c.property);
+    const instance = instantiate(m, m.typeParams, e, ctx, inferType, true, expected);
+    const args = emitArgs(e.args, instance.sig, `\`${info.name}.${c.property}\``, e.pos, ctx);
+    return awaitMethod(`${info.name}::${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, m, info, c.property);
   }
 
   checkChaining(c, ctx);
@@ -1538,7 +1558,10 @@ function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): strin
     if (m.receiver === "mut" && root && !root.mutable) {
       fail(`\`${c.property}()\` modifies \`${root.name}\`, which is a constant`, c.pos, `declare it with \`let ${root.name}\` instead of \`const\``);
     }
-    return awaitMethod(`${recv}.${rustName(c.property)}(${emitArgs(e.args, m, `\`${c.property}\``, e.pos, ctx)})`, e, info.methods.get(c.property)!, info, c.property);
+    const declaration = info.methods.get(c.property)!;
+    const instance = instantiate(m, m.typeParams, e, ctx, inferType, true, expected, declaration);
+    const args = emitArgs(e.args, instance.sig, `\`${c.property}\``, e.pos, ctx);
+    return awaitMethod(`${recv}.${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, declaration, info, c.property);
   }
 
   const root = rootVar(c.object, ctx);
@@ -1951,10 +1974,13 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
   const variantField = t.kind === "MemberExpr" ? narrowedFieldInfo(t, ctx) : undefined;
   if (variantField && t.kind === "MemberExpr" && e.op === "=") return target + " = " + emitFieldValue(e.value, variantField, t.property, ctx);
   if (t.kind === "MemberExpr" && e.op === "=") {
-    const owner = ctx.types.get(inferType(t.object, ctx).name);
+    const receiver = inferType(t.object, ctx);
+    const owner = ctx.types.get(receiver.name);
     const field = owner?.fields.get(t.property);
-    if (owner && !owner.isClass && field)
-      return target + " = " + emitFieldValue(e.value, field, owner.name + "." + t.property, ctx);
+    if (owner && !owner.isClass && field) {
+      const dest = owner.typeParams ? { ...field, ty: fieldType(receiver, t.property, ctx) } : field;
+      return target + " = " + emitFieldValue(e.value, dest, owner.name + "." + t.property, ctx);
+    }
   }
 
   // s += "x"  →  s.push_str("x")

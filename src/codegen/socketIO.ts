@@ -3,7 +3,7 @@
 import type { ArrowExpr, Block, CallExpr, Expr, FnDecl, Param, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx, type FnSig } from "./context.js";
 import { checkFieldValue, emitOwned, jsonLiteral, requireJsonType, rustStringLiteral } from "./expr.js";
-import { renderType, STRING, ty, UNIT } from "./types.js";
+import { PG_POOL, renderType, STRING, ty, UNIT } from "./types.js";
 
 interface Handler {
   fn: FnDecl;
@@ -12,6 +12,7 @@ interface Handler {
   payload?: Param;
 }
 export interface SocketServer {
+  adapterPool?: { name: string; pos: number };
   functions: FnDecl[];
   connect: Handler;
   events: Map<string, Handler>;
@@ -108,7 +109,7 @@ function lowerGate(cb: ArrowExpr, name: string): FnDecl {
     exported: false, async: true, pos: cb.pos };
 }
 
-export function attachSocketIO(stmts: Stmt[], app: string, ctor: string, reserved: Set<string>, ctx: Ctx): SocketServer {
+export function attachSocketIO(stmts: Stmt[], app: string, ctor: string, reserved: Set<string>, ctx: Ctx, adapter?: string): SocketServer {
   const at = stmts.findIndex(s => s.kind === "LetDecl" && s.init?.kind === "CallExpr" && member(s.init.callee, app, "listen"));
   const listen = stmts[at], decl = stmts[at + 1];
   if (listen?.kind !== "LetDecl" || listen.mutable || decl?.kind !== "LetDecl" || decl.mutable ||
@@ -125,8 +126,21 @@ export function attachSocketIO(stmts: Stmt[], app: string, ctor: string, reserve
   const events = new Map<string, Handler>();
   let middleware: FnDecl | undefined;
   let connect: Handler | undefined;
+  let adapterPool: SocketServer["adapterPool"];
   for (const stmt of stmts.slice(at + 2)) {
     const call = asCall(stmt);
+    if (call && member(call.callee, io, "adapter")) {
+      const factory = call.args[0];
+      if (connect || adapterPool || call.args.length !== 1 || factory?.kind !== "CallExpr" ||
+          factory.callee.kind !== "Identifier" || factory.callee.name !== adapter ||
+          factory.args.length !== 1 || factory.args[0]?.kind !== "Identifier")
+        fail("expected io.adapter(createAdapter(pool)) once before the connection listener", stmt.pos);
+      adapterPool = factory.args[0];
+      ctx.features.add("socketPg");
+      ctx.features.add("uuid");
+      ctx.features.add("time");
+      continue;
+    }
     if (call && member(call.callee, io, "use") && !middleware && !connect) {
       middleware = lowerGate(listener(call, 1), fresh("sio_authorize"));
       functions.push(middleware);
@@ -170,7 +184,7 @@ export function attachSocketIO(stmts: Stmt[], app: string, ctor: string, reserve
   if (!connect) fail('register io.on("connection", socket => { ... })', decl.pos);
   stmts.splice(at, stmts.length - at, { kind: "ExprStmt", expr: listen.init!, pos: listen.pos, comments: listen.comments });
   ctx.features.add("socketio");
-  return { functions, connect, events, middleware };
+  return { functions, connect, events, middleware, adapterPool };
 }
 
 function op(e: CallExpr): string | undefined {
@@ -201,11 +215,23 @@ export function emitSocketCall(e: CallExpr, ctx: Ctx): string | undefined {
     if (args.length !== 1) fail(name + " expects a room name", e.pos);
     return recv + "." + name + "(" + room() + ")";
   }
-  const target = name === "room" ? recv + ".to(" + room() + ")" : recv;
+  const roomName = name === "room" ? room() : undefined;
+  const target = roomName ? recv + ".to(" + roomName + ")" : recv;
   const [event, data] = args;
   if (event?.kind !== "Literal" || typeof event.value !== "string" || args.length > 2)
     fail("expected emit(eventName, payload?) with a literal event name", e.pos);
   const value = data ? "serde_json::json!(" + jsonLiteral(data, ctx) + ")" : "()";
+  if (ctx.features.has("socketPg") && name !== "send") {
+    const except = ctx.lookup(receiver.name)?.ty.name === "socketioxide::extract::SocketRef" ? "Some(" + recv + ".id.to_string())" : "None";
+    const label = rustStringLiteral(event.value);
+    const r = ctx.freshName("sio_room"), v = ctx.freshName("sio_value");
+    const local = roomName ? recv + ".to(" + r + ".clone())" : recv;
+    const init = roomName ? `let (${r}, ${v}) = (${roomName}, ${value});` : `let ${v} = ${value};`;
+    const remoteRoom = roomName ? `Some(&${r})` : "None";
+    const payload = data ? `Some(&${v})` : "None";
+    return `{ ${init} let _ = ${local}.emit(${label}, &${v}).await; ` +
+      `crate::rust_ts_sio_publish(${remoteRoom}, ${except}, ${label}, ${payload}).await; }`;
+  }
   return "let _ = " + target + ".emit(" + rustStringLiteral(event.value) + ", &" + value + ")" + (name === "send" ? "" : ".await");
 }
 
@@ -235,5 +261,10 @@ export function emitSocketServer(server: SocketServer, app: string, ctx: Ctx): s
   }
   lines.push('sio_server.ns("/", sio_connect' + (server.middleware ? ".with(sio_gate)" : "") + ");",
     "let " + app + " = " + app + ".layer(sio_layer);");
+  if (server.adapterPool) {
+    const pool = ctx.lookup(server.adapterPool.name);
+    if (pool?.ty.name !== PG_POOL.name) fail("createAdapter requires a pg.Pool", server.adapterPool.pos);
+    lines.splice(-1, 0, "crate::rust_ts_sio_start(sio_server.clone(), &" + pool.rustName + ").await;");
+  }
   return lines;
 }

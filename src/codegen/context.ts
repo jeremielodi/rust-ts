@@ -38,6 +38,8 @@ export interface FieldInfo {
 
 /** Field interface (→ struct) or class (→ struct + impl). */
 export interface TypeInfo {
+  implementedTypes?: Map<string, Ty>;
+  nativeType?: Ty;
   standard?: import("./standard.js").StandardTraits;
   typeParams?: TypeParam[];
   parameter?: TypeParam;

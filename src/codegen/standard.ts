@@ -15,7 +15,7 @@ export interface StandardTraits {
 // Discover the public hooks before resolving signatures, including forward references.
 export function standardTraits(s: ClassDecl): StandardTraits {
   const has = (name: string, isStatic = false) =>
-    s.methods.some(m => m.name === name && !m.isPrivate && m.isStatic === isStatic);
+    s.methods.some(m => m.name === name && !m.typeParams && !m.isPrivate && m.isStatic === isStatic);
   const order = has("compareTo");
   return {
     display: has("toString"), equality: has("equals") || order, order,

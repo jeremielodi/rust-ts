@@ -1,5 +1,5 @@
 import type { Expr, TypeNode, TypeParam } from "../ast.js";
-import { fail, type Ctx, type FnSig } from "./context.js";
+import { fail, type Ctx, type FieldInfo, type FnSig, type MethodInfo } from "./context.js";
 import { isKnown, renderType, resolveType, ty, UNKNOWN, type Ty } from "./types.js";
 
 // Type parameters are visible only while processing their declaration.
@@ -7,12 +7,21 @@ import { isKnown, renderType, resolveType, ty, UNKNOWN, type Ty } from "./types.
 export function enterGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
   for (const p of params ?? []) {
     if (ctx.types.has(p.name)) fail("type parameter conflicts with another type: " + p.name, p.pos);
-    const trait = p.bound ? ctx.types.get(p.bound) : undefined;
-    if (p.bound && !trait?.isTrait) fail("expected a method interface for bound " + p.bound, p.pos);
+    const methods = new Map<string, MethodInfo>();
+    for (const bound of p.bounds ?? []) {
+      const trait = ctx.types.get(bound);
+      if (!trait?.isTrait) fail("expected a method interface for bound " + bound, p.pos);
+      if (trait.typeParams) fail("generic trait bounds require type arguments and are not supported yet", p.pos);
+      for (const [name, method] of trait.methods) {
+        if (methods.has(name)) fail("ambiguous method " + name + " in bounds of " + p.name, p.pos,
+          "use distinct method names in the interfaces");
+        methods.set(name, method);
+      }
+    }
     ctx.types.set(p.name, {
       name: p.name, parameter: p,
-      isClass: false, isTrait: false, traits: new Set(p.bound ? [p.bound] : []),
-      privateMembers: new Set(), fields: new Map(), methods: trait?.methods ?? new Map(), ctor: undefined,
+      isClass: false, isTrait: false, traits: new Set(p.bounds),
+      privateMembers: new Set(), fields: new Map(), methods, ctor: undefined,
     });
   }
 }
@@ -24,7 +33,7 @@ export function leaveGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
 export function genericList(params?: TypeParam[], declared = false, extra?: Map<string, Set<string>>): string {
   if (!params?.length) return "";
   return "<" + params.map(p => {
-    const bounds = [...(declared && p.bound ? [p.bound] : []), ...(extra?.get(p.name) ?? [])];
+    const bounds = [...(declared ? p.bounds ?? [] : []), ...(extra?.get(p.name) ?? [])];
     return bounds.length ? p.name + ": " + bounds.join(" + ") : p.name;
   }).join(", ") + ">";
 }
@@ -85,30 +94,44 @@ function specialized<S extends FnSig>(sig: S, bindings: Bindings): S {
   if (!bindings.size) return sig;
   return { ...sig, ret: substitute(sig.ret, bindings), params: sig.params.map(p => ({
     ...p, ty: substitute(p.ty, bindings), input: p.input && substitute(p.input, bindings),
-    genericRef: bindings.has(p.ty.name) && p.mode === "ref",
+    genericRef: p.genericRef || (bindings.has(p.ty.name) && p.mode === "ref"),
   })) };
 }
 
-function classBindings(receiver: Ty, ctx: Ctx): Bindings {
+function receiverBindings(receiver: Ty, ctx: Ctx): Bindings {
   const params = ctx.types.get(receiver.name)?.typeParams ?? [];
   return new Map(params.map((p, i) => [p.name, receiver.args[i] ?? ty(p.name)]));
 }
 
 export function fieldType(receiver: Ty, field: string, ctx: Ctx): Ty {
   const t = ctx.types.get(receiver.name)?.fields.get(field)?.ty;
-  return t ? substitute(t, classBindings(receiver, ctx)) : UNKNOWN;
+  return t ? substitute(t, receiverBindings(receiver, ctx)) : UNKNOWN;
+}
+
+export function implementedType(receiver: Ty, name: string, ctx: Ctx): Ty | undefined {
+  const declared = ctx.types.get(receiver.name)?.implementedTypes?.get(name);
+  return declared && substitute(declared, receiverBindings(receiver, ctx));
+}
+
+/** Keep the declaration reusable across different instantiations of one interface. */
+export function specializedFields(receiver: Ty, fields: Map<string, FieldInfo>, ctx: Ctx): Map<string, FieldInfo> {
+  const bindings = receiverBindings(receiver, ctx);
+  const result = new Map<string, FieldInfo>();
+  for (const [name, field] of fields)
+    result.set(name, { ...field, ty: substitute(field.ty, bindings) });
+  return result;
 }
 
 export function methodSig(receiver: Ty, method: string, ctx: Ctx) {
   const sig = ctx.types.get(receiver.name)?.methods.get(method);
-  return sig && specialized(sig, classBindings(receiver, ctx));
+  return sig && specialized(sig, receiverBindings(receiver, ctx));
 }
 
 // Match nested parameter shapes such as Vec<T> or Pair<T, U>. Inference
 // runs during ownership analysis too, when some expressions still lack types.
 export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
   call: { args: Expr[]; typeArgs?: TypeNode[]; pos: number }, ctx: Ctx,
-  infer: (e: Expr, ctx: Ctx) => Ty, validate = false, expected?: Ty) {
+  infer: (e: Expr, ctx: Ctx) => Ty, validate = false, expected?: Ty, declaration = sig) {
   if (!params?.length) return { sig, args: [] as Ty[] };
   const bindings: Bindings = new Map();
   const explicit = call.typeArgs;
@@ -133,12 +156,14 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
   const args = params.map(p => {
     const actual = bindings.get(p.name) ?? UNKNOWN;
     if (validate && !isKnown(actual)) fail("cannot infer type parameter " + p.name, call.pos, "supply explicit type arguments");
-    if (validate && p.bound && !ctx.types.get(actual.name)?.traits.has(p.bound))
-      fail(renderType(actual) + " does not implement " + p.bound, call.pos);
+    if (validate) for (const bound of p.bounds ?? []) {
+      if (!ctx.types.get(actual.name)?.traits.has(bound))
+        fail(renderType(actual) + " does not implement " + bound, call.pos);
+    }
     bindings.set(p.name, actual);
     return actual;
   });
-  if (validate) linkBounds(sig, params, args, ctx);
+  if (validate) linkBounds(declaration, params, args, ctx);
   return { sig: specialized(sig, bindings), args };
 }
 

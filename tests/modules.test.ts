@@ -8,6 +8,17 @@ import { compileAndRun, hasRustc } from "./helpers.js";
 
 const native = it.skipIf(!hasRustc());
 
+native("specializes an imported field interface", () => {
+  project({ "slot.ts": "export interface Slot<T> { item: T; }" }, file => {
+    const r = compileAndRun(`
+      import type { Slot } from "./slot";
+      const s: Slot<string> = { item: "ready" };
+      console.log(s.item.toUpperCase());
+    `, "release", file);
+    expect(r.stdout).toBe("READY\n");
+  });
+});
+
 it("attaches the declaration, specialized types and borrow modes to imported calls", () => {
   project({ "io.ts": `
     export function readFile(lines: string[]): void { lines.push("ok"); }

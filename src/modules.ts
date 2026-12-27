@@ -10,6 +10,7 @@ import { DOTENV_AT_START, isDotenvImport, lowerDotenv } from "./codegen/dotenv.j
 import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./codegen/moduleConstants.js";
 import { STRING } from "./codegen/types.js";
 import { authPackages, lowerAuth } from "./codegen/auth.js";
+import { importRust } from "./codegen/rustImports.js";
 import { captureFunction, lowerAsyncStores, lowerStoreCalls } from "./codegen/asyncLocal.js";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -198,8 +199,8 @@ export function compileModules(source: string, file: string, program: Program, e
       // The packages that the compiler maps first (they initialize nothing), then the
       // Express application, then the other imports in their order: the application can
       // take routers and handlers from the local modules before they are visited.
-      const builtin = new Set([...authPackages, "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
-      const isLocal = (imp: ImportDecl) => !builtin.has(imp.source);
+      const builtin = new Set([...authPackages, "@socket.io/postgres-adapter", "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
+      const isLocal = (imp: ImportDecl) => !builtin.has(imp.source) && !imp.source.startsWith("rust:");
       const imports = unit.program.imports ?? [];
       let lowered = false;
       const lowerApplication = () => {
@@ -208,6 +209,7 @@ export function compileModules(source: string, file: string, program: Program, e
         if (entry && !express?.express && augmentation)
           fail("the Request augmentation needs an Express application", augmentation.pos, 'import express from "express";');
         if (!express) return;
+        if (express.socketAdapter && !express.socketIO) fail("the PostgreSQL adapter requires Socket.IO", express.pos);
         if (express.socketIO && (!express.express || express.ws))
           fail("attach Socket.IO to an Express server without a separate ws server", express.pos);
         if (!express.express) fail(express.ws ? 'a WebSocketServer is attached to an Express server: import express from "express";'
@@ -229,6 +231,10 @@ export function compileModules(source: string, file: string, program: Program, e
         yield* imports.filter(isLocal);
       }
       for (const imp of importOrder()) {
+        if (imp.source.startsWith("rust:")) {
+          importRust(imp, unit.ctx);
+          continue;
+        }
         if (imp.source === "node:async_hooks" || imp.source === "async_hooks") {
           lowerAsyncStores(unit.program, imp, unit.ctx);
           continue;
@@ -303,6 +309,13 @@ export function compileModules(source: string, file: string, program: Program, e
               fail(`${n.name} is not supported yet`, n.pos, 'supported: import express, { Router, type Request, type Response } from "express"');
             }
           }
+          continue;
+        }
+        if (imp.source === "@socket.io/postgres-adapter") {
+          const binding = imp.bindings[0];
+          if (!entry || express?.socketAdapter || imp.bindings.length !== 1 || binding?.name !== "createAdapter" || binding.typeOnly)
+            fail('import { createAdapter } from "@socket.io/postgres-adapter" in the Express entry file', imp.pos);
+          express = { ...express, pos: express?.pos ?? imp.pos, socketAdapter: binding.local } as ExpressImports;
           continue;
         }
         if (imp.source === "socket.io") {

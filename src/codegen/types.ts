@@ -10,6 +10,8 @@ export interface Ty {
   name: string;
   args: Ty[];
   trait?: boolean;
+  /** Positional TypeScript arguments that become named Rust associated types. */
+  associated?: (string | undefined)[];
   /** User enum: `Copy`, `Eq`, `Hash`, printable through a generated `Display`. */
   enum?: boolean;
 }
@@ -28,6 +30,8 @@ export const RESPONSE = ty("crate::RustTsFetchResponse");
 export const TIMER = ty("crate::RustTsTimer");
 /** A Date: milliseconds in a double, Copy (dates.ts). */
 export const DATE = ty("crate::RustTsDate");
+export const DURATION = ty("std::time::Duration");
+export const UUID = ty("::uuid::Uuid");
 /** A RegExp: a handle on a pattern of the regex crate, cheap to clone (regex.ts). */
 export const REGEXP = ty("crate::RustTsRegExp");
 /** Record<string, T>: the name of the runtime type (records.ts). */
@@ -83,9 +87,11 @@ export function isDisplay(t: Ty): boolean {
  * `userTypes` holds the file's interfaces/classes, so unknown types can be reported.
  */
 type UserTypes = ReadonlyMap<string, {
+  nativeType?: Ty;
   isTrait: boolean;
   enumInfo?: unknown;
-  typeParams?: { name: string }[];
+  typeParams?: import("../ast.js").TypeParam[];
+  traits?: ReadonlySet<string>;
   standard?: import("./standard.js").StandardTraits;
 }>;
 
@@ -175,19 +181,35 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   const info = userTypes.get(name);
   if (info && !info.enumInfo && args.length !== (info.typeParams?.length ?? 0))
     throw new CompileError(`type ${name} expects ${info.typeParams?.length ?? 0} type argument(s), ${args.length} given`, pos);
-  if (info?.isTrait) return { ...ty(name), trait: true };
+  if (info?.nativeType) return info.nativeType;
   if (userTypes.get(name)?.enumInfo) {
     if (args.length) throw new CompileError(`enum \`${name}\` takes no type arguments`, pos);
     return enumTy(name);
   }
-  if (userTypes.has(name)) return ty(name, ...args.map((a) => resolveType(a, userTypes)));
+  if (info) {
+    const resolved = args.map((a, i) => {
+      const actual = resolveType(a, userTypes);
+      for (const bound of info.typeParams?.[i]?.bounds ?? []) {
+        if (!userTypes.get(actual.name)?.traits?.has(bound))
+          throw new CompileError(`${renderType(actual)} does not implement ${bound} in ${name}`, a.pos);
+      }
+      return actual;
+    });
+    const result = ty(name, ...resolved);
+    if (info.isTrait) {
+      result.trait = true;
+      if (info.typeParams?.some(p => p.associated))
+        result.associated = info.typeParams.map(p => p.associated ? p.name : undefined);
+    }
+    return result;
+  }
 
   throw new CompileError(`unknown type \`${name}\``, pos, suggestType(name));
 }
 
 /** Rust hashing needs `Eq + Hash`: integers, bool, char and String (not floats nor structs). */
 export function isHashable(t: Ty): boolean {
-  return isInt(t) || !!t.enum || ["bool", "char", "String"].includes(t.name);
+  return isInt(t) || !!t.enum || ["bool", "char", "String", UUID.name, DURATION.name].includes(t.name);
 }
 
 export const enumTy = (name: string): Ty => ({ name, args: [], enum: true });
@@ -228,13 +250,22 @@ export function collectionName(name: "HashMap" | "HashSet"): string {
   return ordered.has(name) ? (name === "HashMap" ? "OrderedMap" : "OrderedSet") : name;
 }
 
+/** Rust puts all positional arguments before associated type bindings. */
+export function traitPath(t: Ty, uses?: Set<string>, implementation = false): string {
+  const args = t.args.filter((_, i) => !t.associated?.[i]).map(a => renderType(a, uses));
+  if (!implementation) t.associated?.forEach((name, i) => {
+    if (name) args.push(name + " = " + renderType(t.args[i]!, uses));
+  });
+  return args.length ? t.name + "<" + args.join(", ") + ">" : t.name;
+}
+
 /** Renders a type as Rust. Records the required imports in `uses`. */
 export function renderType(t: Ty, uses?: Set<string>): string {
   if (t.name === "Fn") {
     const args = t.args.slice(0, -1).map(a => isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : "&" + renderType(a, uses));
     return "impl Fn(" + args.join(", ") + ") -> " + renderType(t.args.at(-1)!, uses);
   }
-  if (t.trait) return "Box<dyn " + t.name + ">";
+  if (t.trait) return "Box<dyn " + traitPath(t, uses) + ">";
   if (t.name === "Tuple") return `(${t.args.map(a => renderType(a, uses)).join(", ")}${t.args.length === 1 ? "," : ""})`;
   // A Mutex is shared between threads: Arc<Mutex<T>>.
   if (t.name === "Mutex") {
@@ -256,7 +287,7 @@ export function renderType(t: Ty, uses?: Set<string>): string {
 }
 
 export function isCopy(t: Ty): boolean {
-  return !!t.enum || isNumeric(t) || ["bool", "()", "_", TIMER.name, DATE.name].includes(t.name) ||
+  return !!t.enum || isNumeric(t) || ["bool", "()", "_", TIMER.name, DATE.name, DURATION.name, UUID.name].includes(t.name) ||
     (["Option", "Result", "Tuple"].includes(t.name) && t.args.every(isCopy));
 }
 

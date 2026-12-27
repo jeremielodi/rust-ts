@@ -1328,7 +1328,25 @@ io.on("connection", socket => {
 
 - `socket.emit` répond à un client. `io.emit` diffuse à tous. `io.to(room).emit` inclut l’émetteur s’il est membre du salon. `socket.to(room).emit` l’exclut. `socket.leave(room)` quitte le salon.
 - Déclare les écouteurs directement dans `io.on("connection", ...)`. Chaque événement porte un nom littéral et accepte au plus une donnée. Précise le type du paramètre pour recevoir un objet JSON via une interface locale. Sans annotation, le compilateur attend une chaîne. Le gestionnaire de `disconnect` ne reçoit aucun argument.
-- Le périmètre testé couvre le namespace par défaut, un middleware de connexion en ligne et un seul processus. Les accusés de réception, les options personnalisées du serveur, les variables locales de connexion capturées par les écouteurs et la diffusion entre processus restent hors périmètre.
+- Le périmètre testé couvre le namespace par défaut et un middleware de connexion en ligne. Les accusés de réception, les options personnalisées du serveur et les variables locales de connexion capturées par les écouteurs restent hors périmètre.
+
+#### Diffusion entre processus avec PostgreSQL
+
+[socketCluster.ts](examples/http/socketCluster.ts) utilise `io.adapter(createAdapter(pool))` avant le gestionnaire de connexion. Chaque serveur conserve ses propres salons et relaie les diffusions JSON aux autres serveurs Rust ou Node.js qui partagent la même base. Les réponses directes restent locales.
+
+Prépare une base réservée à des applications de confiance. Crée une fois la table de l’[adaptateur PostgreSQL de Socket.IO](https://socket.io/docs/v4/postgres-adapter/) avec un compte autorisé.
+
+```sql
+CREATE TABLE socket_io_attachments (
+  id bigserial UNIQUE,
+  created_at timestamptz DEFAULT NOW(),
+  payload bytea
+);
+```
+
+Définis `CHAT_TOKEN` et `DATABASE_URL` dans chaque terminal. Compile avec `rust-ts build examples/http/socketCluster.ts -o chat`, puis lance par exemple `./chat "$DATABASE_URL" 3001` et `node --import tsx examples/http/socketCluster.ts "$DATABASE_URL" 3002` sous Bash. Utilise une URL de démonstration, car les arguments de commande peuvent être visibles localement.
+
+Le serveur Rust réserve une connexion supplémentaire pour `LISTEN`. À partir de 8 000 octets, il stocke le paquet encodé en MessagePack dans la table et envoie son identifiant. Toutes les 30 secondes, il supprime les lignes de plus de 30 secondes. Les notifications manquées pendant une déconnexion ne sont pas rejouées. Seuls le canal et la table par défaut sont pris en charge.
 
 ### UUID, bcrypt et jetons JWT
 
@@ -2386,6 +2404,39 @@ console.log(counts.size, seen.has("a"));
 
 `Map<K, V>` devient `HashMap<K, V>` et `Set<T>` devient `HashSet<T>`. Les méthodes prises en charge sont `get`, `set`, `has`, `delete`, `clear` et `size` (`add` pour un Set). Combine `get` avec `??` pour fournir une valeur de repli. Un compteur `m.set(k, (m.get(k) ?? 0) + 1)` est traduit en une seule recherche dans la table. Les clés peuvent être des entiers, des chaînes, des booléens, des caractères, des enums ou des classes qui respectent les règles d’égalité et de hachage ci-dessous. Une collection modifiée se déclare avec `let`. Voir [wordcount.ts](examples/wordcount.ts) et [duplicates.ts](examples/duplicates.ts).
 
+## Imports natifs Rust
+
+Les modules `rust:` nécessitent la compilation avec rust-ts et ne sont pas résolus par Node.js seul. Le compilateur reconnaît actuellement deux imports, [Duration](examples/duration.ts) et [Uuid](examples/uuid.ts). Les deux acceptent un alias avec `as`.
+
+### Uuid
+
+```typescript
+import { Uuid } from "rust:uuid";
+
+const id: Uuid = Uuid.newV4();
+console.log(id.toString());
+console.log(id.isNil()); // false
+console.log(Uuid.nil().isNil()); // true
+```
+
+Lance `rust-ts run examples/uuid.ts` pour essayer les deux imports ensemble. Le compilateur ajoute automatiquement la crate `uuid` en version majeure 1 avec la fonctionnalité `v4`. `Uuid.newV4()` renvoie une valeur Rust typée. Appelle `toString()` pour obtenir la chaîne au format standard. `Uuid.nil()` construit un UUID dont tous les bits sont à zéro.
+
+### Duration
+
+Lance `rust-ts run examples/duration.ts` pour essayer les conversions.
+
+```typescript
+import { Duration } from "rust:std/time";
+
+const timeout: Duration = Duration.fromSecs(30);
+console.log(timeout.asMillis()); // 30000
+console.log(Duration.fromMillis(1250).asSecsF64()); // 1.25
+```
+
+Le compilateur génère directement `std::time::Duration` sans dépendance Cargo. Les constructeurs `fromSecs`, `fromMillis`, `fromMicros` et `fromNanos` prennent un entier positif ou nul. Les littéraux invalides sont rejetés à la compilation. Une valeur dynamique hors des limites de `u64` arrête le programme à l’exécution.
+
+Les méthodes `asSecs`, `asMillis`, `asMicros` et `asNanos` renvoient le nombre d’unités entières. Utilise `asSecsF64()` pour conserver la fraction de seconde et `isZero()` pour tester une durée nulle.
+
 ## Traits standards Rust
 
 Le compilateur reconnaît ces méthodes publiques sur les classes.
@@ -2449,7 +2500,7 @@ function area(shape: Shape): double {
 
 Une union d'objets qui partagent un champ « tag » de type littéral (`kind`, `type`...) devient un `enum` Rust avec données : `Circle { radius: f64 }`. Un membre nommé (`type Shape = Circle | Rect`, avec `interface Circle { kind: "circle"; ... }`) devient `Circle(Circle)`. Le tag disparaît en Rust. Un `switch (s.kind)` devient un `match`, et `if (s.kind === "circle")` devient un `if let`. Dans la branche, `s` est restreint à sa variante : `s.radius` lit la liaison du motif, et seuls les champs lus sont liés. Une comparaison seule devient `matches!(...)`. Lire un champ sans restreindre d'abord la valeur est refusé avec une suggestion. Voir [unions.ts](examples/unions.ts).
 
-## Fonctions et classes génériques
+## Fonctions, classes et interfaces génériques
 
 ```ts
 function identity<T>(value: T): T {
@@ -2478,7 +2529,78 @@ Tu peux préciser les types à l’appel ou laisser le compilateur les déduire.
 
 Une contrainte comme `T extends Scored` devient `T: Scored`. Déclare `Scored` comme une interface de méthodes et ajoute `implements Scored` aux classes concernées. Rust génère le code pour chaque type concret utilisé. Voir [generics.ts](examples/generics.ts).
 
-Les paramètres de type se déclarent sur les fonctions et les classes. Les méthodes peuvent employer ceux de leur classe. Les paramètres propres à une méthode, les interfaces génériques, les contraintes multiples et les types par défaut restent à implémenter.
+Une interface de champs peut déclarer plusieurs paramètres de type. Le compilateur vérifie chaque champ avec les types concrets de l’objet, y compris lors d’une réaffectation.
+
+```typescript
+interface Page<T> {
+  items: T[];
+  next?: string;
+}
+
+const page: Page<string> = { items: ["Ada", "Grace"] };
+console.log(page.items[0], page.next ?? "fin");
+```
+
+Dans [genericInterfaces.ts](examples/genericInterfaces.ts), `Page<Entry<int, string>>` devient `Page<Entry<i32, String>>`. Chaque paramètre doit apparaître dans un champ. Le spread de ces objets reste à implémenter.
+
+### Interfaces génériques de méthodes
+
+Une interface qui contient uniquement des méthodes devient un trait Rust. Chaque paramètre de type doit apparaître dans une signature.
+
+```typescript
+interface Repository<T> {
+  find(id: int): T;
+  save(value: T): void;
+}
+
+interface User { name: string; }
+
+function register(repo: Repository<User>, name: string): void {
+  repo.save({ name });
+  console.log(repo.find(0).name);
+}
+```
+
+Dans [genericTraits.ts](examples/genericTraits.ts), `Users implements Repository<User>` fournit les deux méthodes. Le compilateur vérifie que `find` renvoie un `User` et que `save` en accepte un. Comme `save` modifie le dépôt, `register` emprunte celui-ci avec `&mut dyn Repository<User>`. Lance `rust-ts run examples/genericTraits.ts` pour afficher `Ada`.
+
+Les classes génériques peuvent aussi implémenter ces interfaces. Une classe peut fournir une seule spécialisation par interface. Les contraintes comme `R extends Repository<User>` et les paramètres de type propres à une méthode d’interface restent hors périmètre.
+
+### Méthodes génériques
+
+Une méthode de classe peut déclarer ses propres paramètres de type. Le compilateur peut les déduire des arguments ou du type de retour attendu. Tu peux aussi les préciser à l’appel.
+
+```typescript
+class Lists {
+  static first<T>(items: T[]): T {
+    return items[0];
+  }
+}
+
+const name = Lists.first<string>(["Ada", "Grace"]);
+const score = Lists.first([42, 7]);
+console.log(name, score);
+```
+
+Dans [genericMethods.ts](examples/genericMethods.ts), la méthode `withValue<V>` de `Label<K>` renvoie un `Entry<K, V>`. Les deux paramètres doivent avoir des noms distincts. Les méthodes asynchrones sont prises en charge. Les méthodes statiques génériques nécessitent une classe sans paramètre de type. Les types par défaut restent à implémenter.
+
+### Contraintes multiples
+
+Une fonction, une méthode, une classe ou une interface de champs peut exiger plusieurs interfaces de méthodes avec `&`.
+
+```typescript
+interface Named { name(): string; }
+interface Scored { score(): int; }
+
+interface Ranking<T extends Named & Scored> {
+  winner: T;
+}
+
+function describe<T extends Named & Scored>(player: T): string {
+  return `${player.name()}: ${player.score()}`;
+}
+```
+
+Le compilateur génère `fn describe<T: Named + Scored>` et vérifie que la classe fournie déclare `implements Named, Scored`. Si deux interfaces exigent une méthode du même nom, la contrainte est refusée comme ambiguë. Lance [multipleBounds.ts](examples/multipleBounds.ts) avec `rust-ts run examples/multipleBounds.ts` pour obtenir `Ada: 42`.
 
 ## Types récursifs
 

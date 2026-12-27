@@ -4,6 +4,92 @@ import { compileAndRun, hasRustc, rust } from "./helpers.js";
 
 const example = readFileSync("examples/traits.ts", "utf8");
 
+it.skipIf(!hasRustc())("emits an associated type and a mutable trait object binding", () => {
+  const r = compileAndRun(readFileSync("examples/associatedTypes.ts", "utf8"));
+  expect(r.rust).toContain("fn read(&mut self) -> Self::Item;");
+  expect(r.rust).toContain("impl Source for Counter {\n    type Item = i32;");
+  expect(r.rust).toContain("&mut dyn Source<Item = i32>");
+  expect(r).toMatchObject({ warnings: "", code: 0, stdout: "3\n" });
+});
+
+it.skipIf(!hasRustc())("combines positional arguments, projections and boxed trait objects", () => {
+  const r = compileAndRun(`
+    /**
+     * @associatedType Output
+     * @associatedType Input
+     */
+    interface Mapper<Output, Key, Input> {
+      apply(key: Key, item: Input): Output[];
+    }
+    class Repeat implements Mapper<string, int, string> {
+      apply(key: int, item: string): string[] { return [item, item]; }
+    }
+    const mapper: Mapper<string, int, string> = new Repeat();
+    console.log(mapper.apply(1, "hello")[0]);
+  `);
+  expect(r.rust).toContain("trait Mapper<Key>");
+  expect(r.rust).toContain("item: Self::Input) -> Vec<Self::Output>");
+  expect(r.rust).toContain("impl Mapper<i32> for Repeat");
+  expect(r.rust).toContain("Box<dyn Mapper<i32, Output = String, Input = String>>");
+  expect(r.stdout).toBe("hello\n");
+});
+
+it.each([
+  ["/** @associatedType Other */ interface Read<Item> { get(): Item; }", /must name an interface type parameter/],
+  ["/** @associatedType Item */ interface Row<Item> { value: Item; }", /interface of methods/],
+  ["/** @associatedType Item\n * @associatedType Item */ interface Read<Item> { get(): Item; }", /duplicate @associatedType/],
+  ["/** @associatedType Item */ interface Read<Item> { get(): Item; } class A implements Read<int> { get(): string { return 'a'; } }", /signature incompatible/],
+])("diagnoses associated type errors in %s", (source, error) => {
+  expect(() => rust(source)).toThrow(error);
+});
+
+it.skipIf(!hasRustc())("dispatches a mutable generic repository through a trait object", () => {
+  const r = compileAndRun(readFileSync("examples/genericTraits.ts", "utf8"));
+  expect(r.rust).toContain("impl Repository<User> for Users");
+  expect(r.rust).toContain("repo: &mut dyn Repository<User>");
+  expect(r).toMatchObject({ code: 0, stdout: "Ada\n", warnings: "" });
+});
+
+it.skipIf(!hasRustc())("specializes boxed trait objects and a generic implementation", () => {
+  const r = compileAndRun(`
+    interface Read<T> { get(): T; }
+    class Cell<U> implements Read<U> {
+      item: U;
+      constructor(item: U) { this.item = item; }
+      get(): U { return this.item; }
+    }
+    const text: Read<string> = new Cell("Ada");
+    const count: Read<int> = new Cell(42);
+    console.log(text.get().toUpperCase(), count.get());
+  `);
+  expect(r.rust).toContain("impl<U: Clone> Read<U> for Cell<U>");
+  expect(r).toMatchObject({ code: 0, stdout: "ADA 42\n", warnings: "" });
+});
+
+const converter = `
+  interface Converter<A, B> { convert(value: A): B; }
+  class Length implements Converter<string, int> {
+    convert(value: string): int { return value.length; }
+  }
+`;
+
+it.skipIf(!hasRustc())("specializes the argument and result independently", () => {
+  const r = compileAndRun(converter + `
+    function size(c: Converter<string, int>): int { return c.convert("abc"); }
+    console.log(size(new Length()));
+  `);
+  expect(r).toMatchObject({ code: 0, stdout: "3\n", warnings: "" });
+});
+
+it.each([
+  ["class Bad implements Converter<string> {}", /expects 2 type argument/],
+  ["class Bad implements Converter<int, int> { convert(x: string): int { return 0; } }", /incompatible/],
+  ["const c: Converter<int, string> = new Length();", /does not implement Converter/],
+  ["function f(c: Converter<string, int>): int { return c.convert(42); }", /mismatched types/],
+])("diagnoses generic trait errors in %s", (source, error) => {
+  expect(() => rust(converter + source)).toThrow(error);
+});
+
 it("separates trait methods from public inherent methods and preserves comments", () => {
   const out = rust(example);
   expect(out).toContain("pub trait Shape {\n    /** Area in square units. */\n    fn area(&self) -> i32;");

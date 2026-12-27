@@ -30,6 +30,7 @@ import { authRuntime } from "./codegen/auth.js";
 import { pgExtraRuntime } from "./codegen/pgJson.js";
 import { sqlValuesRuntime } from "./codegen/sqlValues.js";
 import { wsRuntime } from "./codegen/ws.js";
+import { socketPgRuntime } from "./codegen/socketPostgres.js";
 import { errorRuntime, usesErrors } from "./codegen/errors.js";
 
 export interface RuntimeFile {
@@ -44,6 +45,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "collections", about: "Map and Set that iterate in insertion order, like JavaScript", code: (_, ordered) => runtimeCode(ordered) },
   // fetch and pg have Result forms for try blocks; ws reports its errors with them.
   { name: "auth", about: "JWT and bcrypt", code: features => authRuntime(features) },
+  { name: "socket_pg", about: "Socket.IO broadcasts over PostgreSQL", code: f => f.has("socketPg") ? socketPgRuntime : undefined },
   { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsRegExp::parse\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws") || features.has("jwt") || features.has("bcrypt")
     ? errorRuntime(features.has("json"), features.has("fs")) : undefined },
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },

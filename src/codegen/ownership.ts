@@ -49,7 +49,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
   analyzeErrors(ctx);
 
   function scan(body: Stmt[], sig?: FnSig, cls?: TypeInfo): void {
-    const typeParams = sig?.typeParams ?? cls?.typeParams;
+    const typeParams = cls?.typeParams && sig?.typeParams
+      ? [...cls.typeParams, ...sig.typeParams] : sig?.typeParams ?? cls?.typeParams;
     enterGenerics(typeParams, ctx);
     ctx.currentClass = cls;
     ctx.pushScope();

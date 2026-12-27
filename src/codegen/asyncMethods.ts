@@ -20,7 +20,7 @@ import { fail, type Ctx, type MethodInfo, type TypeInfo } from "./context.js";
 /** The async flag of a method's signature, checked against the interfaces of its class. */
 export function methodAsync(m: MethodDecl, cls: object, ctx: Ctx): { async?: true } {
   if (!m.async) return {};
-  for (const name of "implements" in cls ? cls.implements as string[] : []) {
+  for (const { name } of "implements" in cls ? cls.implements as { name: string }[] : []) {
     const trait = ctx.types.get(name);
     if (trait?.methods.has(m.name))
       fail(`the async method \`${m.name}\` implements a method of \`${name}\`: this is not supported yet`, m.pos,

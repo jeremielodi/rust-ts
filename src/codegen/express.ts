@@ -47,6 +47,7 @@ export interface ExpressImports {
   /** `import { WebSocketServer, WebSocket } from "ws"`: their local names. */
   ws?: { server?: string; socket?: string; pos: number };
   socketIO?: string;
+  socketAdapter?: string;
   pos: number;
 }
 
@@ -209,7 +210,8 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   renameExpressTypes(program, imports);
   // const server = app.listen(...); const wss = new WebSocketServer({ server }); wss.on("connection", ...)
   const sockets = imports.ws ? attachWebSockets(program, main, stmts, app, imports.ws, ctx) : undefined;
-  if (imports.socketIO) app.socketIO = attachSocketIO(stmts, app.app, imports.socketIO, reserved, ctx);
+  if (imports.socketIO) app.socketIO = attachSocketIO(stmts, app.app, imports.socketIO, reserved, ctx, imports.socketAdapter);
+  if (app.socketIO?.adapterPool) main.async = true;
   const routers = findRouters(stmts, imports, allowed);
   const top = new Map<string, LetDecl>();
   for (const s of stmts) if (s.kind === "LetDecl" && !s.pattern && s !== decl && !routers.has(s.name)) top.set(s.name, s);
@@ -347,6 +349,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
 
   // Variables of handlers become statics, in declaration order.
   const outside = new Set<string>();
+  if (app.socketIO?.adapterPool) outside.add(app.socketIO.adapterPool.name);
   forEachExpr(main.body, e => { if (e.kind === "Identifier") outside.add(e.name); });
   for (const [name, shared] of top) {
     const routes = used.get(name);
