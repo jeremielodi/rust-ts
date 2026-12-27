@@ -193,7 +193,11 @@ function bindingPattern(p: O.BindingPattern, lower: (e: O.Expression) => Expr): 
     }) };
   }
   if (p.type === "ObjectPattern") {
-    return { kind: "ObjectPattern", pos: p.start, props: p.properties.map(prop => {
+    // { id, ...rest }: destructuring.ts gives the other fields to rest (restProperties.ts).
+    const last = p.properties.at(-1);
+    const rest = last?.type === "RestElement" ? name(last.argument) : undefined;
+    if (rest?.pattern || rest?.default) fail(p, "the rest of an object pattern is a plain name", "{ id, ...rest }");
+    return { kind: "ObjectPattern", pos: p.start, ...(rest && { rest }), props: p.properties.slice(0, rest ? -1 : undefined).map(prop => {
       if (prop.type === "RestElement") return fail(prop, "rest properties in destructuring are not supported", "list the fields");
       if (prop.computed) return unsupported(prop);
       return { key: named(prop.key), ...name(prop.value)! };

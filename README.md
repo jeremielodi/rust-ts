@@ -2587,9 +2587,31 @@ fn annotate(supplier: &Supplier, note: Option<String>, urgent: bool) -> Supplier
 - `...(condition && { champ })`, `...(condition ? { a } : {})` et `...(condition ? { a } : { b })` deviennent des `if`. La condition est un booléen : écris `x !== undefined && { x }` pour une valeur facultative. Un champ qu'aucune partie précédente ne donne doit être facultatif.
 - La valeur d'un appel (`{ ...await load(), id }`) est d'abord rangée dans une variable. Les champs donnés avant elle sont évalués avant elle, dans l'ordre du source.
 - `res.json` accepte aussi les spreads. Sans condition, le compilateur liste les clés dans `json!` : `serde_json::json!({ "id": user.id, "name": user.name, "token": "t" })`. Avec des conditions, il insère les clés dans l'ordre. Une clé donnée deux fois garde sa première place, comme en JavaScript, et `x !== undefined && { x }` devient `if let Some(x) = &x`.
-- Restent refusés : le spread d'une classe, d'une valeur facultative, d'un tableau dans un objet, d'une interface générique ou d'une union, ainsi qu'un objet avec spread sans type connu. Le reste d'objet (`const { a, ...rest } = obj`) n'est pas encore pris en charge.
+- Restent refusés : le spread d'une classe, d'une valeur facultative, d'un tableau dans un objet, d'une interface générique ou d'une union, ainsi qu'un objet avec spread sans type connu. Le reste d'objet est décrit juste après.
 
 Essaie `rust-ts run examples/spread.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/spread.ts`. L'API [http/spread.ts](examples/http/spread.ts) envoie des spreads dans ses réponses JSON. `tests/objectSpread.test.ts` compare les deux exemples à Node.js.
+
+### Reste d'objet
+
+`const { password, ...safe } = user;` met les autres champs de l'interface dans une valeur à part :
+
+```ts
+interface User { id: int; name: string; password: string; email: string; }
+interface Contact { id: int; email: string; }
+
+const { password, ...safe } = user;         // safe : id, name, email
+const { name, password: pw, ...contact } = user; // contact : un Contact
+res.json(safe);                              // sans le mot de passe
+```
+
+Si ton programme déclare une interface avec exactement les champs restants (mêmes noms, types et champs facultatifs), le reste prend ce type. Tu peux donc le passer là où TypeScript attend `Contact`. Sinon, le compilateur déclare une struct nommée d'après la source et les champs retirés : `UserWithoutPassword`, `UserWithoutNameAndPassword`. Elle porte `#[allow(dead_code)]`, car ton programme peut ne lire qu'une partie de ses champs. Elle dérive `Serialize` quand le reste part dans `res.json`.
+
+```rust
+let User { ref password, .. } = user;
+let safe = UserWithoutPassword { id: user.id, name: user.name.clone(), email: user.email.clone() };
+```
+
+Quand la valeur n'est plus utilisée ensuite (le résultat d'un appel, par exemple), le reste prend ses champs sans les copier. Le reste fonctionne aussi dans les paramètres (`function f({ id, ...rest }: Order)`), les boucles `for...of` et avec `let`. Le reste d'une classe, d'une interface générique, d'une interface à champ tag ou d'une interface récursive est refusé. Essaie `rust-ts run examples/restProperties.ts`. `tests/restProperties.test.ts` le compare à Node.js.
 
 ## Map et Set
 

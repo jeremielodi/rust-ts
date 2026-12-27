@@ -11,6 +11,7 @@
 // code generator drops the default, as JavaScript never uses it (patternDefaults.ts).
 import type { ArrowExpr, Binding, BindingPattern, Block, Expr, ForOfStmt, InterfaceDecl, LetDecl, Param, Program, Stmt, TypeNode } from "./ast.js";
 import { CompileError } from "./diagnostics.js";
+import { restDeclaration } from "./restProperties.js";
 
 type Pattern = BindingPattern;
 
@@ -31,7 +32,7 @@ const OPTIONAL_STRING: TypeNode = { kind: "TypeRef", name: "Option", args: [{ ki
 const bindings = (p: Pattern): Binding[] => p.kind === "ArrayPattern" ? p.elems.flatMap(b => b ? [b] : []) : p.props;
 
 function needsLowering(p: Pattern): boolean {
-  return (p.kind === "ArrayPattern" && !!p.rest) || bindings(p).some(b => b.default || b.pattern);
+  return !!p.rest || bindings(p).some(b => b.default || b.pattern);
 }
 
 /** A variable or a chain of fields: reading it again reads the same value. */
@@ -57,7 +58,7 @@ function namesOf(node: unknown, names: Set<string>, binding = false): void {
     if (typeof name === "string" && (binding || (kind && NAMED.has(kind)))) names.add(name);
     for (const [key, value] of Object.entries(node)) {
       // Parameters and the bindings of patterns have no kind.
-      namesOf(value, names, key === "params" || key === "props" || key === "elems" || key === "param");
+      namesOf(value, names, key === "params" || key === "props" || key === "elems" || key === "param" || key === "rest");
     }
   }
 }
@@ -212,7 +213,12 @@ export function lowerDestructuring(program: Program): Program {
       defaults.push({ kind: "LetDecl", name: rest.name, type: undefined, mutable: s.mutable, pos: rest.pos,
         init: { kind: "CallExpr", callee: { kind: "MemberExpr", object: copy(source), property: "slice", pos: rest.pos }, args: [start], pos: rest.pos, restSlice: true } } as LetDecl);
     }
-    const ordered = [...(readsBound ? [] : defaults), ...(main ? [main] : []), ...(readsBound ? defaults : [])];
+    // { id, ...rest }: the rest last, the last use of the value: it moves the fields that the
+    // pattern does not take, and the pattern borrows the others (Rust accepts disjoint fields).
+    // With let, the pattern owns its names, which may change: it comes last.
+    const rest = pattern.kind === "ObjectPattern" && pattern.rest ? [restDeclaration(pattern, pattern.rest, copy(source), s.mutable)] : [];
+    const ordered = [...(s.mutable ? rest : []), ...(readsBound ? [] : defaults), ...(main ? [main] : []), ...(readsBound ? defaults : []),
+      ...(s.mutable ? [] : rest)];
     out.push(...ordered, ...nested.flatMap(expand));
     if (out[0]) {
       if (s.comments) out[0].comments = [...(s.comments ?? []), ...(out[0].comments ?? [])];

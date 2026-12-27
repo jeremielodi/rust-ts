@@ -45,6 +45,7 @@ import { emitRateLimitStart, emitRateLimitStatics } from "./expressRateLimit.js"
 import { emitUploadStatics, uploadParams } from "./expressMulter.js";
 import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMethods.js";
 import { readPattern, unusedPattern } from "./patterns.js";
+import { declareRestStructs, isRestStruct } from "./restStructs.js";
 import { isOptionalCall } from "./optionalChain.js";
 import { isQueryInterface } from "../destructuring.js";
 import { emitRegexStatics, regexConstant } from "./regex.js";
@@ -95,6 +96,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   // Iterated Map/Set keep the JavaScript insertion order (found by the ownership pass).
   const ordered = options.ordered ?? ctx.iterated;
   setOrderedCollections(ordered);
+  declareRestStructs(program, ctx);
   prepareDerives(program, ctx);
   // setTimeout / setInterval: main runs in Tokio and waits for the timers (timers.ts).
   ctx.timers ||= usesTimers(program.body);
@@ -1877,6 +1879,8 @@ function emitStruct(
     }
     // `req.query as BookQuery`: the values are read one by one, the struct documents them.
     if (isQueryInterface(decls) && !exported) out.lines.splice(position, 0, "#[allow(dead_code)]");
+    // A struct of a rest property (restStructs.ts): the program may read only some of its fields.
+    if (isRestStruct(decls) && !exported) out.lines.splice(position, 0, "#[allow(dead_code)]");
     const required = ctx.derives.get(name);
     checkDisposableClone(name, required, decls[0]?.pos ?? 0, ctx);
     const traits = STRUCT_TRAITS.filter(b => required?.has(b) && !(b === "PartialEq" && info.standard?.equality));

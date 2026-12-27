@@ -11,6 +11,7 @@ import { applyComments } from "./comments.js";
 import { fail, rustName, type Ctx, type FieldInfo, type TypeInfo } from "./context.js";
 import { emitExpr, emitFieldValue, emitOwned, inferType } from "./expr.js";
 import { noneTest } from "./optional.js";
+import { restType } from "./restStructs.js";
 import { BOOL, isCopy, isKnown, renderType, UNKNOWN, type Ty } from "./types.js";
 
 const innerOf = (t: Ty): Ty => t.args[0] ?? UNKNOWN;
@@ -103,6 +104,8 @@ function member(object: Expr, property: string): MemberExpr {
 
 /** `{ ...a, x }` with the fields of `a` and `x`: the type of `a`. Otherwise the enclosing code gives it. */
 export function objectSpreadType(e: ObjectSpreadExpr, ctx: Ctx): Ty {
+  // const { id, ...rest } = user: a struct of the other fields (restStructs.ts).
+  if (e.omit) return restType({ ...e, omit: e.omit }, ctx);
   let found: Ty | undefined;
   for (const part of e.parts) {
     if (!isSpread(part)) continue;
@@ -219,6 +222,7 @@ function buildStruct(e: ObjectSpreadExpr, info: TypeInfo, ctx: Ctx): string {
     }
     let first = true;
     for (const [name, field] of source.fields) {
+      if (e.omit?.includes(name)) continue;
       const goal = target(name, part.pos, source.name);
       const read = member(object, name);
       const old = values.get(name);

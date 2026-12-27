@@ -137,6 +137,8 @@ export interface ObjectSpread extends Commented {
 export interface ObjectSpreadExpr {
   kind: "ObjectSpreadExpr";
   parts: (ObjectExpr["fields"][number] | ObjectSpread)[];
+  /** `const { id, ...rest } = user`: the fields that the rest leaves out (codegen/restStructs.ts). */
+  omit?: string[];
   endComments?: Comment[];
   pos: number;
 }
@@ -435,7 +437,9 @@ export interface Binding {
 export type BindingPattern =
   /** `rest`: `[first, ...rest]`, until destructuring.ts turns it into `list.slice(1)`. */
   | { kind: "ArrayPattern"; elems: (Binding | undefined)[]; rest?: Binding; pos: number }
-  | { kind: "ObjectPattern"; props: (Binding & { key: string })[]; pos: number };
+  | { kind: "ObjectPattern"; props: (Binding & { key: string })[]; pos: number;
+      /** `{ id, ...rest }`: the other fields, in a struct of their own (restProperties.ts). */
+      rest?: Binding };
 
 export interface LetDecl extends Commented {
   using?: boolean;
