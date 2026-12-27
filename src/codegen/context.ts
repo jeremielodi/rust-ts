@@ -15,6 +15,8 @@ export interface ParamInfo {
   ty: Ty;
   /** `...xs: int[]`: the call gives the remaining arguments in an array (arraySpread.ts). */
   rest?: boolean;
+  /** The mode is fixed: the parameter of an async generator moves into its body (asyncStreams.ts). */
+  fixed?: boolean;
 }
 
 export interface FnSig {
@@ -282,6 +284,10 @@ export class Ctx {
   /** Name of the current function (for error messages). */
   currentFn = "";
   inAsync = false;
+  /** Inside an async generator: the type of the values it yields (asyncStreams.ts). */
+  yieldTy: Ty | undefined;
+  /** The async generator being emitted yields a value. */
+  yielded = false;
   /** The program schedules timers: `main` runs in Tokio and waits for them (timers.ts). */
   timers = false;
   /** Call used as a statement: its value is discarded (`m.delete(k);`). */
@@ -414,6 +420,7 @@ export function forEachExpr(node: Block | Stmt[], visit: (e: Expr) => void): voi
         if (s.finalizer) visitStmt(s.finalizer);
         break;
       case "ExprStmt": visitExpr(s.expr); break;
+      case "YieldStmt": visitExpr(s.value); break;
       default: break; // nested declarations: ignored here
     }
   };

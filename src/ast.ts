@@ -307,7 +307,15 @@ export type Stmt =
   | EnumDecl
   | UnionDecl
   | SwitchStmt
-  | ExprStmt;
+  | ExprStmt
+  | YieldStmt;
+
+/** `yield value;` in an `async function*` (asyncStreams.ts). */
+export interface YieldStmt extends Commented {
+  kind: "YieldStmt";
+  value: Expr;
+  pos: number;
+}
 
 /**
  * `throw new Error(message)` (or TypeError, RangeError, SyntaxError), and `throw e` of a
@@ -354,6 +362,8 @@ export interface ForOfStmt extends Commented {
   mutable: boolean;
   iterable: Expr;
   body: Stmt;
+  /** `for await (const x of stream)` (asyncStreams.ts). */
+  await?: boolean;
   pos: number;
 }
 
@@ -384,6 +394,8 @@ export interface TypeParam {
 
 export interface FnDecl extends Commented {
   async?: boolean;
+  /** `async function* name(): AsyncGenerator<T>`: gives a stream of T (asyncStreams.ts). */
+  generator?: boolean;
   /** A top-level test is a zero-argument function run by the Rust test harness. */
   testName?: string;
   typeParams?: TypeParam[];

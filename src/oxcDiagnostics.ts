@@ -18,6 +18,9 @@ export function syntaxError(source: string, error: OxcError): CompileError {
   if (message.includes("Unterminated multiline comment")) return fail("unterminated comment", "add */");
   if (message.includes("coalesce")) return fail("use parentheses to combine ?? with && or ||");
   if (message.includes("return") && message.includes("function body")) return fail("return must be inside a function");
+  if (message.includes("only allowed within async functions"))
+    return fail(`${message.startsWith("`for await`") ? "for await" : "await"} requires an async function`,
+      "async function name(): Promise<void> { ... }");
   const before = source.slice(0, pos);
   if (before.lastIndexOf("${") > before.lastIndexOf("}"))
     return fail("invalid or unterminated interpolation", "write an expression, then close it with }");

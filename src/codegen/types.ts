@@ -5,6 +5,7 @@ import { CompileError } from "../diagnostics.js";
 import { checkTypeBounds } from "./boundArgs.js";
 import { isSyncName, renderSyncType, resolveSyncType } from "./syncTypes.js";
 import { isSharedName, renderSharedType, resolveSharedType } from "./sharedTypes.js";
+import { isStreamName, resolveStreamType } from "./streamTypes.js";
 import { INDEX_TYPE } from "../parser.js";
 import { SQL_VALUE } from "../sqlUnion.js";
 
@@ -176,6 +177,10 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (isSyncName(name)) return resolveSyncType(name, args.map(a => resolveType(a, userTypes)), message => {
     throw new CompileError(message, pos);
   })!;
+  // AsyncGenerator<T>: the stream of an async generator (asyncStreams.ts).
+  if (isStreamName(name)) return resolveStreamType(name, args.map(a => resolveType(a, userTypes)), message => {
+    throw new CompileError(message, pos);
+  });
   const generic = GENERICS[name];
   if (generic) {
     const [rustName, arity] = generic;

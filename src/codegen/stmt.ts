@@ -4,6 +4,7 @@ import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, m
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
 import { lazyForOf } from "./lazyChains.js";
+import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
@@ -379,6 +380,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   const layer = ctx.express?.layers?.get(fn);
   if (layer) return emitLayer(fn, layer, ctx, comments);
   if (ctx.express?.ws?.fn === fn) return emitWsConnection(fn, ctx.express.ws, ctx, comments);
+  if (fn.generator) return emitGenerator(fn, ctx, comments);
   const out = new Out();
   out.comments(comments, { doc: true });
   if (fn.testName) out.line("#[test]");
@@ -446,7 +448,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   return out.lines;
 }
 
-function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
+export function declareParam(name: string, param: ParamInfo, ctx: Ctx): string {
   const { ty: t, mode } = param;
   const rn = typeofOnlyName(param, rustName(name)) ?? rustName(name);
   ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode, decl: param });
@@ -1151,6 +1153,9 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       emitBlockBody(s, ret, out, ctx);
       out.line("}");
       return;
+    case "YieldStmt":
+      out.line(emitYield(s, ctx));
+      return;
     case "ExprStmt":
       // A match used as a statement is a Rust block: no `;`.
       if (isExpressCall(s.expr, ctx, ...ROUTE_METHODS, "use")) return; // registered by emitRouter
@@ -1446,7 +1451,9 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   let scoped = false;
   let update: string | undefined;
   if (s.kind === "ForOfStmt") {
-    header = forOfHeader(s, ctx);
+    const stream = streamLoop(s, ctx);
+    if (stream) out.line(stream.before);
+    header = stream ? stream.header : forOfHeader(s, ctx);
   } else {
     const range = rangeHeader(s, ctx);
     if (range) header = range;

@@ -1,4 +1,5 @@
 import { unifyTraits } from "./traits.js";
+import { ownGeneratorParams } from "./asyncStreams.js";
 import { enterGenerics, leaveGenerics } from "./generics.js";
 import type { CallExpr, Expr, Program, Stmt, TryStmt } from "../ast.js";
 import { wrapperConsumes } from "./wrapperMethods.js";
@@ -28,6 +29,7 @@ import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeof
 
 // Follow calls until mutation and ownership requirements stop changing.
 export function analyzeOwnership(program: Program, ctx: Ctx): void {
+  for (const item of program.body) if (item.kind === "FnDecl") ownGeneratorParams(item, ctx.fns.get(item.name));
   let changed = true;
   while (changed) {
     changed = false;
@@ -167,7 +169,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const spawning = spawnStack.at(-1);
           if (spawning && b.depth < spawning.depth) spawning.crossing.add(b.name);
           // A parameter captured by a thread is taken by value: the caller hands it over, no copy here.
-          if (spawning && b.depth <= spawning.depth && b.param && !b.param.input && b.param.mode === "ref" && !isCopy(b.param.ty)) {
+          if (spawning && b.depth <= spawning.depth && b.param && !b.param.input && !b.param.fixed && b.param.mode === "ref" && !isCopy(b.param.ty)) {
             b.param.mode = "owned";
             changed = true;
           }
@@ -181,7 +183,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (b.depth < closure.depth) ctx.mutated.add(closure.arrow);
           }
           const p = b.param;
-          if (p?.mode && !p.input && mode && mode !== "ref" && p.mode !== mode && p.mode !== "mut") {
+          if (p?.mode && !p.input && !p.fixed && mode && mode !== "ref" && p.mode !== mode && p.mode !== "mut") {
             p.mode = mode;
             changed = true;
           }
@@ -390,7 +392,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const vars: [string, Ty, object][] = s.kind !== "ForOfStmt" ? []
             : s.pattern ? patternTypes(s.pattern, item, ctx).map(([b, t]) => [b.name, t, b])
             : [[s.name, item, s]];
-          if (s.kind === "ForOfStmt") visit(s.iterable);
+          // for await takes the stream: its values are read once (asyncStreams.ts).
+          if (s.kind === "ForOfStmt") visit(s.iterable, s.await ? "owned" : undefined);
           depth++;
           branches([() => {
             if (s.kind === "ForOfStmt") vars.forEach(([name, t, decl]) => bind(name, t, decl));
@@ -432,6 +435,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "ExprStmt": visit(s.expr); break;
+        // A yielded value goes to the loop that reads the stream.
+        case "YieldStmt": visit(s.value, "owned"); break;
         case "TryStmt": {
           // The catch block may run after any part of the try block: what it uses stays alive there.
           const entry = new Set<object>();

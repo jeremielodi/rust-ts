@@ -326,6 +326,57 @@ crate::RustTsTimer::new().interval(std::time::Duration::from_millis(60000), move
 
 Essaie `rust-ts run examples/promises.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/promises.ts`. `examples/http/dashboard.ts` charge ses chiffres ensemble dans des routes Express ; `tests/promises.test.ts` compare les deux exemples à Node.js.
 
+#### Générateurs asynchrones et for await
+
+```ts
+// Chaque page n'est demandée que lorsque la boucle veut la suite.
+async function* allOrders(pages: int, size: int): AsyncGenerator<Order> {
+  for (let page = 0; page < pages; page++) {
+    const orders = await fetchPage(page, size);
+    for (const order of orders) yield order;
+  }
+}
+
+async function* ordersOf(customer: string, orders: AsyncGenerator<Order>): AsyncGenerator<Order> {
+  for await (const order of orders) {
+    if (order.customer !== customer) continue;
+    yield order;
+  }
+}
+
+for await (const order of ordersOf("bob", allOrders(3, 4))) {
+  spent += order.total;
+}
+```
+
+Rust généré (extrait) :
+
+```rust
+fn all_orders(pages: i32, size: i32) -> RustTsStream<Order> {
+    RustTsStream::new(move |rust_ts_yield| async move {
+        for page in 0..pages {
+            let orders = fetch_page(page, size).await;
+            for order in orders.iter() {
+                rust_ts_yield.send(order.clone()).await;
+            }
+        }
+    })
+}
+
+let mut __stream = orders_of(String::from("bob"), all_orders(3, 4));
+while let Some(order) = __stream.next().await {
+    spent += order.total;
+}
+```
+
+- Un générateur `async function*` déclare son type de retour `AsyncGenerator<T>`. Il devient une fonction Rust qui renvoie un `RustTsStream<T>`. Comme en JavaScript, le corps ne s'exécute qu'à la première demande de valeur, et chaque `yield` le met en pause jusqu'à la demande suivante.
+- `for await (const x of flux)` lit les valeurs une à une, dans une fonction async. Un `break` ou un `return` arrête la boucle : le générateur ne calcule pas les valeurs suivantes. Un générateur peut lire un autre flux, ce qui forme un pipeline.
+- Les paramètres d'un générateur lui appartiennent : son corps vit plus longtemps que l'appel. Un `return;` dans le générateur le termine. Un `try`/`catch` dans son corps peut entourer un `yield`.
+- `RustTsStream` est écrit dans `rust_ts/stream.rs`, sans dépendance autre que Tokio.
+- Ne sont pas encore pris en charge : les générateurs synchrones (`function*`), `yield*`, la valeur d'un `yield` (`const x = yield v`), les méthodes génératrices, les générateurs génériques, les erreurs qui sortent d'un générateur vers un `try` de l'appelant, un motif dans `for await` (`const [a, b]`) et `for await` sur un tableau de promesses.
+
+Essaie `rust-ts run examples/asyncStreams.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/asyncStreams.ts`, et `tests/asyncStreams.test.ts` compare les deux sorties.
+
 ### Compilation rapide et cache
 
 `--dev` désactive les optimisations et active les assertions de débogage, dont `ensures`, et les vérifications de dépassement entier. Sans cette option, `build` et `run` compilent en release avec les optimisations habituelles. Les deux profils acceptent `--native`.

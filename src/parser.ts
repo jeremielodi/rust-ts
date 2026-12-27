@@ -13,6 +13,7 @@ import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js
 import { lowerDestructuring } from "./destructuring.js";
 import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
 import { armName, isStructuredArm, structuredArms, type ArmLowering } from "./matchArms.js";
+import { generatorReturnType, yieldStatement } from "./asyncGenerators.js";
 
 export function parse(source: string, file = "input.ts"): Program {
   const result = parseSync(file, source, {
@@ -60,6 +61,8 @@ function fail(node: O.Span, message: string, hint?: string): never {
 }
 
 function unsupported(node: O.Span & { type: string }): never {
+  // `const x = yield v;`: a yield gives no value back (asyncGenerators.ts).
+  if (node.type === "YieldExpression") fail(node, "yield is a statement in rust-ts: it gives no value back", "yield value;");
   fail(node, "TypeScript syntax not supported by rust-ts: " + node.type);
 }
 
@@ -222,7 +225,11 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
   if (n.typeParameters && n.type !== "FunctionDeclaration" && n.type !== "FunctionExpression")
     fail(n, "declare type parameters on a function, class or class method");
   // Async arrows and methods are checked by the code generator: only route handlers and methods may be async.
-  if ("async" in n && (n.generator || (n.async && n.type !== "FunctionDeclaration" && !allowAsync)))
+  // `async function*` declarations are async generators (asyncStreams.ts).
+  if ("async" in n && n.generator && !(n.async && n.type === "FunctionDeclaration"))
+    fail(n, n.async ? "async generators are function declarations for now" : "generators are not supported yet, async generators are",
+      "async function* name(): AsyncGenerator<T> { ... yield value; ... }");
+  if ("async" in n && !n.generator && n.async && n.type !== "FunctionDeclaration" && !allowAsync)
     fail(n, "async methods, async callbacks and generators are not supported yet");
   const seen = new Set<string>();
   let optional = false;
@@ -425,6 +432,11 @@ class Lowering {
       case "FunctionDeclaration": {
         if (!s.id || !s.body || s.declare) return unsupported(s);
         const sig = signature(s, e => this.expr(e));
+        if (s.generator) {
+          sig.returnType = generatorReturnType(s, sig.returnType);
+          return { kind: "FnDecl", name: s.id.name, ...generics(s.typeParameters), ...sig,
+            generator: true, body: this.block(s.body, true), exported: false, pos };
+        }
         if (s.async) {
           const t = sig.returnType;
           if (t?.kind !== "TypeRef" || t.name !== "Promise" || t.args.length !== 1)
@@ -453,7 +465,10 @@ class Lowering {
         return { kind: "ThrowStmt", pos, name: error.callee.name, message: arg ? this.expr(arg) :
           { kind: "Literal", litKind: "string", value: "", raw: '""', pos } };
       }
-      case "ExpressionStatement": return { kind: "ExprStmt", expr: this.expr(s.expression), pos };
+      case "ExpressionStatement":
+        // `yield value;` in an async generator (asyncStreams.ts).
+        if (s.expression.type === "YieldExpression") return yieldStatement(s.expression, e => this.expr(e));
+        return { kind: "ExprStmt", expr: this.expr(s.expression), pos };
       case "IfStatement": return { kind: "IfStmt", test: this.expr(s.test), then: this.statement(s.consequent),
         else: s.alternate ? this.statement(s.alternate) : undefined, pos };
       case "WhileStatement": return { kind: "LoopStmt", test: this.expr(s.test), body: this.statement(s.body), pos };
@@ -464,9 +479,10 @@ class Lowering {
           update: s.update ? this.expr(s.update) : undefined, body: this.statement(s.body), pos };
       }
       case "ForOfStatement": {
-        if (s.await || s.left.type !== "VariableDeclaration") return fail(s, "use for (const x of xs)");
+        if (s.left.type !== "VariableDeclaration") return fail(s, s.await ? "use for await (const x of stream)" : "use for (const x of xs)");
         const v = this.variable(s.left);
-        return { kind: "ForOfStmt", name: v.name, pattern: v.pattern, mutable: v.mutable, iterable: this.expr(s.right), body: this.statement(s.body), pos };
+        return { kind: "ForOfStmt", name: v.name, pattern: v.pattern, mutable: v.mutable, iterable: this.expr(s.right), body: this.statement(s.body),
+          ...(s.await && { await: true }), pos };
       }
       case "BreakStatement": case "ContinueStatement":
         if (s.label) return unsupported(s.label);

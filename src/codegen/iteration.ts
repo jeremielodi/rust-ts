@@ -1,6 +1,7 @@
 // Iteration and destructuring: what `for...of` / `Array.from` iterate (arrays, Set, Map, keys(),
 // values(), entries()), and the Rust patterns of `[a, b]` / `{ x, y }`.
 
+import { STREAM } from "./streamTypes.js";
 import type { Binding, BindingPattern, Expr } from "../ast.js";
 import { fail, rustName, type Ctx, type VarInfo } from "./context.js";
 import { inferType } from "./expr.js";
@@ -10,7 +11,7 @@ import { receiverSource } from "./sync.js";
 
 export interface IterSource {
   /** vec/set: the elements; keys/values: of a Map; entries: `[k, v]` pairs of a Map. */
-  kind: "vec" | "set" | "keys" | "values" | "entries" | "channel" | "lazy";
+  kind: "vec" | "set" | "keys" | "values" | "entries" | "channel" | "lazy" | "stream";
   /** The collection itself (`m` for `m.keys()`). */
   collection: Expr;
   /** Element type (`Tuple(K, V)` for entries). */
@@ -41,12 +42,14 @@ export function iterSource(e: Expr, ctx: Ctx): IterSource | undefined {
   if (t.name === "HashMap") return { kind: "entries", collection: e, type: t, item: ty("Tuple", a, b) };
   // An iterator chain: xs.values().map(f) (lazyChains.ts).
   if (t.name === "Iterator") return { kind: "lazy", collection: e, type: t, item: a };
+  // The values of an async generator, read by for await (asyncStreams.ts).
+  if (t.name === STREAM) return { kind: "stream", collection: e, type: t, item: a };
   return receiverSource(t, e);
 }
 
 /** Iterating a Map or a Set makes the program use insertion-ordered collections (JS order). */
 export function markIterated(source: IterSource | undefined, ctx: Ctx): void {
-  if (source && source.kind !== "vec" && source.kind !== "channel" && source.kind !== "lazy") ctx.iterated.add(source.type.name);
+  if (source && source.kind !== "vec" && source.kind !== "channel" && source.kind !== "lazy" && source.kind !== "stream") ctx.iterated.add(source.type.name);
 }
 
 /** Bindings of a pattern with their types: tuple elements, array items, struct fields. */
