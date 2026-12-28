@@ -3,7 +3,20 @@
 //   node --import tsx --import rust-ts/prelude/node.mjs app.ts
 
 // Ordered list patterns. Only the selected arm runs.
+const ANY = Symbol("_"), REST = Symbol("rest");
+const fits = (pattern, value) => {
+  if (pattern === ANY) return true;
+  if (Array.isArray(pattern)) {
+    const open = pattern.at(-1) === REST, size = pattern.length - (open ? 1 : 0);
+    return (open ? value.length >= size : value.length === size) && pattern.slice(0, size).every((p, i) => fits(p, value[i]));
+  }
+  if (pattern !== null && typeof pattern === "object") return Object.entries(pattern).every(([key, p]) => fits(p, value[key]));
+  return pattern === value;
+};
 const patterns = {
+  _: ANY,
+  rest: REST,
+  like: (pattern, arm) => ({ test: value => fits(pattern, value), arm }),
   range: (first, last, arm) => ({ test: value => first <= value && value <= last, arm }),
   oneOf: (options, arm) => ({ test: value => options.includes(value), arm }),
   otherwise: arm => ({ test: () => true, arm }),

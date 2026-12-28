@@ -556,13 +556,21 @@ interface MatchCase<V, R> {
 declare function range<R>(first: number, last: number, arm: (value: number) => R): MatchCase<number, R>;
 declare function oneOf<V extends number | string | boolean, R>(values: readonly V[], arm: (value: V) => R): MatchCase<V, R>;
 declare function otherwise<V, R>(arm: (value: V) => R): MatchCase<V, R>;
-declare function match<V, R>(value: V, arms: MatchArms<V, R>): R;
+/** In the pattern of `like`: any value. */
+declare const _: any;
+/** In the pattern of `like`: the other elements of a list, however many. */
+declare const rest: any;
+/**
+ * An arm of a match list for a list, a tuple or an object. The pattern says what must match, the
+ * parameter names the parts: `like([_, rest], ([first, ...others]) => ...)`, `like({ x: 0 }, ({ y }) => ...)`.
+ */
+declare function like<V, R>(pattern: NoInfer<V> extends readonly (infer T)[] ? readonly T[] : Partial<NoInfer<V>>, arm: (value: V) => R): MatchCase<V, R>;
+declare function match<V, R>(value: V, arms: MatchArms<V, R> | MatchCase<NoInfer<V>, R>[]): R;
 declare function match<T, R>(value: Option<T>, arms: { Some?: (value: T) => R; None?: () => R; _?: () => R }): R;
 /** Optional interface fields are represented as Option in generated Rust. */
 declare function match<T, R>(value: T & (undefined extends T ? unknown : never), arms: { Some: (value: Exclude<T, undefined>) => R; None: () => R }): R;
 declare function match<T, E, R>(value: Result<T, E>, arms: { Ok?: (value: T) => R; Err?: (error: E) => R; _?: () => R }): R;
 declare function match<R>(value: number | string | boolean, arms: { [literal: string]: () => R } & { _?: (value: never) => R }): R;
-declare function match<V extends number | string | boolean, R>(value: V, arms: MatchCase<NoInfer<V>, R>[]): R;
 
 // ---------- Guards and nested patterns ----------
 

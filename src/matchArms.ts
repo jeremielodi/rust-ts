@@ -13,6 +13,7 @@
 import type * as O from "oxc-parser";
 import type { Block, Comment, Expr, Literal, MatchArm, Pattern } from "./ast.js";
 import { CompileError } from "./diagnostics.js";
+import { likeShape, nameShape } from "./likeArms.js";
 
 /** What the parser lends to this module. */
 export interface ArmLowering {
@@ -43,15 +44,29 @@ function listLiteral(value: O.Expression, lower: ArmLowering): Literal {
 /** Ordered match arms. The helper calls disappear entirely in native code. */
 export function listArms(list: O.ArrayExpression, lower: ArmLowering): MatchArm[] {
   if (!list.elements.length) fail(list, "empty match list");
+  const shapes = list.elements.some(e => e?.type === "CallExpression" && e.callee.type === "Identifier" && e.callee.name === "like");
   return list.elements.map((entry, index) => {
     if (entry?.type !== "CallExpression" || entry.callee.type !== "Identifier" || entry.optional || entry.typeArguments)
-      return fail(entry ?? list, "expected range, oneOf or otherwise in a match list");
+      return fail(entry ?? list, "expected range, oneOf, like or otherwise in a match list");
     const test = entry.callee.name;
     const comments = lower.comments(entry.start);
     const args = entry.arguments;
     const arrow = args.at(-1);
     if (arrow?.type !== "ArrowFunctionExpression" || arrow.async)
       return fail(entry, "a match list arm ends with a synchronous arrow function");
+    // like(pattern, arm), and the otherwise beside it: likeArms.ts.
+    if (test === "like" || (shapes && test === "otherwise")) {
+      const [pattern] = args;
+      if (test === "like" && (args.length !== 2 || !pattern || pattern.type === "SpreadElement")) fail(entry, "expected like(pattern, arm)");
+      if (test === "otherwise" && (args.length !== 1 || index !== list.elements.length - 1)) fail(entry, "otherwise(arm) must be last");
+      if (arrow.params.length > 1) fail(arrow, "a match arm takes at most one parameter");
+      const [param] = arrow.params;
+      if (param && (param.type === "RestElement" || param.type === "TSParameterProperty")) return fail(param, "a match arm takes one plain parameter");
+      const tested = test === "like" ? likeShape(pattern as O.Expression, l => listLiteral(l, lower)) : { test: "any" as const, pos: entry.start };
+      const shape = param ? nameShape(tested, param) : tested;
+      const body = arrow.body.type === "BlockStatement" ? lower.block(arrow.body) : lower.expr(arrow.body as O.Expression);
+      return { pattern: { kind: "ShapePattern", shape }, body, comments, pos: entry.start };
+    }
     const params = lower.params(arrow);
     if (params.length > 1) fail(arrow, "a match arm takes at most one parameter");
     const binding = params[0] === "_" ? undefined : params[0];
@@ -72,7 +87,7 @@ export function listArms(list: O.ArrayExpression, lower: ArmLowering): MatchArm[
       }
     } else if (test === "otherwise") {
       if (args.length !== 1 || index !== list.elements.length - 1) fail(entry, "otherwise(arm) must be last");
-    } else return fail(entry, "expected range, oneOf or otherwise in a match list");
+    } else return fail(entry, "expected range, oneOf, like or otherwise in a match list");
     const body = arrow.body.type === "BlockStatement" ? lower.block(arrow.body) : lower.expr(arrow.body as O.Expression);
     return { pattern: { kind: "ListPattern", test, values, binding }, body, comments, pos: entry.start };
   });

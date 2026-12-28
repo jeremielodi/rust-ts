@@ -58,6 +58,7 @@ import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, 
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { emitSharedCall, emitSharedNew, emitSharedValue, isSharedNew, isSharedType, isSharedValue, sharedMemberType, sharedMethodSig, sharedNewType, sharedPrintError } from "./shared.js";
 import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
+import { checkLikeArms, isLikeMatch, likeSubject, matchSubjectType, shapeBindings, shapeCode } from "./likePatterns.js";
 import { checkListArms, checkStructuredArms, guardCode, isStructuredMatch, patternLeaf } from "./matchPatterns.js";
 import { emitLazyCall, emitLazyCollect, emitLazyLength, lazyCallType } from "./lazyChains.js";
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
@@ -862,7 +863,7 @@ function structLiteral(e: ObjectLiteral, path: string, label: string, fields: Ma
   return [...lines, "}"].join("\n");
 }
 
-function emitLiteral(e: Literal, expected?: Ty): string {
+export function emitLiteral(e: Literal, expected?: Ty): string {
   if (e.litKind === "string") return `String::from(${rustStringLiteral(String(e.value))})`;
   if (e.litKind === "boolean") return String(e.value);
   let raw = e.raw;
@@ -2280,13 +2281,14 @@ export function patternBindingType(p: Pattern, subject: Ty): Ty {
 
 function patternBinding(p: Pattern): string | undefined {
   p = patternLeaf(p);
-  return p.kind === "LiteralPattern" ? undefined : p.binding;
+  return p.kind === "LiteralPattern" || p.kind === "ShapePattern" ? undefined : p.binding;
 }
 
 /** Runs `fn` with the arm's binding declared in a temporary scope. */
 function withArmScope<T>(arm: MatchArm, subjectTy: Ty, ctx: Ctx, fn: () => T): T {
   ctx.pushScope();
   const b = patternBinding(arm.pattern);
+  if (arm.pattern.kind === "ShapePattern") for (const { name, info } of shapeBindings(arm.pattern, subjectTy, ctx)) ctx.declare(name, info);
   if (b) ctx.declare(b, { rustName: rustName(b), ty: patternBindingType(arm.pattern, subjectTy), mutable: false,
     ...(arm.pattern.kind === "ListPattern" && isString(subjectTy) && { mode: "ref" as const }) });
   try {
@@ -2308,7 +2310,7 @@ const fullyKnown = (t: Ty): boolean => isKnown(t) && t.args.every(fullyKnown);
 
 /** Type of the value a match produces: the first arm whose type is fully known. */
 function matchResultType(e: MatchExpr, ctx: Ctx): Ty {
-  const subjectTy = inferType(e.subject, ctx);
+  const subjectTy = matchSubjectType(e, ctx);
   const types = e.arms.map((a) => armValueType(a, subjectTy, ctx));
   return types.find(fullyKnown) ?? types.find(isKnown) ?? UNKNOWN;
 }
@@ -2321,7 +2323,7 @@ export function usesName(body: Expr | Block, name: string): boolean {
   return used;
 }
 
-function patternCode(p: Pattern, body: Expr | Block, guard?: Expr, text?: string, ranges?: string[]): string {
+function patternCode(p: Exclude<Pattern, { kind: "ShapePattern" }>, body: Expr | Block, guard?: Expr, text?: string, ranges?: string[]): string {
   const bound = (b: string | undefined) => (b && (usesName(body, b) || (guard && usesName(guard, b))) ? rustName(b) : "_");
   switch (p.kind) {
     case "ListPattern": {
@@ -2337,12 +2339,13 @@ function patternCode(p: Pattern, body: Expr | Block, guard?: Expr, text?: string
     case "LiteralPattern":
       return p.literal.litKind === "string" ? text ?? rustStringLiteral(String(p.literal.value)) : String(p.literal.raw);
     case "VariantPattern":
-      if (p.inner) return `${p.variant}(${patternCode(p.inner, body, guard, text)})`;
+      if (p.inner && p.inner.kind !== "ShapePattern") return `${p.variant}(${patternCode(p.inner, body, guard, text)})`;
       return p.variant === "None" ? "None" : `${p.variant}(${bound(p.binding)})`;
   }
 }
 
 function patternLabel(p: Pattern): string {
+  if (p.kind === "ShapePattern") return "like";
   if (p.kind === "ListPattern") return p.test;
   if (p.kind === "WildcardPattern") return "_";
   if (p.kind === "LiteralPattern") return p.literal.raw;
@@ -2416,14 +2419,16 @@ const indent = (code: string): string => code.split("\n").map((l) => (l ? "    "
  * `statement`: the match is used as a statement (its value is ignored).
  */
 export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, statement: boolean): string {
-  const subjectTy = inferType(e.subject, ctx);
+  const subjectTy = matchSubjectType(e, ctx);
+  const like = isLikeMatch(e);
+  if (like) checkLikeArms(e, subjectTy, ctx);
   const ranges = e.arms[0]?.pattern.kind === "ListPattern" ? checkListArms(e, subjectTy) : undefined;
-  if (!ranges) checkArms(e, subjectTy);
+  if (!ranges && !like) checkArms(e, subjectTy);
 
   const link = e.subject.kind === "MemberExpr" && isRecursiveLink(e.subject, ctx) ? e.subject : undefined;
-  let subject = link ? emitMember(link, ctx, true) + ".as_deref()"
+  let subject = like ? likeSubject(e, subjectTy, ctx) : link ? emitMember(link, ctx, true) + ".as_deref()"
     : isString(subjectTy) ? wrap(e.subject, ctx, ATOM) : emitOwned(e.subject, ctx);
-  if (isString(subjectTy) && e.arms.some(a => a.pattern.kind === "ListPattern" ||
+  if (!like && isString(subjectTy) && e.arms.some(a => a.pattern.kind === "ListPattern" ||
       (a.pattern.kind === "LiteralPattern" && a.pattern.literal.litKind === "string"))) subject = asStr(e.subject, subject, ctx);
   const resultTy = statement ? undefined : expected && isKnown(expected) ? expected : matchResultType(e, ctx);
 
@@ -2437,7 +2442,8 @@ export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, stat
         ? rustStringLiteral(String(leaf.literal.value)) : undefined;
       const text = literal ? ctx.freshName("matched_text") : undefined;
       const guard = guardCode(arm, ctx, g => inferType(g, ctx), g => emitExpr(g, ctx));
-      const pat = patternCode(arm.pattern, arm.body, arm.guard, text, ranges?.get(arm.pattern)) +
+      const shape = arm.pattern.kind === "ShapePattern" ? shapeCode(arm.pattern, subjectTy, arm.body, ctx) : undefined;
+      const pat = shape ? shape.code + (shape.tests.length ? " if " + shape.tests.join(" && ") : "") : patternCode(arm.pattern as Exclude<Pattern, { kind: "ShapePattern" }>, arm.body, arm.guard, text, ranges?.get(arm.pattern)) +
         (text ? ` if ${text} == ${literal}${guard ? " && (" + guard + ")" : ""}` : guard ? " if " + guard : "");
       if (arm.body.kind === "Block") {
         const emitBlock = ctx.emitArmBlock;

@@ -1,3 +1,4 @@
+import { isLikeMatch, matchSubjectType, shapeBindings } from "./likePatterns.js";
 import { unifyTraits } from "./traits.js";
 import { ownGeneratorParams } from "./asyncStreams.js";
 import { enterGenerics, leaveGenerics } from "./generics.js";
@@ -383,13 +384,14 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         }
         case "MatchExpr": {
-          const t = inferType(e.subject, ctx);
-          visit(e.subject, t.name === "String" ? "ref" : "owned");
+          const t = matchSubjectType(e, ctx);
+          visit(e.subject, t.name === "String" || (isLikeMatch(e) && e.subject.kind !== "ArrayExpr") ? "ref" : "owned");
           armDepth++;
           branches(e.arms.map(arm => () => {
             ctx.pushScope();
             const p = patternLeaf(arm.pattern); // `Ok(Some(n))`: n (matchPatterns.ts)
-            if ("binding" in p && p.binding) bind(p.binding, patternBindingType(arm.pattern, t), p);
+            if (p.kind === "ShapePattern") for (const b of shapeBindings(p, t, ctx)) bind(b.name, b.info.ty, { ...b });
+            else if ("binding" in p && p.binding) bind(p.binding, patternBindingType(arm.pattern, t), p);
             if (arm.guard) visit(arm.guard);
             if (arm.body.kind === "Block") stmt(arm.body);
             else visit(arm.body, mode);

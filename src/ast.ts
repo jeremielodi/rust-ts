@@ -274,7 +274,17 @@ export interface MatchArm extends Commented {
   pos: number;
 }
 
+/** `like(...)`: what a value must look like, with the names given to its parts (likeArms.ts). */
+export type Shape = { pos: number; binding?: string } & (
+  | { test: "any" }
+  | { test: "literal"; literal: Literal }
+  | { test: "list"; items: Shape[]; rest?: { binding?: string };
+      /** `([a, b]) =>` where the pattern has `_`: names the parts of a tuple, or of an array of a fixed size. */
+      named?: boolean }
+  | { test: "fields"; fields: { key: string; shape: Shape }[] });
+
 export type Pattern =
+  | { kind: "ShapePattern"; shape: Shape }
   | { kind: "ListPattern"; test: "range" | "oneOf" | "otherwise"; values: Literal[]; binding?: string }
   /** `Some: (x) =>`, `None: () =>`, `Ok: (v) =>`, `Err: (e) =>` */
   | { kind: "VariantPattern"; variant: "Some" | "None" | "Ok" | "Err"; binding: string | undefined;

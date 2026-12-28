@@ -31,6 +31,7 @@ const familyOf = (v: Variant): "Option" | "Result" => (v === "Some" || v === "No
 
 function label(p: Pattern): string {
   if (p.kind === "ListPattern") return p.test;
+  if (p.kind === "ShapePattern") return "like";
   if (p.kind === "WildcardPattern") return "_";
   if (p.kind === "LiteralPattern") return p.literal.raw;
   if (p.variant === "None") return "None";
@@ -42,15 +43,23 @@ function covers(a: Pattern | undefined, b: Pattern | undefined): boolean {
   if (!a || a.kind === "WildcardPattern") return true;
   if (!b || b.kind === "WildcardPattern") return false;
   if (a.kind === "LiteralPattern") return b.kind === "LiteralPattern" && a.literal.value === b.literal.value;
-  if (a.kind === "ListPattern") return false;
+  if (a.kind === "ListPattern" || a.kind === "ShapePattern") return false;
   return b.kind === "VariantPattern" && a.variant === b.variant && covers(a.inner, b.inner);
 }
 
-function integer(lit: Literal): bigint {
+export function integer(lit: Literal): bigint {
   const raw = lit.raw.replaceAll("_", "");
   if (lit.litKind !== "number" || !/^-?(?:\d+|0x[\da-f]+|0o[0-7]+|0b[01]+)$/i.test(raw))
     fail("range and integer alternatives require integer literals", lit.pos);
   return raw.startsWith("-") ? -BigInt(raw.slice(1)) : BigInt(raw);
+}
+
+/** The smallest and the largest value of an integer type. */
+export function integerBounds(t: Ty): [bigint, bigint] {
+  const bits = t.name.endsWith("size") ? 64n : BigInt(t.name.slice(1));
+  const signed = t.name.startsWith("i");
+  const limit = 1n << (signed ? bits - 1n : bits);
+  return [signed ? -limit : 0n, limit - 1n];
 }
 
 /** Track the uncovered intervals without enumerating the values of a wide integer. */
@@ -60,10 +69,7 @@ export function checkListArms(e: MatchExpr, t: Ty): Map<Pattern, string[]> {
   if (!numeric && !isString(t) && t.name !== "bool")
     fail("a match list requires an integer, string or boolean", e.subject.pos);
   const pointer = t.name.endsWith("size");
-  const bits = numeric && !pointer ? BigInt(t.name.slice(1)) : 64n;
-  const signed = t.name.startsWith("i");
-  const limit = 1n << (signed ? bits - 1n : bits);
-  const min = signed ? -limit : 0n, max = limit - 1n;
+  const [min, max] = numeric ? integerBounds(t) : [0n, 0n];
   let gaps: [bigint, bigint][] = [[min, max]];
   const seen = new Set<string | boolean>();
   const complete = () => numeric ? !pointer && !gaps.length : t.name === "bool" && seen.size === 2;
@@ -195,7 +201,7 @@ export function guardCode(arm: MatchArm, ctx: Ctx, infer: (e: Expr) => Ty, emit:
   const t = infer(arm.guard);
   if (isKnown(t) && t.name !== BOOL.name) fail(`the test of \`when\` gives a \`${renderType(t)}\`, not a boolean`, arm.guard.pos, "when(n => n > 0, n => ...)");
   const leaf = patternLeaf(arm.pattern);
-  const v = leaf.kind !== "LiteralPattern" && leaf.binding ? ctx.lookup(leaf.binding) : undefined;
+  const v = leaf.kind !== "LiteralPattern" && leaf.kind !== "ShapePattern" && leaf.binding ? ctx.lookup(leaf.binding) : undefined;
   if (!v || isCopy(v.ty) || v.mode) return emit(arm.guard);
   v.mode = "ref";
   try {

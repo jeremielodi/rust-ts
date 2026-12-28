@@ -1910,6 +1910,35 @@ function score(n: int): int {
 
 Lance [matchLists.ts](examples/matchLists.ts) avec `rust-ts run examples/matchLists.ts`. Sous Node.js, charge le prélude : `node --import tsx --import rust-ts/prelude/node.mjs`.
 
+### Motifs sur les listes, les tuples et les objets (`like`)
+
+`like(motif, bras)` décrit la forme attendue. La fonction fléchée nomme les parties avec une déstructuration ordinaire :
+
+```typescript
+function total(prices: int[]): int {
+  return match(prices, [
+    like([], () => 0),                                              // [] => 0
+    like([_, rest], ([first, ...others]) => first + total(others)), // [first, ref others @ ..] => ...
+  ]);
+}
+
+function place(point: Point): string {
+  return match(point, [
+    like({ x: 0, y: 0 }, () => "origin"),        // Point { x: 0, y: 0 } => ...
+    like({ x: 0 }, ({ y }) => `on the y axis at ${y}`), // Point { x: 0, y } => ...
+    otherwise(({ x, y }) => `at ${x}, ${y}`),
+  ]);
+}
+```
+
+- `_` accepte n’importe quelle valeur. `rest`, à la fin d’une liste, accepte tous les éléments suivants, même s’il n’y en a aucun. Un champ absent du motif est libre.
+- Le compilateur vérifie que chaque valeur a un bras et refuse un bras inatteignable. `like([], ...)` et `like([_, rest], ...)` couvrent toutes les listes, donc `otherwise` est inutile.
+- Pour tester plusieurs valeurs ensemble, écris `match([n % 3, n % 5], [...])`. Aucun tableau n’est alloué sur le tas.
+- La valeur est lue sur place. Elle est copiée d’abord seulement si un bras la modifie pendant qu’il en lit une partie empruntée.
+- Un `T[]` placé dans un autre motif est refusé, car Rust ne peut pas le lire à cet endroit : nomme-le, puis teste-le dans le bras. Un `FixedArray` est accepté. Pour une union, utilise `switch` sur son tag.
+
+Lance [likePatterns.ts](examples/likePatterns.ts) avec `rust-ts run examples/likePatterns.ts`.
+
 ### Opérateurs
 
 Les opérateurs `*`, `/` et `%` ont priorité sur `+` et `-`. Les parenthèses permettent de changer cet ordre. Dans `line.discount ?? 0`, le compilateur utilise `0` uniquement si le champ est absent. Les valeurs présentes comme `0`, `false` et `""` sont conservées. Une fonction à droite de `??` est appelée uniquement en cas d’absence.
