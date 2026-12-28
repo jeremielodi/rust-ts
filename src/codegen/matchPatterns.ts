@@ -8,7 +8,7 @@
 
 import type { Expr, Literal, MatchArm, MatchExpr, Pattern } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
-import { BOOL, UNKNOWN, isCopy, isFloat, isKnown, isNumeric, isString, renderType, type Ty } from "./types.js";
+import { BOOL, UNKNOWN, isCopy, isFloat, isInt, isKnown, isNumeric, isString, renderType, type Ty } from "./types.js";
 
 type Variant = "Some" | "None" | "Ok" | "Err";
 
@@ -30,6 +30,7 @@ export function variantInner(variant: Variant, t: Ty): Ty {
 const familyOf = (v: Variant): "Option" | "Result" => (v === "Some" || v === "None" ? "Option" : "Result");
 
 function label(p: Pattern): string {
+  if (p.kind === "ListPattern") return p.test;
   if (p.kind === "WildcardPattern") return "_";
   if (p.kind === "LiteralPattern") return p.literal.raw;
   if (p.variant === "None") return "None";
@@ -41,7 +42,70 @@ function covers(a: Pattern | undefined, b: Pattern | undefined): boolean {
   if (!a || a.kind === "WildcardPattern") return true;
   if (!b || b.kind === "WildcardPattern") return false;
   if (a.kind === "LiteralPattern") return b.kind === "LiteralPattern" && a.literal.value === b.literal.value;
+  if (a.kind === "ListPattern") return false;
   return b.kind === "VariantPattern" && a.variant === b.variant && covers(a.inner, b.inner);
+}
+
+function integer(lit: Literal): bigint {
+  const raw = lit.raw.replaceAll("_", "");
+  if (lit.litKind !== "number" || !/^-?(?:\d+|0x[\da-f]+|0o[0-7]+|0b[01]+)$/i.test(raw))
+    fail("range and integer alternatives require integer literals", lit.pos);
+  return raw.startsWith("-") ? -BigInt(raw.slice(1)) : BigInt(raw);
+}
+
+/** Track the uncovered intervals without enumerating the values of a wide integer. */
+export function checkListArms(e: MatchExpr, t: Ty): Map<Pattern, string[]> {
+  const clipped = new Map<Pattern, string[]>();
+  const numeric = isInt(t);
+  if (!numeric && !isString(t) && t.name !== "bool")
+    fail("a match list requires an integer, string or boolean", e.subject.pos);
+  const pointer = t.name.endsWith("size");
+  const bits = numeric && !pointer ? BigInt(t.name.slice(1)) : 64n;
+  const signed = t.name.startsWith("i");
+  const limit = 1n << (signed ? bits - 1n : bits);
+  const min = signed ? -limit : 0n, max = limit - 1n;
+  let gaps: [bigint, bigint][] = [[min, max]];
+  const seen = new Set<string | boolean>();
+  const complete = () => numeric ? !pointer && !gaps.length : t.name === "bool" && seen.size === 2;
+  for (const { pattern: p, pos } of e.arms) {
+    if (p.kind !== "ListPattern") fail("expected a match list pattern", pos);
+    if (complete()) fail("unreachable match arm", pos);
+    if (p.test === "otherwise") return clipped;
+    if (!numeric) {
+      if (p.test === "range") fail("range requires an integer subject", pos);
+      for (const lit of p.values) {
+        const v = lit.value;
+        if (typeof v === "number" || typeof v !== (isString(t) ? "string" : "boolean"))
+          fail("alternative does not match " + renderType(t), lit.pos);
+        if (seen.has(v)) fail("unreachable alternative " + lit.raw, lit.pos);
+        seen.add(v);
+      }
+      continue;
+    }
+    const values = p.values.map(integer);
+    const intervals = p.test === "range" ? [values] : values.map(v => [v, v]);
+    for (const pair of intervals) {
+      const lo = pair[0]!, hi = pair[1]!;
+      if (lo > hi) fail("range starts after its end", pos);
+      if (lo < min || hi > max) fail("pattern outside the range of " + t.name, pos);
+      const remaining: string[] = [];
+      const rest: [bigint, bigint][] = [];
+      for (const [a, b] of gaps) {
+        if (hi < a || lo > b) { rest.push([a, b]); continue; }
+        const start = lo > a ? lo : a, end = hi < b ? hi : b;
+        remaining.push(start === end ? String(start) : `${start}..=${end}`);
+        if (lo > a) rest.push([a, lo - 1n]);
+        if (hi < b) rest.push([hi + 1n, b]);
+      }
+      if (!remaining.length) fail("unreachable integer pattern", pos);
+      // Only emit the still-reachable portions so shared endpoints do not
+      // trigger rustc's overlapping_range_endpoints lint.
+      if (p.test === "range") clipped.set(p, remaining);
+      gaps = rest;
+    }
+  }
+  if (!complete()) fail("non-exhaustive match: add otherwise(arm)", e.pos);
+  return clipped;
 }
 
 /** The type checks of one level: its patterns against the type of the value they match. */
@@ -75,10 +139,6 @@ function checkLevel(patterns: { pattern: Pattern; pos: number }[], t: Ty, inside
 }
 
 function checkLiteral(lit: Literal, t: Ty, inside: string | undefined): void {
-  if (inside && lit.litKind === "string") {
-    fail(`a nested arm cannot be a string: the value inside \`${inside}\` is a String`, lit.pos,
-      `test it with when: when(s => s === ${lit.raw}, s => ...)`);
-  }
   const litTy = lit.litKind === "string" ? "String" : lit.litKind === "boolean" ? "bool" : "number";
   const kind = isString(t) ? "String" : t.name === "bool" ? "bool" : isNumeric(t) ? "number" : undefined;
   if (kind && kind !== litTy) fail(`arm \`${lit.raw}\` does not match type \`${renderType(t)}\``, lit.pos);
@@ -127,7 +187,7 @@ export function checkStructuredArms(e: MatchExpr, subjectTy: Ty): void {
 }
 
 /**
- * ` if test`: the guard of an arm, in the scope of its binding. Rust lends the binding to the guard:
+ * `test`: the guard of an arm, in the scope of its binding. Rust lends the binding to the guard:
  * a value that is not Copy is read there as borrowed, and cloned where the test gives it away.
  */
 export function guardCode(arm: MatchArm, ctx: Ctx, infer: (e: Expr) => Ty, emit: (e: Expr) => string): string {
@@ -136,10 +196,10 @@ export function guardCode(arm: MatchArm, ctx: Ctx, infer: (e: Expr) => Ty, emit:
   if (isKnown(t) && t.name !== BOOL.name) fail(`the test of \`when\` gives a \`${renderType(t)}\`, not a boolean`, arm.guard.pos, "when(n => n > 0, n => ...)");
   const leaf = patternLeaf(arm.pattern);
   const v = leaf.kind !== "LiteralPattern" && leaf.binding ? ctx.lookup(leaf.binding) : undefined;
-  if (!v || isCopy(v.ty) || v.mode) return " if " + emit(arm.guard);
+  if (!v || isCopy(v.ty) || v.mode) return emit(arm.guard);
   v.mode = "ref";
   try {
-    return " if " + emit(arm.guard);
+    return emit(arm.guard);
   } finally {
     v.mode = undefined;
   }

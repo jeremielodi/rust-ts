@@ -2,6 +2,20 @@
 // runs under Node.js and natively, with the same output.
 //   node --import tsx --import rust-ts/prelude/node.mjs app.ts
 
+// Ordered list patterns. Only the selected arm runs.
+const patterns = {
+  range: (first, last, arm) => ({ test: value => first <= value && value <= last, arm }),
+  oneOf: (options, arm) => ({ test: value => options.includes(value), arm }),
+  otherwise: arm => ({ test: () => true, arm }),
+  match(value, cases) {
+    for (const entry of cases) if (entry.test(value)) return entry.arm(value);
+    throw new Error("non-exhaustive match");
+  },
+};
+for (const [name, value] of Object.entries(patterns)) {
+  if (!(name in globalThis)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+}
+
 // xs.subarray(start, end): a view of an array, as the subarray of typed arrays. Reads and writes
 // go to the array; the length is fixed (rust-ts refuses push and the like at compile time).
 if (!Object.hasOwn(Array.prototype, "subarray")) {

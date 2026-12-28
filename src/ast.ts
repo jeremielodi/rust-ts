@@ -275,6 +275,7 @@ export interface MatchArm extends Commented {
 }
 
 export type Pattern =
+  | { kind: "ListPattern"; test: "range" | "oneOf" | "otherwise"; values: Literal[]; binding?: string }
   /** `Some: (x) =>`, `None: () =>`, `Ok: (v) =>`, `Err: (e) =>` */
   | { kind: "VariantPattern"; variant: "Some" | "None" | "Ok" | "Err"; binding: string | undefined;
       /** `Ok: { Some: (x) => ... }`: the pattern of the value inside, in place of a binding. */

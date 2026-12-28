@@ -30,6 +30,54 @@ function fail(node: O.Span, message: string, hint?: string): never {
 
 const HINT = "Some: [when(n => n > 0, n => ...), n => ...], or Ok: { Some: (x) => ..., None: () => ... }";
 
+/** Integer bounds are kept as source text, including the sign and all 128 bits. */
+function listLiteral(value: O.Expression, lower: ArmLowering): Literal {
+  if (value.type === "Literal") return lower.literal(value);
+  if (value.type === "UnaryExpression" && value.operator === "-" && value.argument.type === "Literal") {
+    const lit = lower.literal(value.argument);
+    if (lit.litKind === "number") return { ...lit, value: -Number(lit.value), raw: "-" + lit.raw, pos: value.start };
+  }
+  return fail(value, "a match pattern requires literal values");
+}
+
+/** Ordered match arms. The helper calls disappear entirely in native code. */
+export function listArms(list: O.ArrayExpression, lower: ArmLowering): MatchArm[] {
+  if (!list.elements.length) fail(list, "empty match list");
+  return list.elements.map((entry, index) => {
+    if (entry?.type !== "CallExpression" || entry.callee.type !== "Identifier" || entry.optional || entry.typeArguments)
+      return fail(entry ?? list, "expected range, oneOf or otherwise in a match list");
+    const test = entry.callee.name;
+    const comments = lower.comments(entry.start);
+    const args = entry.arguments;
+    const arrow = args.at(-1);
+    if (arrow?.type !== "ArrowFunctionExpression" || arrow.async)
+      return fail(entry, "a match list arm ends with a synchronous arrow function");
+    const params = lower.params(arrow);
+    if (params.length > 1) fail(arrow, "a match arm takes at most one parameter");
+    const binding = params[0] === "_" ? undefined : params[0];
+    const values: Literal[] = [];
+    if (test === "range") {
+      if (args.length !== 3) fail(entry, "expected range(first, last, arm)");
+      for (const arg of args.slice(0, 2)) {
+        if (arg.type === "SpreadElement") fail(arg, "range requires literal bounds");
+        values.push(listLiteral(arg, lower));
+      }
+    } else if (test === "oneOf") {
+      const options = args[0];
+      if (args.length !== 2 || options?.type !== "ArrayExpression" || !options.elements.length)
+        return fail(entry, "expected oneOf with a non-empty literal array and an arm");
+      for (const option of options.elements) {
+        if (!option || option.type === "SpreadElement") return fail(options, "oneOf requires literal alternatives");
+        values.push(listLiteral(option, lower));
+      }
+    } else if (test === "otherwise") {
+      if (args.length !== 1 || index !== list.elements.length - 1) fail(entry, "otherwise(arm) must be last");
+    } else return fail(entry, "expected range, oneOf or otherwise in a match list");
+    const body = arrow.body.type === "BlockStatement" ? lower.block(arrow.body) : lower.expr(arrow.body as O.Expression);
+    return { pattern: { kind: "ListPattern", test, values, binding }, body, comments, pos: entry.start };
+  });
+}
+
 /** Whether a property of the arms object needs this module: its value is a list of arms or nested arms. */
 export function isStructuredArm(prop: O.ObjectExpression["properties"][number]): boolean {
   return prop.type === "Property" && !prop.computed && !prop.method &&

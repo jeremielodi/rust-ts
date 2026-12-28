@@ -58,7 +58,7 @@ import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, 
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { emitSharedCall, emitSharedNew, emitSharedValue, isSharedNew, isSharedType, isSharedValue, sharedMemberType, sharedMethodSig, sharedNewType, sharedPrintError } from "./shared.js";
 import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
-import { checkStructuredArms, guardCode, isStructuredMatch, patternLeaf } from "./matchPatterns.js";
+import { checkListArms, checkStructuredArms, guardCode, isStructuredMatch, patternLeaf } from "./matchPatterns.js";
 import { emitLazyCall, emitLazyCollect, emitLazyLength, lazyCallType } from "./lazyChains.js";
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -2270,7 +2270,7 @@ function checkTry(t: Ty, pos: number, ctx: Ctx): void {
 // ---------- match ----------
 
 export function patternBindingType(p: Pattern, subject: Ty): Ty {
-  if (p.kind === "WildcardPattern") return subject;
+  if (p.kind === "WildcardPattern" || p.kind === "ListPattern") return subject;
   if (p.kind === "VariantPattern") {
     const inner = p.variant === "Err" ? innerOf(subject, 1) : innerOf(subject);
     return p.inner ? patternBindingType(p.inner, inner) : inner; // `Ok(Some(n))`: the type of n (matchPatterns.ts)
@@ -2287,7 +2287,8 @@ function patternBinding(p: Pattern): string | undefined {
 function withArmScope<T>(arm: MatchArm, subjectTy: Ty, ctx: Ctx, fn: () => T): T {
   ctx.pushScope();
   const b = patternBinding(arm.pattern);
-  if (b) ctx.declare(b, { rustName: rustName(b), ty: patternBindingType(arm.pattern, subjectTy), mutable: false });
+  if (b) ctx.declare(b, { rustName: rustName(b), ty: patternBindingType(arm.pattern, subjectTy), mutable: false,
+    ...(arm.pattern.kind === "ListPattern" && isString(subjectTy) && { mode: "ref" as const }) });
   try {
     return fn();
   } finally {
@@ -2320,20 +2321,29 @@ export function usesName(body: Expr | Block, name: string): boolean {
   return used;
 }
 
-function patternCode(p: Pattern, body: Expr | Block, guard?: Expr): string {
+function patternCode(p: Pattern, body: Expr | Block, guard?: Expr, text?: string, ranges?: string[]): string {
   const bound = (b: string | undefined) => (b && (usesName(body, b) || (guard && usesName(guard, b))) ? rustName(b) : "_");
   switch (p.kind) {
+    case "ListPattern": {
+      const name = bound(p.binding);
+      if (p.test === "otherwise") return name;
+      const choices = ranges ?? p.values.map(l => l.litKind === "string" ? rustStringLiteral(String(l.value)) : l.raw);
+      const code = choices.join(" | ");
+      if (name === "_") return code;
+      return name + " @ " + (choices.length > 1 ? "(" + code + ")" : code);
+    }
     case "WildcardPattern":
       return bound(p.binding);
     case "LiteralPattern":
-      return p.literal.litKind === "string" ? rustStringLiteral(String(p.literal.value)) : String(p.literal.raw);
+      return p.literal.litKind === "string" ? text ?? rustStringLiteral(String(p.literal.value)) : String(p.literal.raw);
     case "VariantPattern":
-      if (p.inner) return `${p.variant}(${patternCode(p.inner, body, guard)})`;
+      if (p.inner) return `${p.variant}(${patternCode(p.inner, body, guard, text)})`;
       return p.variant === "None" ? "None" : `${p.variant}(${bound(p.binding)})`;
   }
 }
 
 function patternLabel(p: Pattern): string {
+  if (p.kind === "ListPattern") return p.test;
   if (p.kind === "WildcardPattern") return "_";
   if (p.kind === "LiteralPattern") return p.literal.raw;
   return p.variant;
@@ -2407,19 +2417,28 @@ const indent = (code: string): string => code.split("\n").map((l) => (l ? "    "
  */
 export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, statement: boolean): string {
   const subjectTy = inferType(e.subject, ctx);
-  checkArms(e, subjectTy);
+  const ranges = e.arms[0]?.pattern.kind === "ListPattern" ? checkListArms(e, subjectTy) : undefined;
+  if (!ranges) checkArms(e, subjectTy);
 
   const link = e.subject.kind === "MemberExpr" && isRecursiveLink(e.subject, ctx) ? e.subject : undefined;
   let subject = link ? emitMember(link, ctx, true) + ".as_deref()"
     : isString(subjectTy) ? wrap(e.subject, ctx, ATOM) : emitOwned(e.subject, ctx);
-  if (!(e.subject.kind === "Identifier" && ctx.lookup(e.subject.name)?.mode === "ref") && e.arms.some((a) => a.pattern.kind === "LiteralPattern" && a.pattern.literal.litKind === "string")) subject = asStr(e.subject, subject, ctx);
+  if (isString(subjectTy) && e.arms.some(a => a.pattern.kind === "ListPattern" ||
+      (a.pattern.kind === "LiteralPattern" && a.pattern.literal.litKind === "string"))) subject = asStr(e.subject, subject, ctx);
   const resultTy = statement ? undefined : expected && isKnown(expected) ? expected : matchResultType(e, ctx);
 
   const armCode = e.arms.map((arm) =>
     withArmScope(arm, subjectTy, ctx, () => {
       const binding = patternBinding(arm.pattern);
       if (link && binding) ctx.lookup(binding)!.mode = "ref";
-      const pat = patternCode(arm.pattern, arm.body, arm.guard) + guardCode(arm, ctx, g => inferType(g, ctx), g => emitExpr(g, ctx));
+      // Inside a variant, Rust stores an owned String. Compare it in a guard.
+      const leaf = patternLeaf(arm.pattern);
+      const literal = leaf !== arm.pattern && leaf.kind === "LiteralPattern" && leaf.literal.litKind === "string"
+        ? rustStringLiteral(String(leaf.literal.value)) : undefined;
+      const text = literal ? ctx.freshName("matched_text") : undefined;
+      const guard = guardCode(arm, ctx, g => inferType(g, ctx), g => emitExpr(g, ctx));
+      const pat = patternCode(arm.pattern, arm.body, arm.guard, text, ranges?.get(arm.pattern)) +
+        (text ? ` if ${text} == ${literal}${guard ? " && (" + guard + ")" : ""}` : guard ? " if " + guard : "");
       if (arm.body.kind === "Block") {
         const emitBlock = ctx.emitArmBlock;
         if (!emitBlock) throw new Error("emitArmBlock is not initialized");

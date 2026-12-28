@@ -15,7 +15,7 @@ import { lowerDestructuring } from "./destructuring.js";
 import { expandNamespaceImports, namespaceMember, referencedNames } from "./namespaceImports.js";
 import { exportLocals, sourcedReexport } from "./reexports.js";
 import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
-import { armName, isStructuredArm, structuredArms, type ArmLowering } from "./matchArms.js";
+import { armName, isStructuredArm, listArms, structuredArms, type ArmLowering } from "./matchArms.js";
 import { generatorReturnType, yieldStatement } from "./asyncGenerators.js";
 
 export function parse(source: string, file = "input.ts"): Program {
@@ -906,7 +906,8 @@ class Lowering {
   private match(n: O.CallExpression): MatchExpr {
     const [arg, object] = n.arguments;
     const hint = "match(value, { Ok: (v) => ..., Err: (e) => ... })";
-    if (n.arguments.length !== 2 || !arg || arg.type === "SpreadElement" || object?.type !== "ObjectExpression" || !object.properties.length)
+    if (n.arguments.length !== 2 || !arg || arg.type === "SpreadElement" ||
+        (object?.type !== "ArrayExpression" && (object?.type !== "ObjectExpression" || !object.properties.length)))
       fail(n, "match takes a value and an object of arms", hint);
     const subject = this.expr(arg);
     const seen = new Set<string>();
@@ -916,6 +917,9 @@ class Lowering {
       expr: e => this.expr(e), block: b => this.block(b), literal: l => this.literal(l),
       params: f => signature(f).params.map(p => p.name), comments: until => this.comments.take(until),
     };
+    if (object.type === "ArrayExpression") {
+      return { kind: "MatchExpr", subject, arms: listArms(object, lower), pos: n.start, endComments: this.comments.take(object.end - 1) };
+    }
     for (const prop of object.properties) {
       if (isStructuredArm(prop) && prop.type === "Property") {
         const name = armName(prop.key, lower);

@@ -549,12 +549,20 @@ declare function Err<E>(error: E): Result<never, E>;
  * declared first, since TypeScript types the arrow functions, and the `when` calls, with the first one it tries.
  * → Rust `Ok(Some(x)) if test => ...` (arm types below)
  */
+interface MatchCase<V, R> {
+  test(value: V): boolean;
+  arm(value: V): R;
+}
+declare function range<R>(first: number, last: number, arm: (value: number) => R): MatchCase<number, R>;
+declare function oneOf<V extends number | string | boolean, R>(values: readonly V[], arm: (value: V) => R): MatchCase<V, R>;
+declare function otherwise<V, R>(arm: (value: V) => R): MatchCase<V, R>;
 declare function match<V, R>(value: V, arms: MatchArms<V, R>): R;
 declare function match<T, R>(value: Option<T>, arms: { Some?: (value: T) => R; None?: () => R; _?: () => R }): R;
 /** Optional interface fields are represented as Option in generated Rust. */
 declare function match<T, R>(value: T & (undefined extends T ? unknown : never), arms: { Some: (value: Exclude<T, undefined>) => R; None: () => R }): R;
 declare function match<T, E, R>(value: Result<T, E>, arms: { Ok?: (value: T) => R; Err?: (error: E) => R; _?: () => R }): R;
 declare function match<R>(value: number | string | boolean, arms: { [literal: string]: () => R } & { _?: (value: never) => R }): R;
+declare function match<V extends number | string | boolean, R>(value: V, arms: MatchCase<NoInfer<V>, R>[]): R;
 
 // ---------- Guards and nested patterns ----------
 
@@ -580,7 +588,7 @@ type ValueArm<T, R> = ((value: T) => R) | (Guarded<T, R> | ((value: T) => R))[];
 /** An arm that receives no value (None, a literal). */
 type EmptyArm<R> = (() => R) | (Guarded<unknown, R> | (() => R))[];
 /** The arms of a value inside Some, Ok or Err: an arm, or nested arms when it is an Option or a Result. */
-type NestedArm<T, R> = ValueArm<T, R> | NestedArms<T, R>;
+type NestedArm<T, R> = ValueArm<T, R> | NestedArms<T, R> | Record<string, EmptyArm<R>>;
 type OptionValue<V> = V extends Option<infer T> ? T : never;
 type ResultValue<V> = V extends Result<infer T, unknown> ? T : never;
 type ResultError<V> = V extends Result<unknown, infer E> ? E : never;
@@ -597,9 +605,8 @@ interface NestedArms<V, R> {
 }
 /** The arms of match: also an optional field (`Some` gets the value without undefined) and literals. */
 interface MatchArms<V, R> extends NestedArms<V, R> {
-  Some?: NestedArm<OptionValue<V> | (V extends Option<unknown> | Result<unknown, unknown> ? never : Exclude<V, undefined>), R>;
-  /** A literal arm receives no value. Inside Some, Ok or Err, a literal is tested with when. */
   [literal: string]: NestedArm<never, R> | EmptyArm<R> | undefined;
+  Some?: NestedArm<OptionValue<V> | (V extends Option<unknown> | Result<unknown, unknown> ? never : Exclude<V, undefined>), R>;
 }
 
 // ---------- Lazy iterators ----------

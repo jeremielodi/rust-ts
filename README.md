@@ -1886,7 +1886,29 @@ function label(code: int, strict: boolean): string {
 }
 ```
 
-Le test et le bras de `when` reçoivent la même valeur et doivent lui donner le même nom. Le test peut aussi ignorer la valeur et lire une autre variable, comme `strict`. Les bras gardés ne comptent pas pour l’exhaustivité, comme en Rust. Il faut donc toujours un bras sans `when` pour chaque cas. rust-ts vérifie chaque niveau : le type de la valeur intérieure, les cas manquants (`case Ok(None) is missing`) et un `_` placé avant d’autres bras. Une chaîne à l’intérieur de `Some` se teste avec `when(s => s === "admin", ...)`, pas avec un bras littéral. Lance [matchGuards.ts](examples/matchGuards.ts) avec `rust-ts run examples/matchGuards.ts`.
+Le test et le bras de `when` reçoivent la même valeur et doivent lui donner le même nom. Le test peut aussi ignorer la valeur et lire une autre variable, comme `strict`. Les bras gardés ne comptent pas pour l’exhaustivité, comme en Rust. Il faut donc toujours un bras sans `when` pour chaque cas. rust-ts vérifie chaque niveau : le type de la valeur intérieure, les cas manquants (`case Ok(None) is missing`) et un `_` placé avant d’autres bras. Une chaîne à l’intérieur de `Some` peut être un bras littéral : `Some: { "admin": () => ..., _: (s) => ... }` devient une garde qui compare le texte. Lance [matchGuards.ts](examples/matchGuards.ts) avec `rust-ts run examples/matchGuards.ts`.
+
+### Intervalles et alternatives
+
+Pour un entier, une chaîne ou un booléen, `match` accepte aussi une liste de bras, essayés dans l’ordre :
+
+```typescript
+function score(n: int): int {
+  return match(n, [
+    range(-9, -1, x => -x),      // x @ -9..=-1 => -x
+    range(1, 9, x => x),         // x @ 1..=9 => x
+    oneOf([10, 20], x => x * 2), // x @ (10 | 20) => x * 2
+    otherwise(() => 0),          // _ => 0
+  ]);
+}
+```
+
+- `range(premier, dernier, bras)` inclut ses deux bornes et ne s’applique qu’aux entiers, jusqu’à 128 bits. Les bornes et les valeurs de `oneOf` sont des littéraux.
+- La fonction fléchée peut recevoir la valeur trouvée. En Rust, c’est une liaison `x @ motif`.
+- `otherwise` est le dernier bras. Il est inutile si tous les cas sont couverts, par exemple `range(0, 255, ...)` pour un `u8`. Le compilateur refuse une liste incomplète, un bras inatteignable et une borne hors du type.
+- Si deux intervalles se chevauchent, le premier l’emporte. Le Rust produit ne garde que la partie encore libre du second.
+
+Lance [matchLists.ts](examples/matchLists.ts) avec `rust-ts run examples/matchLists.ts`. Sous Node.js, charge le prélude : `node --import tsx --import rust-ts/prelude/node.mjs`.
 
 ### Opérateurs
 

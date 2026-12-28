@@ -6,6 +6,22 @@ import { compileAndRun, compileError, hasRustc, rust } from "./helpers.js";
 
 const native = it.skipIf(!hasRustc());
 
+native("matches nested string literals before guards without hiding surrounding names", () => {
+  const run = compileAndRun(`
+    function classify(o: Option<string>, matchedText: int): int {
+      return match(o, {
+        Some: {
+          "admin": [when(() => matchedText > 0, () => matchedText), () => -1],
+          _: () => 2
+        },
+        None: () => 0
+      });
+    }
+    console.log(classify(Some("admin"), 5), classify(Some("admin"), 0), classify(Some("guest"), 5), classify(None, 5));
+  `);
+  expect(run).toMatchObject({ code: 0, stdout: "5 -1 2 0\n", warnings: "" });
+});
+
 it("flattens nested arms and lists of guarded arms into Rust patterns", () => {
   const out = rust(`
     function f(r: Result<Option<int>, string>): string {
@@ -90,9 +106,6 @@ it("checks the type at each level, and the type of the test", () => {
   expect(compileError(`function f(r: Result<int, string>): int {
     return match(r, { Ok: { Some: (n) => n, None: () => 0 }, Err: () => -1 }); }`).message)
     .toBe("this match expects a `Option` inside `Ok(_)`, but the value has type `i32`");
-  const str = compileError(`function f(o: Option<string>): int { return match(o, { Some: { "a": () => 1, _: () => 2 }, None: () => 0 }); }`);
-  expect(str.message).toBe("a nested arm cannot be a string: the value inside `Some(_)` is a String");
-  expect(str.hint).toBe('test it with when: when(s => s === "a", s => ...)');
   expect(compileError(`function f(o: Option<int>): int { return match(o, { Some: [when(n => n + 1, n => n), n => n], None: () => 0 }); }`).message)
     .toBe("the test of `when` gives a `i32`, not a boolean");
 });
