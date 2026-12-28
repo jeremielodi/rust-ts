@@ -322,7 +322,7 @@ export function readLent(object: Expr, ctx: Ctx): void {
 }
 
 /** `["this", "rows"]` for `this.rows[0]`: the variable and the fields of a place. */
-function path(e: Expr): string[] | undefined {
+export function path(e: Expr): string[] | undefined {
   if (e.kind === "Identifier") return [e.name];
   if (e.kind === "ThisExpr") return ["this"];
   if (e.kind === "IndexExpr") return path(e.object);
@@ -331,7 +331,7 @@ function path(e: Expr): string[] | undefined {
   return base && [...base, e.property];
 }
 
-const overlaps = (a: string[], b: string[]) => a.every((name, i) => i >= b.length || name === b[i]);
+export const overlaps = (a: string[], b: string[]) => a.every((name, i) => i >= b.length || name === b[i]);
 
 /** The places read or written by the code after a declaration, with the loops around them. */
 function places(node: unknown, visit: (e: Expr, loops: object[]) => void, loops: object[] = []): void {

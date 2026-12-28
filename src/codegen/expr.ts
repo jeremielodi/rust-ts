@@ -25,6 +25,8 @@ import { checkImplementation } from "./traits.js";
 import { iterSource, patternTypes } from "./iteration.js";
 import { emitJoin, emitMutexCall, emitMutexNew, emitSpawn, isMutexNew, isSpawn, isThreadType, mutexNewType, spawnSig, threadMethodSig } from "./threads.js";
 import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, unionVariantOf, varOf } from "./unions.js";
+import { blockCalls, orderArguments } from "./argumentOrder.js";
+import { outerTarget } from "./loopNarrowing.js";
 import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
 import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optional.js";
 import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest.js";
@@ -80,6 +82,7 @@ export const ATOM = 100;
 export const UNARY = 14;
 
 function precOf(e: Expr, ctx: Ctx): number {
+  if (blockCalls.has(e)) return 0;
   // typeof, decided at compile time (typeofCheck.ts).
   const decided = typeofRewrite(e, ctx);
   if (decided) return precOf(decided, ctx);
@@ -477,7 +480,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   const env = expected?.name === "Option" || !expected ? emitEnvRead(e, ctx) ?? emitRecordRead(e, ctx) : undefined;
   if (env) return env;
   // `T | undefined` expected: `undefined` → None, a value → Some(value).
-  const optional = expected?.name === "Option" ? emitOptional(e, expected, ctx, inferType(e, ctx), inner => emitOwned(e, ctx, inner)) : undefined;
+  const optional = expected?.name === "Option" ? (e.kind === "ObjectExpr" && emitIteratorResult(e, expected, ctx)) || emitOptional(e, expected, ctx, inferType(e, ctx), inner => emitOwned(e, ctx, inner)) : undefined;
   if (optional) return optional;
   if (expected && isKnown(expected)) checkEnumValue(e, expected, ctx);
   // A named member where its union is expected: `Shape::Rect(rect)`.
@@ -946,6 +949,11 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   if (isNumeric(lt) && isNumeric(rt) && lt.name !== rt.name && !isLiteralArithmetic(e.left) && !isLiteralArithmetic(e.right)) {
     fail(`operation \`${e.op}\` between \`${lt.name}\` and \`${rt.name}\``, e.pos, "Rust does not mix numeric types: use the same type on both sides");
   }
+
+  // id * 12.5 with an int id: rustc refuses it too.
+  for (const [literal, other, t] of [[e.left, e.right, rt], [e.right, e.left, lt]] as const)
+    if (isLiteralArithmetic(literal) && !isLiteralArithmetic(other) && isInt(t) && isFloat(inferType(literal, ctx)))
+      fail(`operation \`${e.op}\` between \`${t.name}\` and \`f64\``, e.pos, `convert the integer: ${other.kind === "Identifier" ? other.name : "(value)"} as double`);
 
   // Comparing a string with a literal: `s == "abc"` without allocating.
   const side = (x: Expr, other: Ty, minPrec: number, otherExpr: Expr): string => {
@@ -1524,9 +1532,12 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     const path = blanket && c.kind === "Identifier"
       ? `<${renderType(instance.args[0]!, ctx.uses)} as ${blanket}>::${rustName(c.name)}`
       : target.path + turbofish(instance.args, ctx);
-    const call = `${path}(${emitArgs(e.args, instance.sig, label, e.pos, ctx)})` +
-      (e.awaited ? ".await" : "");
-    return target.symbol.kind === "function" ? callResult(call, e, target.sig, ctx) : call;
+    const declared = target.sig;
+    return orderArguments(e, undefined, instance.sig, ctx, values => {
+      const call = `${path}(${emitArgs(values, instance.sig, label, e.pos, ctx)})` +
+        (e.awaited ? ".await" : "");
+      return target.symbol.kind === "function" ? callResult(call, e, declared, ctx) : call;
+    });
   }
 
   if (c.kind === "Identifier") {
@@ -1665,9 +1676,11 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     }
     const declaration = info.methods.get(c.property)!;
     const instance = instantiate(m, m.typeParams, e, ctx, inferType, true, expected, declaration);
-    const args = emitArgs(e.args, instance.sig, `\`${c.property}\``, e.pos, ctx);
-    const call = awaitMethod(`${recv}.${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, declaration, info, c.property);
-    return lentCallCode(e, call, declaration.lends, instance.sig.ret, ctx, t => requireBound(t, "Clone", ctx));
+    return orderArguments(e, c.object, instance.sig, ctx, values => {
+      const args = emitArgs(values, instance.sig, `\`${c.property}\``, e.pos, ctx);
+      const call = awaitMethod(`${recv}.${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, declaration, info, c.property);
+      return lentCallCode(e, call, declaration.lends, instance.sig.ret, ctx, t => requireBound(t, "Clone", ctx));
+    });
   }
 
   const root = rootVar(c.object, ctx);
@@ -2069,6 +2082,8 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
 export function emitAssign(e: AssignExpr, ctx: Ctx): string {
   const env = emitEnvWrite(e, ctx) ?? emitRecordWrite(e, ctx);
   if (env) return env;
+  const next = outerTarget(e, ctx, (value, expected) => emitOwned(value, ctx, expected));
+  if (next) return next;
   const t = e.target;
   if (t.kind === "Identifier") {
     const v = ctx.lookup(t.name);

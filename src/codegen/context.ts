@@ -197,6 +197,8 @@ export interface HandlerGuard {
 }
 
 export interface VarInfo {
+  /** The value that a loop condition found in this optional variable, which the body assigns (loopNarrowing.ts). */
+  outer?: VarInfo;
   using?: boolean;
   sliceView?: boolean;
   mode?: ParamInfo["mode"];
@@ -235,7 +237,7 @@ export function rustName(name: string): string {
 export class Ctx {
   readonly borrowedFields = new Map<string, string>();
   readonly borrowedReturns = new Map<string, import("./borrows.js").BorrowedReturn>();
-  readonly borrowedCalls = new WeakMap<CallExpr, import("./borrows.js").BorrowedReturn>();
+  borrowedCalls = new WeakMap<CallExpr, import("./borrows.js").BorrowedReturn>();
   lastCallInputs = new WeakSet<Expr>();
   readonly shadowedFunctions = new WeakSet<Expr>();
   readonly features = new Set<import("../cargo.js").CargoFeature>();

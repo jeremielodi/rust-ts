@@ -22,6 +22,7 @@ import { applyComments } from "./codegen/comments.js";
 import { Ctx, fail, rustName } from "./codegen/context.js";
 import { generate, prepare } from "./codegen/stmt.js";
 import { usesTimers } from "./codegen/timers.js";
+import { reconcileTraits } from "./codegen/traitModules.js";
 import { CompileError } from "./diagnostics.js";
 import { parse } from "./parser.js";
 
@@ -442,6 +443,7 @@ export function compileModules(source: string, file: string, program: Program, e
 
   const root = visit(existsSync(file) ? realpathSync(file) : resolve(file), source, program);
   if (application) application.moduleNames = new Map([...units].map(([path, unit]) => [path, unit.name]));
+  reconcileTraits(emission.filter(unit => !unit.twin));
   // Traverse value imports independently: a type-only edge must neither run a
   // module nor move it ahead of its first value import.
   const seen = new Set<Unit>();

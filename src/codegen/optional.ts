@@ -49,7 +49,9 @@ export function emitOptionalCompare(e: BinaryExpr, emit: (e: Expr) => string, ty
 export function emitOptional(e: Expr, expected: Ty | undefined, ctx: Ctx, actual: Ty, emitInner: (inner: Ty) => string): string | undefined {
   if (!expected || expected.name !== "Option" || !expected.args[0] || !isKnown(expected.args[0])) return undefined;
   if (isNone(e, ctx)) return "None";
-  if (!isKnown(actual) || actual.name === "Option" || e.kind === "ConditionalExpr" || e.kind === "MatchExpr") return undefined;
+  // `return { id, name };`: the literal takes the type of the value.
+  const literal = e.kind === "ObjectExpr" || e.kind === "ObjectSpreadExpr";
+  if ((!isKnown(actual) && !literal) || actual.name === "Option" || e.kind === "ConditionalExpr" || e.kind === "MatchExpr") return undefined;
   return `Some(${emitInner(expected.args[0])})`;
 }
 

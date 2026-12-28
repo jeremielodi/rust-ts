@@ -50,6 +50,7 @@ import { readPattern, unusedPattern } from "./patterns.js";
 import { discoverLending, emitLentLet, emitLentReturn, lentLet, lentLoop, lentReturnType, lentType } from "./lending.js";
 import { checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding } from "./kinds.js";
 import { refuseGenericObjects } from "./genericMethods.js";
+import { narrowedLoop } from "./loopNarrowing.js";
 import { declareRestStructs, isRestStruct } from "./restStructs.js";
 import { isOptionalCall } from "./optionalChain.js";
 import { isQueryInterface } from "../destructuring.js";
@@ -1490,6 +1491,7 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   let header: string;
   let scoped = false;
   let update: string | undefined;
+  let narrowing = false;
   if (s.kind === "ForOfStmt") {
     const stream = streamLoop(s, ctx);
     if (stream) out.line(stream.before);
@@ -1505,8 +1507,14 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
         emitStmt(s.init, ret, out, ctx);
       }
       if (s.test && inferType(s.test, ctx).name !== "bool" && !isTruthyCondition(s.test, ctx)) fail("the loop condition must be a boolean", s.test.pos);
-      header = s.test && !(s.test.kind === "Literal" && s.test.value === true)
+      const loop = narrowedLoop(s, ctx, e => emitCondition(e, ctx));
+      header = loop ? loop.header : s.test && !(s.test.kind === "Literal" && s.test.value === true)
         ? "while " + emitCondition(s.test, ctx) : !s.init && !s.update && lentLoop(s.body, ctx) || "loop";
+      if (loop) {
+        narrowing = true;
+        ctx.pushScope();
+        loop.declare();
+      }
       if (s.update) update = emitExprStmt(s.update, ctx);
     }
   }
@@ -1526,6 +1534,7 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   }
   if (update) out.line("    " + update + ";");
   ctx.loops.pop();
+  if (narrowing) ctx.popScope();
   out.line("}");
   if (scoped) {
     out.dedent();
