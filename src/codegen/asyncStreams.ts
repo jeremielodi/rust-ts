@@ -17,6 +17,7 @@ import type { Comment, FnDecl, ForOfStmt, YieldStmt } from "../ast.js";
 import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { checkFieldValue, emitOwned, inferType, usesName } from "./expr.js";
 import { declareParam, emitBody, Out } from "./stmt.js";
+import { emitMachine, generatorRuntime } from "./generators.js";
 import { STREAM } from "./streamTypes.js";
 import { UNIT, isCopy, renderType } from "./types.js";
 
@@ -35,27 +36,38 @@ export function ownGeneratorParams(fn: FnDecl, sig: FnSig | undefined): void {
 /** `async function* name(...): AsyncGenerator<T>` → a function that returns a RustTsStream<T>. */
 export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefined): string[] {
   if (fn.name === "main") fail("`main` cannot be a generator", fn.pos);
-  if (fn.typeParams?.length) fail("an async generator has no type parameters yet", fn.pos);
+  if (fn.typeParams?.length) fail("a generator has no type parameters yet", fn.pos);
   const sig = ctx.fns.get(fn.name) ?? { params: [], ret: UNIT };
   if (ctx.errors.results.has(sig))
-    fail(`the errors of the async generator \`${fn.name}\` reach a try/catch`, fn.pos, "catch them inside the generator");
+    fail(`the errors of the ${sig.ret.name === STREAM ? "async " : ""}generator \`${fn.name}\` reach a try/catch`, fn.pos, "catch them inside the generator");
   const out = new Out();
   out.comments(comments, { doc: true });
   const vis = fn.exported ? "pub " : "";
   ctx.currentRet = UNIT;
   ctx.currentFn = fn.name;
-  ctx.inAsync = true;
+  const sync = sig.ret.name === "RustTsGenerator";
+  ctx.inAsync = !sync;
   ctx.yieldTy = sig.ret.args[0];
   ctx.yielded = false;
   ctx.pushScope();
   const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx));
+  const header = out.lines.length;
   out.line(`${vis}fn ${rustName(fn.name)}(${params.join(", ")}) -> ${renderType(sig.ret, ctx.uses)} {`);
   out.indent();
+  if (sync && emitMachine(fn, sig, ctx, out)) {
+    out.lines[header] = out.lines[header]!.replace(/\bmut /g, "");
+    out.dedent();
+    out.line("}");
+    out.comments(fn.after);
+    ctx.popScope();
+    ctx.yieldTy = undefined;
+    return out.lines;
+  }
   const start = out.lines.length;
   out.line();
   emitBody(fn.body, UNIT, fn.name, fn.pos, out, ctx, sig.params);
   // A generator that never yields gives no value: its closure ignores the yielder.
-  out.lines[start] = `    RustTsStream::new(move |${ctx.yielded ? YIELDER : "_"}| async move {`;
+  out.lines[start] = `    ${sync ? "RustTsGenerator::coroutine" : "RustTsStream::new"}(move |${ctx.yielded ? YIELDER : "_"}| async move {`;
   out.line("})");
   out.dedent();
   out.line("}");
@@ -100,7 +112,8 @@ export function streamLoop(s: ForOfStmt, ctx: Ctx): { before: string; header: st
 
 /** The runtime module: the stream of an async generator. */
 export function streamRuntime(rust: string): string | undefined {
-  if (!/\bRustTsStream\b/.test(rust)) return undefined;
+  const sync = /\bRustTsGenerator\b/.test(rust);
+  if (!/\bRustTsStream\b|RustTsGenerator::coroutine/.test(rust)) return sync ? generatorRuntime(false) : undefined;
   return `use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -175,5 +188,5 @@ impl Future for Handover {
             Poll::Pending
         }
     }
-}`;
+}` + (sync ? generatorRuntime(true) : "");
 }

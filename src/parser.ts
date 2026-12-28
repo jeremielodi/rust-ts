@@ -241,8 +241,8 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
     fail(n, "declare type parameters on a function, class or class method");
   // Async arrows and methods are checked by the code generator: only route handlers and methods may be async.
   // `async function*` declarations are async generators (asyncStreams.ts).
-  if ("async" in n && n.generator && !(n.async && n.type === "FunctionDeclaration"))
-    fail(n, n.async ? "async generators are function declarations for now" : "generators are not supported yet, async generators are",
+  if ("async" in n && n.generator && n.type !== "FunctionDeclaration")
+    fail(n, n.async ? "async generators are function declarations for now" : "generators must be function declarations",
       "async function* name(): AsyncGenerator<T> { ... yield value; ... }");
   if ("async" in n && !n.generator && n.async && n.type !== "FunctionDeclaration" && !allowAsync)
     fail(n, "async methods, async callbacks and generators are not supported yet");

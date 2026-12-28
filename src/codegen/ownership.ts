@@ -272,7 +272,14 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             break;
           }
           const from = e.kind === "CallExpr" ? arrayFrom(e, ctx) : undefined;
-          if (from) markIterated(iterSource(from, ctx), ctx);
+          if (from) {
+            const source = iterSource(from, ctx);
+            markIterated(source, ctx);
+            if (source?.kind === "iterator") {
+              visit(from, "mut");
+              break;
+            }
+          }
           const fn = e.kind === "NewExpr" ? ctx.types.get(e.className)?.ctor : callSig(e, ctx);
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier" &&
               ctx.fns.has(e.callee.name) && ctx.lookup(e.callee.name)) ctx.shadowedFunctions.add(e.callee);

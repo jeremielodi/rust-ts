@@ -24,7 +24,7 @@ describe("async streams: parsing", () => {
   });
 
   it("refuses what is not supported yet, with a hint", () => {
-    expect(() => parse("function* g(): Generator<int> {\n  yield 1;\n}\n")).toThrow("generators are not supported yet, async generators are");
+    expect(() => parse("function* g() {\n  yield 1;\n}\n")).toThrow("a generator requires an explicit Generator<T> return type");
     expect(() => parse("async function* g() {\n  yield 1;\n}\n")).toThrow("an async generator requires an explicit AsyncGenerator<T> return type");
     expect(() => parse("async function* g(): AsyncGenerator<int> {\n  yield* h();\n}\n")).toThrow("yield* is not supported yet");
     expect(() => parse("class A {\n  async *g(): AsyncGenerator<int> {\n    yield 1;\n  }\n}\n")).toThrow("async generators are function declarations for now");
@@ -95,7 +95,7 @@ describe("async streams: refusals", () => {
   });
 
   it("refuses generic generators, main as a generator, and errors that leave a generator", () => {
-    expect(compileError("async function* g<T>(x: T): AsyncGenerator<T> {\n  yield x;\n}\n").message).toBe("an async generator has no type parameters yet");
+    expect(compileError("async function* g<T>(x: T): AsyncGenerator<T> {\n  yield x;\n}\n").message).toBe("a generator has no type parameters yet");
     expect(compileError("async function* main(): AsyncGenerator<int> {\n  yield 1;\n}\n").message).toBe("`main` cannot be a generator");
     const leaving = compileError("function boom(): int {\n  throw new Error(\"x\");\n}\n\nasync function* g(): AsyncGenerator<int> {\n  yield boom();\n}\n\n" +
       "async function main(): Promise<void> {\n  try {\n    for await (const x of g()) console.log(x);\n  } catch (e) {\n    console.log(\"caught\");\n  }\n}\n");

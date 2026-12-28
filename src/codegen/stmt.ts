@@ -1769,7 +1769,7 @@ function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keywo
   }
 }
 
-function emitExprStmt(e: Expr, ctx: Ctx): string {
+export function emitExprStmt(e: Expr, ctx: Ctx): string {
   if (e.kind === "AssignExpr") return emitAssign(e, ctx);
   // cb?.(1); a call at the end of an optional chain (optionalChain.ts).
   if (e.kind === "CallExpr" || isOptionalCall(e)) {
@@ -1812,7 +1812,7 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   const rn = timerVariable(s, ctx) ?? typeofOnlyName(s, rustName(s.name)) ?? rustName(s.name);
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
-  const mut = ((s.mutable || s.using || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
+  const mut = ((s.mutable || s.using || t.name === "RustTsGenerator" || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
   ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s, using: s.using });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);

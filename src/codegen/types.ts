@@ -183,6 +183,10 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
     if (args.length !== 1) throw new CompileError("IteratorResult takes the type of the values", pos, "next(): IteratorResult<int>");
     return ty("Option", resolveType(args[0]!, userTypes));
   }
+  if ((name === "Generator" || name === "IterableIterator") && !userTypes.has(name)) {
+    if (args.length !== 1) throw new CompileError("a generator takes one item type", pos);
+    return ty("RustTsGenerator", resolveType(args[0]!, userTypes));
+  }
   // AsyncGenerator<T>: the stream of an async generator (asyncStreams.ts).
   if (isStreamName(name)) return resolveStreamType(name, args.map(a => resolveType(a, userTypes)), message => {
     throw new CompileError(message, pos);

@@ -373,7 +373,7 @@ while let Some(order) = __stream.next().await {
 - `for await (const x of flux)` lit les valeurs une à une, dans une fonction async. Un `break` ou un `return` arrête la boucle : le générateur ne calcule pas les valeurs suivantes. Un générateur peut lire un autre flux, ce qui forme un pipeline.
 - Les paramètres d'un générateur lui appartiennent : son corps vit plus longtemps que l'appel. Un `return;` dans le générateur le termine. Un `try`/`catch` dans son corps peut entourer un `yield`.
 - `RustTsStream` est écrit dans `rust_ts/stream.rs`, sans dépendance autre que Tokio.
-- Ne sont pas encore pris en charge : les générateurs synchrones (`function*`), `yield*`, la valeur d'un `yield` (`const x = yield v`), les méthodes génératrices, les générateurs génériques, les erreurs qui sortent d'un générateur vers un `try` de l'appelant, un motif dans `for await` (`const [a, b]`) et `for await` sur un tableau de promesses.
+- Restent hors périmètre `yield*`, la valeur d'un `yield` (`const x = yield v`), les méthodes génératrices, les générateurs génériques, les erreurs qui sortent d'un générateur vers un `try` de l'appelant, un motif dans `for await` (`const [a, b]`) et `for await` sur un tableau de promesses.
 
 Essaie `rust-ts run examples/asyncStreams.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/asyncStreams.ts`, et `tests/asyncStreams.test.ts` compare les deux sorties.
 
@@ -3285,7 +3285,26 @@ for (const i of new Countdown(3)) console.log(i); // Rust : for i in Countdown::
 - `[Symbol.iterator]() { return this; }` n'a pas d'équivalent en Rust : la structure est son propre itérateur. Une classe itérable qui renvoie un autre itérateur n'est pas encore prise en charge.
 - `for...of`, `[...it]` et `Array.from(it)` lisent l'itérateur en place (`it.by_ref()`). Comme en JavaScript, une boucle quittée par `break` laisse les valeurs suivantes pour le lecteur suivant. Une fonction qui lit un itérateur le reçoit en `&mut`.
 - Les contraintes dont `next()` a besoin, comme `T: Clone` pour une classe générique, vont sur l'`impl`.
-- Appeler `it.next()` directement et lire `.value` ou `.done` n'est pas encore pris en charge. Les générateurs `function*` viendront à l'étape suivante.
+- Appeler `it.next()` directement et lire `.value` ou `.done` n'est pas encore pris en charge.
+
+## Générateurs synchrones
+
+```ts
+function* odds(limit: int): Generator<int> {
+  for (let i = 0; i < limit; i++) {
+    if (i % 2 === 0) continue;
+    yield i;
+  }
+}
+
+for (const value of odds(8)) console.log(value);
+```
+
+L'appel crée un itérateur. La première lecture démarre le corps et chaque `yield` le suspend. Un `return;` termine la séquence. Le type de retour explicite peut aussi être `IterableIterator<T>`. Utilise `for...of` pour lire les valeurs une à une, ou `Array.from(it)` et `[...it]` pour collecter les valeurs restantes.
+
+Pour les boucles `for` et `while` avec paramètres numériques ou booléens et variables locales initialisées par des littéraux scalaires, le compilateur génère une structure Rust qui implémente `Iterator`. Pour les corps plus complexes, notamment `for...of` et `try`, une coroutine reprend à chaque lecture sans démarrer Tokio. Les deux formes utilisent un itérateur encapsulé dans une `Box`.
+
+Essaie `rust-ts run examples/generators.ts` ou `node --import tsx examples/generators.ts`.
 
 ## Unions de types primitifs et `const enum`
 

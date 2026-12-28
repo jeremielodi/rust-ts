@@ -28,14 +28,14 @@ export function compileAndRun(source: string, profile: "release" | "debug" = "re
   return runRust(compile(source, file), profile);
 }
 
-export function runRust(rust: string, profile: "release" | "debug" = "release"): RunResult {
+export function runRust(rust: string, profile: "release" | "debug" = "release", edition?: "2021"): RunResult {
   const dir = mkdtempSync(join(tmpdir(), "rust-ts-"));
   try {
     const rs = join(dir, "main.rs");
     const exe = join(dir, process.platform === "win32" ? "main.exe" : "main");
     writeFileSync(rs, rust);
     const flags = profile === "release" ? ["-O"] : ["-C", "debug-assertions=yes"];
-    const build = spawnSync("rustc", [rs, ...flags, "-o", exe], { encoding: "utf8", cwd: dir });
+    const build = spawnSync("rustc", [rs, ...(edition ? ["--edition=" + edition] : []), ...flags, "-o", exe], { encoding: "utf8", cwd: dir });
     if (build.status !== 0) throw new Error(`rustc failed:\n${build.stderr}\n--- generated code ---\n${rust}`);
     const run = spawnSync(exe, [], { encoding: "utf8" });
     return { rust, stdout: run.stdout, stderr: run.stderr, code: run.status ?? -1, warnings: build.stderr };

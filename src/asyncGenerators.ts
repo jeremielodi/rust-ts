@@ -15,6 +15,11 @@ function fail(node: O.Span, message: string, hint?: string): never {
 
 /** `AsyncGenerator<T>`, required: the type of the values gives the Rust stream its type. */
 export function generatorReturnType(n: O.Function, t: TypeNode | undefined): TypeNode {
+  if (!n.async) {
+    if (t?.kind !== "TypeRef" || !["Generator", "IterableIterator"].includes(t.name) || t.args.length !== 1)
+      fail(n, "a generator requires an explicit Generator<T> return type", "function* values(): Generator<int> { yield 1; }");
+    return t;
+  }
   if (t?.kind !== "TypeRef" || !STREAM_TYPES.includes(t.name) || !t.args.length)
     fail(n, "an async generator requires an explicit AsyncGenerator<T> return type", HINT);
   return t;

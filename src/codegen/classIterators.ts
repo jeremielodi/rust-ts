@@ -76,6 +76,7 @@ export function isIteratorNext(info: TypeInfo, name: string): boolean {
 
 /** A value of an iterator class, read by for...of, a spread or Array.from. */
 export function iteratorSource(t: Ty, e: Expr, ctx: Ctx): IterSource | undefined {
+  if (t.name === "RustTsGenerator") return { kind: "iterator", collection: e, type: t, item: t.args[0]! };
   const info = ctx.types.get(t.name);
   if (!info || !iteratorInfos.has(info)) return undefined;
   return { kind: "iterator", collection: e, type: t, item: methodSig(t, "next", ctx)?.ret.args[0] ?? UNKNOWN };
