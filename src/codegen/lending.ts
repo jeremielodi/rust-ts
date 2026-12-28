@@ -46,7 +46,7 @@ export function lentReturnType(lends: Lending, ret: Ty, projected: boolean, ctx:
 }
 
 /** Every node of a tree. */
-function forEachNode(node: unknown, visit: (node: { kind: string }, parent?: object) => boolean | void, parent?: object): void {
+export function forEachNode(node: unknown, visit: (node: { kind: string }, parent?: object) => boolean | void, parent?: object): void {
   if (Array.isArray(node)) return node.forEach(n => forEachNode(n, visit, parent));
   if (!node || typeof node !== "object") return;
   const n = node as { kind: string };
@@ -81,7 +81,7 @@ export function discoverLending(program: Program, ctx: Ctx): void {
   }
   const lending = (name: string): TypeParam | undefined => ctx.types.get(name)?.typeParams?.find(p => p.lends);
   if (![...ctx.types.keys()].some(lending)) return;
-  refuseObjects(program, ctx, lending);
+  refuseObjects(program, ctx, name => lending(name) && "lends its values");
   for (const s of program.body) if (s.kind === "ClassDecl")
     for (const p of s.typeParams ?? []) for (const bound of p.bounds ?? []) {
       const param = lending(bound);
@@ -162,8 +162,8 @@ function isLookup(e: CallExpr, ctx: Ctx): boolean {
   return (t === "HashMap" && e.callee.property === "get") || (t === "Vec" && e.callee.property === "find");
 }
 
-/** A trait with a lifetime in its type cannot be a trait object: only a bound can name it. */
-function refuseObjects(program: Program, ctx: Ctx, lending: (name: string) => TypeParam | undefined): void {
+/** Some traits cannot be trait objects (`why`: a lifetime in their type, a generic method): only a bound can name them. */
+export function refuseObjects(program: Program, ctx: Ctx, why: (name: string) => string | undefined): void {
   const allowed = new Set<object>();
   forEachNode(program.body, n => {
     const decl = n as Partial<ClassDecl>;
@@ -173,9 +173,9 @@ function refuseObjects(program: Program, ctx: Ctx, lending: (name: string) => Ty
     if (n.kind === "ClassDecl" || n.kind === "InterfaceDecl")
       members.methods?.forEach(m => m.typeParams?.forEach(p => p.boundTypes?.forEach(t => t && allowed.add(t))));
     const t = n as TypeNode;
-    if (t.kind !== "TypeRef" || allowed.has(t) || !lending(t.name) || ctx.types.get(t.name)?.parameter) return;
+    if (t.kind !== "TypeRef" || allowed.has(t) || !why(t.name) || ctx.types.get(t.name)?.parameter) return;
     const args = t.args.length ? "<...>" : "";
-    fail(`${t.name} lends its values: it cannot be the type of a value`, t.pos,
+    fail(`${t.name} ${why(t.name)}: it cannot be the type of a value`, t.pos,
       `use a type parameter: function read<S extends ${t.name}${args}>(source: S)`);
   });
 }

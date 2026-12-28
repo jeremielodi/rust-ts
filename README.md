@@ -3009,6 +3009,47 @@ Une valeur prêtée reste valable jusqu’au prochain appel sur l’objet. Si tu
 
 Lance [lending.ts](examples/lending.ts) avec `rust-ts run examples/lending.ts`. Il affiche la même sortie que sous Node.js.
 
+### Méthodes génériques et conteneurs au choix (`Kind`, `Apply`)
+
+Une interface accepte des méthodes génériques, par exemple `wrap<T>(value: T): T[]`. Chaque classe qui l’implémente déclare les mêmes paramètres de type, sous le nom de son choix.
+
+Une interface peut aussi laisser chaque classe choisir son conteneur : une liste, une valeur facultative, une boîte. Le prélude fournit deux types pour cela. `Kind` déclare un conteneur qui attend son argument, `this["T"]`. `Apply<F, T>` donne le type du conteneur `F` pour l’argument `T` : `Apply<ListOf, int>` est `int[]`.
+
+```typescript
+interface ListOf extends Kind {
+  readonly type: this["T"][];
+}
+
+interface Family<F extends Kind> {
+  make<T>(value: T): Apply<F, T>;
+  size<T>(items: Apply<F, T>): int;
+}
+
+class Lists implements Family<ListOf> {
+  make<T>(value: T): T[] {
+    return [value];
+  }
+
+  size<T>(items: T[]): int {
+    return items.length;
+  }
+}
+
+function total<F extends Kind, M extends Family<F>>(family: M): int {
+  return family.size(family.make(1)) + family.size(family.make("a"));
+}
+
+console.log(total<ListOf, Lists>(new Lists()));
+```
+
+En Rust, `F` devient un type associé générique : `trait Family { type F<T>; fn make<T>(&self, value: T) -> Self::F<T>; … }`. `Lists` déclare `type F<T> = ListOf<T>;`, avec `type ListOf<T> = Vec<T>;`, et la fonction devient `fn total<M: Family>(family: &M)`.
+
+- Dans une fonction écrite pour tous les conteneurs, une valeur `Apply<F, int>` est opaque. Seules les méthodes de l’interface peuvent la lire : le compilateur refuse de la copier, de la comparer ou de l’afficher.
+- Une contrainte ne peut pas fixer le conteneur : remplace `M extends Family<ListOf>` par `F extends Kind, M extends Family<F>`, ou nomme la classe.
+- Une interface qui a une méthode générique ou un paramètre `Kind` ne peut pas être le type d’une valeur. Utilise-la comme contrainte.
+
+Lance [kinds.ts](examples/kinds.ts) avec `rust-ts run examples/kinds.ts`. Il affiche la même sortie que sous Node.js.
+
 ## Types récursifs
 
 Un lien facultatif vers la même interface devient un `Option<Box<Node>>` en Rust. Omettre le champ termine la liste. Le compilateur reconnaît aussi les liens entre deux interfaces mutuellement récursives.

@@ -3,6 +3,7 @@
 import type { TypeNode, TypeParam } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { checkTypeBounds } from "./boundArgs.js";
+import { isKindTy, renderApply, resolveKind } from "./kinds.js";
 import { lentType } from "./lending.js";
 import { isSyncName, renderSyncType, resolveSyncType } from "./syncTypes.js";
 import { isSharedName, renderSharedType, resolveSharedType } from "./sharedTypes.js";
@@ -19,6 +20,10 @@ export interface Ty {
   associated?: (string | undefined)[];
   /** The associated types that borrow, aligned with args (lending.ts). */
   lent?: (TypeParam | undefined)[];
+  /** A kind: its type, with this["T"] as argument (kinds.ts). */
+  kindBody?: Ty;
+  /** A kind parameter: its Rust path, `M::F`. */
+  path?: string;
   /** User enum: `Copy`, `Eq`, `Hash`, printable through a generated `Display`. */
   enum?: boolean;
 }
@@ -101,6 +106,9 @@ type UserTypes = ReadonlyMap<string, {
   traits?: ReadonlySet<string>;
   standard?: import("./standard.js").StandardTraits;
   implementedTypes?: ReadonlyMap<string, Ty>;
+  parameter?: TypeParam;
+  kindBody?: Ty;
+  kindPath?: string;
 }>;
 
 export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
@@ -115,6 +123,8 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (node.kind === "LiteralType")
     throw new CompileError("a string literal type is only allowed as the tag field of a union member", node.pos, 'e.g. type Shape = { kind: "circle"; r: double } | ...');
   const { name, args, pos } = node;
+  const kind = resolveKind(node, userTypes);
+  if (kind) return kind;
   if (ERROR_TYPES.has(name) && !userTypes.has(name) && !args.length) return ERROR;
   // NodeJS.Timeout: the value of setTimeout and setInterval (timers.ts).
   if ((name === "NodeJS.Timeout" || name === "NodeJS.Timer") && !userTypes.has(name)) return TIMER;
@@ -285,6 +295,8 @@ export function traitPath(t: Ty, uses?: Set<string>, implementation = false): st
   const args = t.args.filter((_, i) => !t.associated?.[i]).map(a => renderType(a, uses));
   if (!implementation) t.associated?.forEach((name, i) => {
     const lent = t.lent?.[i];
+    // A kind parameter is the associated type of the bound itself (kinds.ts).
+    if (isKindTy(t.args[i]!)) return;
     if (name) args.push(lent ? `${name}<'a> = ${lentType(t.args[i]!, lent, uses)}` : name + " = " + renderType(t.args[i]!, uses));
   });
   // A borrowed item is known for any lifetime: `for<'a> Lending<Item<'a> = &'a T>`.
@@ -299,6 +311,8 @@ export function renderType(t: Ty, uses?: Set<string>): string {
     const args = t.args.slice(0, -1).map(a => isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : "&" + renderType(a, uses));
     return "impl Fn(" + args.join(", ") + ") -> " + renderType(t.args.at(-1)!, uses);
   }
+  const applied = renderApply(t, uses);
+  if (applied) return applied;
   if (t.trait) return "Box<dyn " + traitPath(t, uses) + ">";
   if (t.name === "Tuple") return `(${t.args.map(a => renderType(a, uses)).join(", ")}${t.args.length === 1 ? "," : ""})`;
   const sync = renderSyncType(t, uses) ?? renderSharedType(t, uses);

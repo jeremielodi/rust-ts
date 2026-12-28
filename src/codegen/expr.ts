@@ -1211,9 +1211,15 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
       return "Some(" + emitOwned(a, ctx, p.input) + ")";
     }
     if (p.ty.name === "Fn") {
-      if (a.kind === "ArrowExpr") return emitClosure(a, ctx, p.ty);
+      if (a.kind === "ArrowExpr") return emitClosure(a, ctx, p.ty, p.genericFn);
       const actual = inferType(a, ctx);
       if (renderType(actual) !== renderType(p.ty)) fail("incompatible callback signature", a.pos);
+      // A function that takes an i32, where the callback receives a `&A`.
+      if (p.genericFn?.args.slice(0, -1).some((t, i) => isCopy(t) !== isCopy(p.ty.args[i]!) || isString(t) !== isString(p.ty.args[i]!))) {
+        const params = p.ty.args.slice(0, -1).map((_, i) => ({ name: "arg" + i, type: undefined, pos: a.pos }));
+        const args = params.map(({ name, pos }): Expr => ({ kind: "Identifier", name, pos }));
+        return emitClosure({ kind: "ArrowExpr", pos: a.pos, params, returnType: undefined, body: { kind: "CallExpr", callee: a, args, pos: a.pos } }, ctx, p.ty, p.genericFn);
+      }
       return "&" + emitExpr(a, ctx);
     }
     const root = rootVar(a, ctx);
@@ -1752,20 +1758,29 @@ function closureSig(t: Ty): FnSig | undefined {
     ({ name: "arg" + i, ty, mode: isCopy(ty) ? undefined : "ref" })) };
 }
 
-export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty): string {
+/** `declared`: the callback type of a generic function, before its type parameters are known. */
+export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?: Ty): string {
   if (arrow.async) fail("async callbacks are not supported yet", arrow.pos, "only route handlers can be async: app.get(path, async (req, res) => { ... })");
   const sig = expected && closureSig(expected);
   const types = sig ? sig.params.map(p => p.ty) : arrow.params.map(p =>
     p.type ? resolveType(p.type, ctx.types) : fail("annotate the closure parameter " + p.name, p.pos));
   const result = sig?.ret ?? callbackType(arrow, types, ctx, true);
+  const views: string[] = [];
   const params = types.map((t, i) => {
     const p = arrow.params[i];
     const name = p && usesName(arrow.body, p.name) ? rustName(p.name) : "_";
+    const generic = declared?.args[i];
+    if (generic && isCopy(t) && !isCopy(generic)) return (name === "_" ? name : "&" + name) + ": &" + renderType(t);
+    if (generic && isString(t) && !isString(generic)) {
+      if (name !== "_") views.push(`let ${name} = ${name}.as_str();`);
+      return name + ": &String";
+    }
     return name + ": " + (isCopy(t) ? renderType(t) : isString(t) ? "&str" : "&" + renderType(t));
   });
   const body = callbackScope(arrow, types, ctx, () => arrow.body.kind === "Block"
     ? "{\n" + indent(ctx.emitArmBlock!(arrow.body, result).join("\n")) + "\n}"
     : arrow.body.kind === "AssignExpr" ? emitAssign(arrow.body, ctx) : emitOwned(arrow.body, ctx, result));
+  if (views.length) return `|${params.join(", ")}| {\n${indent([...views, body].join("\n"))}\n}`;
   return "|" + params.join(", ") + "| " + body;
 }
 

@@ -3,6 +3,8 @@ import { fail, type Ctx, type FieldInfo, type FnSig, type MethodInfo } from "./c
 import { isKnown, renderType, resolveType, ty, UNKNOWN, type Ty } from "./types.js";
 import { boundText, boundTypes, checkBoundArgs, inferFromBounds } from "./boundArgs.js";
 import { applyBlankets } from "./blankets.js";
+import { callbackType } from "./expr.js";
+import { applyKind, isKindTy, kindPaths, OpaqueBounds } from "./kinds.js";
 
 // Type parameters are visible only while processing their declaration.
 // A constrained parameter exposes the trait's methods, without boxing the value.
@@ -15,6 +17,7 @@ export function enterGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
       privateMembers: new Set(), fields: new Map(), methods: new Map(), ctor: undefined,
     });
   }
+  kindPaths(params, ctx);
   // Bounds may name the other parameters of the list (S extends Source<T>).
   for (const p of params ?? []) {
     const info = ctx.types.get(p.name)!;
@@ -42,6 +45,7 @@ export function leaveGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
 }
 
 export function genericList(params?: TypeParam[], declared = false, extra?: Map<string, Set<string>>): string {
+  params = params?.filter(p => !p.kind);
   if (!params?.length) return "";
   return "<" + params.map(p => {
     const bounds = [...(declared ? boundText(p) : []), ...(extra?.get(p.name) ?? [])];
@@ -49,7 +53,8 @@ export function genericList(params?: TypeParam[], declared = false, extra?: Map<
   }).join(", ") + ">";
 }
 
-function boundSet(sig: FnSig, name: string, ctx: Ctx): Set<string> {
+export function boundSet(sig: FnSig, name: string, ctx: Ctx): Set<string> {
+  sig = sig.origin ?? sig;
   let bounds = ctx.inferredBounds.get(sig);
   if (!bounds) ctx.inferredBounds.set(sig, bounds = new Map());
   let set = bounds.get(name);
@@ -58,7 +63,7 @@ function boundSet(sig: FnSig, name: string, ctx: Ctx): Set<string> {
 }
 
 export function beginBounds(sig: FnSig, params: TypeParam[] | undefined, ctx: Ctx): void {
-  for (const p of params ?? []) ctx.types.get(p.name)!.bounds = boundSet(sig, p.name, ctx);
+  for (const p of params ?? []) ctx.types.get(p.name)!.bounds = p.kind ? new OpaqueBounds(p) : boundSet(sig, p.name, ctx);
 }
 
 // A caller passing Vec<U> to a callee requiring T: Clone also needs U: Clone.
@@ -100,16 +105,23 @@ export function requireBound(t: Ty, bound: string, ctx: Ctx): void {
 type Bindings = Map<string, Ty>;
 
 export function substitute(t: Ty, bindings: Bindings): Ty {
-  return bindings.get(t.name) ?? (t.args.length ? { ...t, args: t.args.map(a => substitute(a, bindings)) } : t);
+  // Apply<F, T>: the type itself, once F is known (kinds.ts).
+  if (t.name === "Apply" && t.args[0]?.path) return applyKind(bindings.get(t.args[0].name) ?? t.args[0], substitute(t.args[1]!, bindings));
+  return bindings.get(t.name) ?? (t.args.length ? { ...t, args: t.args.map(a => substitute(a, bindings)),
+    ...(t.kindBody && { kindBody: substitute(t.kindBody, bindings) }) } : t);
 }
 
 function specialized<S extends FnSig>(sig: S, bindings: Bindings): S {
   if (!bindings.size) return sig;
-  return { ...sig, ret: substitute(sig.ret, bindings), params: sig.params.map(p => ({
+  return { ...sig, origin: sig.origin ?? sig, ret: substitute(sig.ret, bindings), params: sig.params.map(p => ({
     ...p, ty: substitute(p.ty, bindings), input: p.input && substitute(p.input, bindings),
+    ...(p.ty.name === "Fn" && { genericFn: p.genericFn ?? p.ty }),
     genericRef: p.genericRef || (bindings.has(p.ty.name) && p.mode === "ref"),
   })) };
 }
+
+/** A signature with other names for its type parameters. */
+export const renameParams = <S extends FnSig>(sig: S, bindings: Bindings): S => specialized(sig, bindings);
 
 function receiverBindings(receiver: Ty, ctx: Ctx): Bindings {
   const params = ctx.types.get(receiver.name)?.typeParams ?? [];
@@ -166,10 +178,27 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
       if (value) match(p.input ?? p.ty, infer(value, ctx));
     });
     inferFromBounds(params, bindings, ctx, match);
+    // xs: Apply<F, A>, once F is known from its implementation.
+    const kinds = new Map([...bindings].filter(([, t]) => isKindTy(t)));
+    if (kinds.size) sig.params.forEach((p, i) => {
+      const value = call.args[i];
+      if (value) match(substitute(p.input ?? p.ty, kinds), infer(value, ctx));
+    });
+    // xs => xs * 2: the parameters of the callback are known from the other arguments.
+    const open = (t: Ty): boolean => params!.some(p => p.name === t.name && !isKnown(bindings.get(p.name) ?? UNKNOWN)) || t.args.some(open);
+    sig.params.forEach((p, i) => {
+      const value = call.args[i];
+      const fn = p.input ?? p.ty;
+      if (value?.kind !== "ArrowExpr" || value.params.every(q => q.type) || fn.name !== "Fn" || value.params.length !== fn.args.length - 1) return;
+      const inputs = fn.args.slice(0, -1);
+      if (open(fn.args.at(-1)!) && !inputs.some(open))
+        match(fn.args.at(-1)!, callbackType(value, inputs.map(t => substitute(t, bindings)), ctx, true));
+    });
   }
   const args = params.map(p => {
     const actual = bindings.get(p.name) ?? UNKNOWN;
     if (validate && !isKnown(actual)) fail("cannot infer type parameter " + p.name, call.pos, "supply explicit type arguments");
+    if (validate && !!p.kind !== isKindTy(actual)) fail(`${p.name} expects a ${p.kind ? "kind" : "type"}, not ${renderType(actual)}`, call.pos);
     if (validate) for (const bound of p.bounds ?? []) {
       if (!ctx.types.get(actual.name)?.traits.has(bound))
         fail(renderType(actual) + " does not implement " + bound, call.pos);
@@ -183,5 +212,6 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
 }
 
 export function turbofish(args: Ty[], ctx: Ctx): string {
+  args = args.filter(t => !isKindTy(t));
   return args.length ? "::<" + args.map(t => renderType(t, ctx.uses)).join(", ") + ">" : "";
 }

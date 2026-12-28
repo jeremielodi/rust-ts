@@ -45,6 +45,18 @@ interface Neg<Output> { neg(): Output; }
  */
 interface Index<Key, Value> { get(index: Key): Value; set?(index: Key, value: Value): void; }
 
+// Kinds (P8-5c2). A type constructor given to an interface: Rust's generic associated types.
+/**
+ * A type that waits for its argument, `this["T"]`:
+ * `interface ListOf extends Kind { readonly type: this["T"][]; }` → `type ListOf<T> = Vec<T>;`.
+ */
+interface Kind { readonly T: unknown; readonly type: unknown; }
+/**
+ * The type of a kind for one argument: `Apply<ListOf, int>` is `int[]`. In
+ * `interface Family<F extends Kind> { make<T>(value: T): Apply<F, T>; }`, it is `Self::F<T>`.
+ */
+type Apply<F extends Kind, T> = (F & { readonly T: T })["type"];
+
 declare const process: { readonly argv: string[]; readonly env: { [name: string]: string | undefined } };
 declare module "rust:uuid" {
   export class Uuid {

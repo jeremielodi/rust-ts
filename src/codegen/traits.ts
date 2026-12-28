@@ -3,6 +3,7 @@ import { fail, type Ctx } from "./context.js";
 import { isCopy, renderType, ty, type Ty } from "./types.js";
 import { implementedType, methodSig } from "./generics.js";
 import { unifyBlankets } from "./blankets.js";
+import { linkTraitBounds, matchTypeParams } from "./genericMethods.js";
 
 export function checkTraits(program: Program, ctx: Ctx): void {
   for (const s of program.body) {
@@ -11,7 +12,7 @@ export function checkTraits(program: Program, ctx: Ctx): void {
       for (const m of s.methods) {
         if (m.isStatic || m.isPrivate) fail("a trait requires public instance methods", m.pos);
         for (const p of ctx.types.get(s.name)!.methods.get(m.name)!.params) {
-          if (s.typeParams?.some(t => t.name === p.ty.name)) p.mode = "owned";
+          if (s.typeParams?.some(t => t.name === p.ty.name) || m.typeParams?.some(t => t.name === p.ty.name)) p.mode = "owned";
           else if (!p.input && !isCopy(p.ty)) p.mode = "ref";
         }
       }
@@ -23,7 +24,7 @@ export function checkTraits(program: Program, ctx: Ctx): void {
       const trait = ctx.types.get(name);
       if (!trait?.isTrait) fail(name + " is not a trait", s.pos, "use an interface of methods");
       for (const key of trait.methods.keys()) {
-        const required = methodSig(cls.implementedTypes!.get(name)!, key, ctx)!;
+        let required = methodSig(cls.implementedTypes!.get(name)!, key, ctx)!;
         if (seen.has(key)) fail("ambiguous method in the traits: " + key, s.pos);
         seen.add(key);
         const actual = cls.methods.get(key);
@@ -38,6 +39,8 @@ export function checkTraits(program: Program, ctx: Ctx): void {
         const pos = s.methods.find(m => m.name === key)!.pos;
         if (actual.receiver === "none" || cls.privateMembers.has(key))
           fail(label + " must be a public instance method", pos);
+        required = matchTypeParams(actual, required, label, pos);
+        linkTraitBounds(actual, trait.methods.get(key)!, ctx.importedTypes.has(name), label, pos, ctx);
         if (actual.params.length !== required.params.length ||
             actual.params.some((p, i) => {
               const q = required.params[i]!;

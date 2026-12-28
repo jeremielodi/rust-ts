@@ -175,7 +175,7 @@ export interface WsServer {
 }
 
 const SUPPORTED = "supported: app.use(middleware), app.get/post/put/patch/delete(path, ...middleware, handler), app.use(\"/api\", router) and a final app.listen(port)";
-const DECLARATIONS = new Set(["FnDecl", "InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl"]);
+const DECLARATIONS = new Set(["FnDecl", "InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl", "KindDecl"]);
 
 /**
  * Validates the Express calls and moves each route handler into a function. With a

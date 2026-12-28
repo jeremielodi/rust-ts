@@ -76,7 +76,7 @@ function resolveRelative(from: string, spec: string): string | undefined {
 
 /** A file that runs something: statements at the top level or a main function, not only declarations or tests. */
 function runs(program: Program): boolean {
-  const declarations = new Set(["FnDecl", "LetDecl", "InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl"]);
+  const declarations = new Set(["FnDecl", "LetDecl", "InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl", "KindDecl"]);
   return program.body.some(s => !declarations.has(s.kind) || (s.kind === "FnDecl" && s.name === "main" && !s.testName));
 }
 

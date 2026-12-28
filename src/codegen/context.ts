@@ -13,6 +13,8 @@ export interface ParamInfo {
   mode?: "ref" | "mut" | "owned";
   name: string;
   ty: Ty;
+  /** `f: (a: A) => B` as declared, once A is known: Rust still passes `&A` to the callback. */
+  genericFn?: Ty;
   /** `...xs: int[]`: the call gives the remaining arguments in an array (arraySpread.ts). */
   rest?: boolean;
   /** The mode is fixed: the parameter of an async generator moves into its body (asyncStreams.ts). */
@@ -20,6 +22,8 @@ export interface ParamInfo {
 }
 
 export interface FnSig {
+  /** The declared signature that this one specializes: both share their inferred bounds. */
+  origin?: FnSig;
   async?: boolean;
   typeParams?: TypeParam[];
   params: ParamInfo[];
@@ -44,6 +48,10 @@ export interface FieldInfo {
 
 /** Field interface (→ struct) or class (→ struct + impl). */
 export interface TypeInfo {
+  /** A kind: its type, with this["T"] as argument (kinds.ts). */
+  kindBody?: Ty;
+  /** The Rust path of a kind parameter in scope: `Self::F`, `M::F`. */
+  kindPath?: string;
   abstractBase?: boolean;
   operators?: import("./operators.js").OperatorMethods;
   implementedTypes?: Map<string, Ty>;

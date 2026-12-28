@@ -48,6 +48,8 @@ import { emitUploadStatics, uploadParams } from "./expressMulter.js";
 import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMethods.js";
 import { readPattern, unusedPattern } from "./patterns.js";
 import { discoverLending, emitLentLet, emitLentReturn, lentLet, lentLoop, lentReturnType, lentType } from "./lending.js";
+import { checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding } from "./kinds.js";
+import { refuseGenericObjects } from "./genericMethods.js";
 import { declareRestStructs, isRestStruct } from "./restStructs.js";
 import { isOptionalCall } from "./optionalChain.js";
 import { isQueryInterface } from "../destructuring.js";
@@ -125,7 +127,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   };
   for (const s of program.body) {
     const lead = giveTrailing(s.comments);
-    if (s.kind !== "FnDecl" && s.kind !== "InterfaceDecl" && s.kind !== "ClassDecl" && s.kind !== "EnumDecl" && s.kind !== "UnionDecl") {
+    if (s.kind !== "FnDecl" && s.kind !== "InterfaceDecl" && s.kind !== "ClassDecl" && s.kind !== "EnumDecl" && s.kind !== "UnionDecl" && s.kind !== "KindDecl") {
       s.comments = lead;
       topLevel.push(s);
       prevStmt = s;
@@ -137,6 +139,8 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
       enterGenerics(s.typeParams, ctx);
       items.push(emitFunction(s, ctx, lead));
       leaveGenerics(s.typeParams, ctx);
+    } else if (s.kind === "KindDecl") {
+      items.push(emitKind(s, program, ctx, lead));
     } else if (s.kind === "InterfaceDecl") {
       items.push(emitInterface(s, ctx, lead));
     } else if (s.kind === "EnumDecl") {
@@ -242,6 +246,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       });
     }
   }
+  declareKinds(program, ctx);
   const names = ctx.types;
   const sigOf = (params: FnDecl["params"], ret: FnDecl["returnType"]): FnSig => {
     ctx.pushScope();
@@ -325,8 +330,6 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
         if (info.methods.has(m.name)) fail(`method \`${m.name}\` is declared twice`, m.pos);
         if (m.typeParams && m.isStatic && info.typeParams)
           fail("a static generic method on a generic class is not supported yet", m.pos, "use a generic function or an instance method");
-        if (m.typeParams && [...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name)))
-          fail("a generic method cannot implement a non-generic interface method", m.pos);
         enterGenerics(m.typeParams, ctx);
         info.methods.set(m.name, { ...sigOf(m.params, m.returnType), typeParams: m.typeParams,
           ...(info.isTrait && m.body && { hasDefault: true }),
@@ -348,7 +351,9 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
     if (s.kind === "UnionDecl") ctx.types.get(s.name)!.unionInfo = unionInfo(s, ctx);
   }
   markRecursiveLinks(program, ctx);
+  checkKinds(program, ctx);
   checkTraits(program, ctx);
+  refuseGenericObjects(program, ctx);
   collectBlankets(program, ctx);
   discoverAllOperators(program, ctx);
   discoverOperatorInterfaces(program, ctx);
@@ -1207,6 +1212,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
     case "UnionDecl":
     case "ClassDecl":
     case "InterfaceDecl":
+    case "KindDecl":
       fail("nested declarations are not supported", s.pos, "declare it at file level");
   }
 }
@@ -1952,6 +1958,10 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
     out.indent();
     const projected = s.typeParams?.map(p => {
       if (!p.associated) return ty(p.name);
+      if (p.kind) {
+        out.line(`type ${p.name}<${kindArgument(s.typeParams)}>;`);
+        return { ...ty(p.name), path: "Self::" + p.name };
+      }
       out.line("type " + p.name + (p.lends ? "<'a> where Self: 'a" : "") + (p.bounds ? ": " + boundText(p).join(" + ") : "") + ";");
       return ty("Self::" + p.name);
     });
@@ -2017,7 +2027,8 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
     out.indent();
     impl.associated?.forEach((name, i) => {
       const lent = impl.lent?.[i];
-      if (name && lent) out.line(`type ${name}<'a> = ${lentType(impl.args[i]!, lent, ctx.uses)}${s.typeParams ? " where Self: 'a" : ""};`);
+      if (name && isKindTy(impl.args[i]!)) out.line(kindBinding(name, impl.args[i]!, s.typeParams, ctx));
+      else if (name && lent) out.line(`type ${name}<'a> = ${lentType(impl.args[i]!, lent, ctx.uses)}${s.typeParams ? " where Self: 'a" : ""};`);
       else if (name) out.line(`type ${name} = ${renderType(impl.args[i]!, ctx.uses)};`);
     });
     for (const m of s.methods) {
@@ -2031,18 +2042,18 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   return out.lines;
 }
 
-function methodHeader(head: string, info: TypeInfo, sig: FnSig, out: Out, ctx: Ctx): void {
+function methodHeader(head: string, info: TypeInfo, sig: FnSig, out: Out, ctx: Ctx, end = " {"): void {
   const header = out.lines.length;
-  out.line(head + " {");
+  out.line(head + end);
   if (!info.typeParams && !sig.typeParams) return;
   beginBounds(sig, info.typeParams, ctx);
   beginBounds(sig, sig.typeParams, ctx);
   ctx.genericHeaders.push(() => {
     const clauses: string[] = [];
-    for (const [name, bounds] of ctx.inferredBounds.get(sig) ?? []) {
+    for (const [name, bounds] of ctx.inferredBounds.get(sig.origin ?? sig) ?? []) {
       if (bounds.size) clauses.push(name + ": " + [...bounds].join(" + "));
     }
-    if (clauses.length) out.lines[header] = "    " + head + " where " + clauses.join(", ") + " {";
+    if (clauses.length) out.lines[header] = "    " + head + " where " + clauses.join(", ") + end;
   });
 }
 
@@ -2064,7 +2075,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   const method = dispose ? "drop" : display ? "__rust_ts_display" :
     m.name === "default" && info.standard?.factory ? "__rust_ts_default" : rustName(m.name);
   const head = `${vis}${asyncPrefix(mi)}fn ${method}${genericList(m.typeParams, true)}(${[...self, ...params].join(", ")})${retCode}`;
-  if (info.isTrait && !m.body) out.line(head + ";");
+  if (info.isTrait && !m.body) methodHeader(head, info, mi, out, ctx, ";");
   else {
     methodHeader(head, info, mi, out, ctx);
     enterMethod(mi, ctx);

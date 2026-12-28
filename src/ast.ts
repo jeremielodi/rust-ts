@@ -299,6 +299,7 @@ export type Stmt =
   | FnDecl
   | LetDecl
   | InterfaceDecl
+  | KindDecl
   | ClassDecl
   | ReturnStmt
   | ThrowStmt
@@ -400,6 +401,8 @@ export interface Program {
 
 export interface TypeParam {
   name: string;
+  /** `F extends Kind`: stands for a type constructor (codegen/kinds.ts). */
+  kind?: boolean;
   associated?: boolean;
   /** `@lends Item`: the implementations return a borrow of themselves (codegen/lending.ts). */
   lends?: boolean;
@@ -490,6 +493,17 @@ export interface MethodDecl extends Commented {
   isPrivate: boolean;
   /** `async findAll(): Promise<T> { ... }`, or a route handler of a controller class (asyncMethods.ts). */
   async?: boolean;
+  pos: number;
+}
+
+/** `interface ListOf extends Kind { readonly type: this["T"][]; }` → `type ListOf<T> = Vec<T>;` (codegen/kinds.ts). */
+export interface KindDecl extends Commented {
+  kind: "KindDecl";
+  name: string;
+  typeParams?: TypeParam[];
+  /** The type, where `this["T"]` is a TypeRef of that name. */
+  type: TypeNode;
+  exported: boolean;
   pos: number;
 }
 

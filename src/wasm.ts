@@ -11,7 +11,7 @@ export function wasmBindings(program: Program) {
   const methods: string[] = [];
   for (const fn of program.body) {
     if (fn.kind !== "FnDecl") {
-      if (["InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl"].includes(fn.kind)) continue;
+      if (["InterfaceDecl", "ClassDecl", "EnumDecl", "UnionDecl", "KindDecl"].includes(fn.kind)) continue;
       throw new Error("WebAssembly does not run top-level statements");
     }
     if (fn.name === "main") throw new Error("WebAssembly libraries cannot have a main function");

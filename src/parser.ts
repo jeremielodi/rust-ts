@@ -3,7 +3,7 @@ import { parseSync, rawTransferSupported, type Comment as OxcComment } from "oxc
 import { dirname, resolve } from "node:path";
 import type * as O from "oxc-parser";
 import type {
-  ArrowExpr, Binding, BindingPattern, Block, ClassDecl, Commented, Contract, EnumDecl, EnumMember, Expr, FieldDecl, InterfaceDecl, SwitchCase, SwitchStmt, UnionDecl, UnionMember,
+  ArrowExpr, Binding, BindingPattern, Block, ClassDecl, Commented, Contract, EnumDecl, EnumMember, Expr, FieldDecl, InterfaceDecl, KindDecl, TypeParam, SwitchCase, SwitchStmt, UnionDecl, UnionMember,
   LetDecl, Literal, MatchArm, MatchExpr, MethodDecl, ObjectExpr, ObjectSpreadExpr, Param, Pattern, Program, Stmt, TypeNode,
 } from "./ast.js";
 import { CompileError } from "./diagnostics.js";
@@ -54,6 +54,15 @@ export function hasTests(source: string, file: string): boolean {
   if (errors.length && !program.body.length && /(?:^|[;}])\s*test\s*\(/m.test(source)) return true;
   return !bindsTest(program.body) && program.body.some(isTest);
 }
+/** `interface Kind`, or an import of that name. */
+function declaresKind(body: O.Program["body"]): boolean {
+  return body.some(s => {
+    if (s.type === "ImportDeclaration") return s.specifiers.some(b => b.local.name === "Kind");
+    const d = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+    return !!d && "id" in d && d.id?.type === "Identifier" && d.id.name === "Kind";
+  });
+}
+
 type FunctionLike = O.Function | O.TSMethodSignature | O.ArrowFunctionExpression;
 const binary = new Set(["+", "-", "*", "/", "%", "==", "!=", "===", "!==", "<", ">", "<=", ">=", "&&", "||", "??", "in"]);
 const assignments = new Set(["=", "+=", "-=", "*=", "/=", "%="]);
@@ -82,6 +91,10 @@ function returnType(t?: TypeNode): TypeNode | undefined {
 
 /** The SQL value aliases of the file being lowered (sqlUnion.ts). */
 let sqlAliases = new Set<string>();
+/** The file declares its own Kind, which is not the one of the prelude (codegen/kinds.ts). */
+let ownKind = false;
+/** The type of a kind is being read. */
+let inKind = false;
 /** The file imports pg: its unions of primitive types are SQL values. */
 let sqlEnabled = false;
 
@@ -147,12 +160,23 @@ function typeNode(n: O.TSType): TypeNode {
         return { kind: "TypeRef", name: INDEX_TYPE, args: [{ kind: "TypeRef", name: "string", args: [], pos }, typeNode(index.typeAnnotation.typeAnnotation)], pos };
       return fail(n, "an object type must be declared with a name", "declare an interface, or a union: type Shape = { ... } | { ... };");
     }
+    case "TSIndexedAccessType":
+      // this["T"]: the argument of a kind (codegen/kinds.ts).
+      if (n.objectType.type === "TSThisType" && n.indexType.type === "TSLiteralType" && n.indexType.literal.type === "Literal" &&
+          n.indexType.literal.value === "T") {
+        if (!inKind) fail(n, 'this["T"] is the argument of a kind', 'interface ListOf extends Kind { readonly type: this["T"][]; }');
+        return { kind: "TypeRef", name: KIND_ARGUMENT, args: [], pos };
+      }
+      return unsupported(n);
     default: return unsupported(n);
   }
 }
 
 /** The name of an index signature type, { [key: string]: T }: its arguments are string and T. */
 export const INDEX_TYPE = "{ [key: string]: T }";
+
+/** The argument of a kind, as its declaration writes it (codegen/kinds.ts). */
+export const KIND_ARGUMENT = 'this["T"]';
 
 const PRIMITIVES = new Set(["number", "int", "long", "short", "byte", "float", "double", "boolean", "bool", "char", "string"]);
 
@@ -213,7 +237,7 @@ function annotation(a?: O.TSTypeAnnotation | null): TypeNode | undefined {
 function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
   if (!list) return {};
   const names = new Set<string>();
-  const typeParams = list.params.map(p => {
+  const typeParams = list.params.map((p): TypeParam => {
     const name = p.name.name;
     if (names.has(name)) fail(p, "duplicate type parameter " + name);
     names.add(name);
@@ -229,6 +253,10 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
       boundTypes.push(bound.typeArguments ? typeNode(bound) : undefined);
     }
     if (p.constraint) addBound(p.constraint);
+    if (bounds.has("Kind") && !ownKind) {
+      if (bounds.size > 1) fail(p, "a kind parameter has no other bound", name + " extends Kind");
+      return { name, pos: p.start, kind: true };
+    }
     return { name, pos: p.start, ...(bounds.size && { bounds: [...bounds] }),
       ...(boundTypes.some(Boolean) && { boundTypes }) };
   });
@@ -237,8 +265,8 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
 
 function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsync = false,
   patterns?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
-  if (n.typeParameters && n.type !== "FunctionDeclaration" && n.type !== "FunctionExpression")
-    fail(n, "declare type parameters on a function, class or class method");
+  if (n.typeParameters && n.type === "ArrowFunctionExpression")
+    fail(n, "declare type parameters on a function, class or method");
   // Async arrows and methods are checked by the code generator: only route handlers and methods may be async.
   // `async function*` declarations are async generators (asyncStreams.ts).
   if ("async" in n && n.generator && n.type !== "FunctionDeclaration")
@@ -303,6 +331,7 @@ class Lowering {
     const reexports: NonNullable<Program["reexports"]> = [];
     const localExports: O.ExportSpecifier[] = [];
     sqlEnabled = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "pg");
+    ownKind = declaresKind(n.body);
     sqlAliases = sqlEnabled ? sqlValueAliases(n.body) : new Set();
     const isReexport = (s: Statement) => (s.type === "ExportNamedDeclaration" && !s.declaration) || s.type === "ExportAllDeclaration";
     for (const s of n.body) {
@@ -465,7 +494,7 @@ class Lowering {
       case "ExportNamedDeclaration": {
         if (!s.declaration) return unsupported(s);
         const decl = this.lowerStatement(s.declaration);
-        if (decl.kind !== "FnDecl" && decl.kind !== "ClassDecl" && decl.kind !== "InterfaceDecl" && decl.kind !== "EnumDecl" && decl.kind !== "UnionDecl" &&
+        if (decl.kind !== "FnDecl" && decl.kind !== "ClassDecl" && decl.kind !== "InterfaceDecl" && decl.kind !== "EnumDecl" && decl.kind !== "UnionDecl" && decl.kind !== "KindDecl" &&
             decl.kind !== "LetDecl")
           fail(s, "export can only precede function, interface, class, enum, type or const");
         if (decl.kind === "LetDecl" && (decl.mutable || decl.pattern)) fail(s, "export a value with export const name = ...");
@@ -640,11 +669,28 @@ class Lowering {
     return { ...decl, name: "ExpressRequest", expressRequest: true, comments: [...comments ?? [], ...decl.comments ?? []], pos: n.start };
   }
 
-  private structure(s: O.Class | O.TSInterfaceDeclaration): ClassDecl | InterfaceDecl {
+  /** `interface ListOf extends Kind { readonly type: this["T"][]; }` (codegen/kinds.ts). */
+  private kindDecl(s: O.TSInterfaceDeclaration): KindDecl {
+    const [m] = s.body.body;
+    if (s.body.body.length !== 1 || m?.type !== "TSPropertySignature" || m.computed || m.optional || !m.typeAnnotation || named(m.key) !== "type")
+      fail(s, "a kind declares its type only", 'interface ListOf extends Kind { readonly type: this["T"][]; }');
+    const params = generics(s.typeParameters);
+    for (const p of params.typeParams ?? []) if (p.kind || p.bounds) fail(s, "the type parameters of a kind have no bound");
+    inKind = true;
+    try {
+      return { kind: "KindDecl", name: s.id.name, ...params, type: typeNode(m.typeAnnotation.typeAnnotation), exported: false, pos: s.start };
+    } finally {
+      inKind = false;
+    }
+  }
+
+  private structure(s: O.Class | O.TSInterfaceDeclaration): ClassDecl | InterfaceDecl | KindDecl {
     if (s.declare) return unsupported(s);
     const abstract = s.type !== "TSInterfaceDeclaration" && s.abstract;
     let base: string | undefined;
     if (s.type === "TSInterfaceDeclaration") {
+      const [parent] = s.extends;
+      if (parent?.expression.type === "Identifier" && parent.expression.name === "Kind" && !ownKind && s.extends.length === 1) return this.kindDecl(s);
       if (s.extends.length) fail(s, "extends is not supported on an interface");
     } else {
       if (s.superClass) {
@@ -730,6 +776,11 @@ class Lowering {
     }
     if (s.type === "TSInterfaceDeclaration") {
       const params = generics(s.typeParameters);
+      // Rust has no parameter for a kind: it is an associated type of the trait.
+      for (const p of params.typeParams ?? []) if (p.kind) {
+        if (!methods.length) fail(s, "a kind parameter requires an interface of methods");
+        p.associated = true;
+      }
       return { kind: "InterfaceDecl", ...common, ...params };
     }
     const traits = (s.implements ?? []).map(t => {
@@ -737,6 +788,9 @@ class Lowering {
       return { kind: "TypeRef" as const, name: t.expression.name, args: t.typeArguments?.params.map(typeNode) ?? [], pos: t.start };
     });
     if (base) traits.unshift({ kind: "TypeRef", name: base, args: s.superTypeArguments?.params.map(typeNode) ?? [], pos: s.start });
+    if (s.typeParameters?.params.some(p => p.constraint?.type === "TSTypeReference" && p.constraint.typeName.type === "Identifier" &&
+        p.constraint.typeName.name === "Kind") && !ownKind)
+      fail(s, "a kind parameter belongs to an interface, a function or a method", "class Lists implements Family<ListOf> { ... }");
     return { kind: "ClassDecl", ...common, ...generics(s.typeParameters), ctor, implements: traits, ...(base && { base }) };
   }
 
