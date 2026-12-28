@@ -299,7 +299,11 @@ native("reuses verified dev builds and invalidates changed inputs, profiles and 
     expect(run("--dev")).toEqual({ code: 0, out: "1\n" });
     writeFileSync(dep, "export function value(): int { ensures(result => result > 0); return -1; }");
     expect(run("--dev").out).toContain("postcondition violated");
-    expect(run()).toEqual({ code: 0, out: "-1\n" });
+    expect(run().out).toContain("postcondition violated");
+    // Only the dev profile checks integer overflow, so the two binaries must differ.
+    writeFileSync(dep, "export function value(): int { let n = 2147483647; for (let i = 0; i < 1; i++) n += 1; return n; }");
+    expect(run("--dev").out).toContain("attempt to add with overflow");
+    expect(run()).toEqual({ code: 0, out: "-2147483648\n" });
   });
 }, 60000);
 
