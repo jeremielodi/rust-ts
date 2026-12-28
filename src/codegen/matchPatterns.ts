@@ -7,6 +7,7 @@
 // no arm comes after one that already matches it, and the arms without a guard cover every case.
 
 import type { Expr, Literal, MatchArm, MatchExpr, Pattern } from "../ast.js";
+import { integer } from "../patternInteger.js";
 import { fail, type Ctx } from "./context.js";
 import { BOOL, UNKNOWN, isCopy, isFloat, isInt, isKnown, isNumeric, isString, renderType, type Ty } from "./types.js";
 
@@ -45,13 +46,6 @@ function covers(a: Pattern | undefined, b: Pattern | undefined): boolean {
   if (a.kind === "LiteralPattern") return b.kind === "LiteralPattern" && a.literal.value === b.literal.value;
   if (a.kind === "ListPattern" || a.kind === "ShapePattern") return false;
   return b.kind === "VariantPattern" && a.variant === b.variant && covers(a.inner, b.inner);
-}
-
-export function integer(lit: Literal): bigint {
-  const raw = lit.raw.replaceAll("_", "");
-  if (lit.litKind !== "number" || !/^-?(?:\d+|0x[\da-f]+|0o[0-7]+|0b[01]+)$/i.test(raw))
-    fail("range and integer alternatives require integer literals", lit.pos);
-  return raw.startsWith("-") ? -BigInt(raw.slice(1)) : BigInt(raw);
 }
 
 /** The smallest and the largest value of an integer type. */

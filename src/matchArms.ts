@@ -17,6 +17,7 @@ import { checkNames, guardedLike, likeShape, nameShape } from "./likeArms.js";
 
 /** What the parser lends to this module. */
 export interface ArmLowering {
+  constant(name: string, pos: number): Literal;
   expr(e: O.Expression): Expr;
   block(b: O.BlockStatement): Block;
   literal(l: Extract<O.Expression, { type: "Literal" }>): Literal;
@@ -33,12 +34,13 @@ const HINT = "Some: [when(n => n > 0, n => ...), n => ...], or Ok: { Some: (x) =
 
 /** Integer bounds are kept as source text, including the sign and all 128 bits. */
 function listLiteral(value: O.Expression, lower: ArmLowering): Literal {
+  if (value.type === "Identifier") return lower.constant(value.name, value.start);
   if (value.type === "Literal") return lower.literal(value);
   if (value.type === "UnaryExpression" && value.operator === "-" && value.argument.type === "Literal") {
     const lit = lower.literal(value.argument);
     if (lit.litKind === "number") return { ...lit, value: -Number(lit.value), raw: "-" + lit.raw, pos: value.start };
   }
-  return fail(value, "a match pattern requires literal values");
+  return fail(value, "a match pattern requires literal values or a preceding const");
 }
 
 function isGuard(arg: O.CallExpression["arguments"][number] | undefined): boolean {

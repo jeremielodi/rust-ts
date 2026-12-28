@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 // Step 16: discriminated unions → Rust enums with data, narrowed by switch and if.
 
 import { readFileSync } from "node:fs";
@@ -238,4 +239,115 @@ const events: Event[] = [{ type: "key", key: "b" }, { type: "quit" }, { type: "c
 console.log(firstClick(events));`);
     expect(r).toMatchObject({ stdout: "a\n1\nskip b\n7\n", code: 0, warnings: "" });
   });
+});
+
+describe("tag guards and loops", () => {
+  const source = readFileSync("examples/unionGuards.ts", "utf8");
+  it("emits let else and while let", () => {
+    const code = rust(source);
+    expect(code).toContain("let Step::More { count } = s else {");
+    expect(code).toContain("while let Step::More");
+  });
+  native("rechecks the tag after reassignment and continue", () => {
+    expect(compileAndRun(source)).toMatchObject({ code: 0, stdout: "3 -1 -1 8 3 8 10\n", warnings: "" });
+  });
+});
+
+native("narrows a named member until the next assignment", () => {
+  const run = compileAndRun(`
+    interface Item { kind: "item"; label: string }
+    type State = Item | { kind: "done" } | { kind: "empty" };
+    function label(s: State): string {
+      if (s.kind !== "item") return "none";
+      else return s.label;
+    }
+    function consume(n: int): void {
+      let s: State = { kind: "item", label: "ok" };
+      while (s.kind === "item") {
+        console.log(s.label);
+        s = { kind: "done" };
+      }
+      console.log(label(s), n);
+    }
+    console.log(label({ kind: "item", label: "hello" }), label({ kind: "empty" }));
+    consume(1);
+  `);
+  expect(run.rust).toContain("if let State::Item");
+  expect(run).toMatchObject({ code: 0, warnings: "", stdout: "hello none\nok\nnone 1\n" });
+});
+
+native("scopes tag guards to the current iteration", () => {
+  const run = compileAndRun(SHAPE + `
+    function sum(shapes: Shape[]): double {
+      let total = 0.0;
+      for (const s of shapes) {
+        if ("circle" !== s.kind) continue;
+        if (s.radius < 0) break;
+        total += s.radius;
+      }
+      return total;
+    }
+    const shapes: Shape[] = [{ kind: "dot" }, { kind: "circle", radius: 3 }, { kind: "circle", radius: -1 }, { kind: "circle", radius: 9 }];
+    console.log(sum(shapes));
+  `);
+  expect(run.rust).toContain("let Shape::Circle");
+  expect(run).toMatchObject({ code: 0, warnings: "", stdout: "3\n" });
+});
+
+it("does not select one of two possible remaining variants", () => {
+  expect(() => rust(SHAPE + 'function f(s: Shape): double { if (s.kind === "dot") return 0; return s.radius; }')).toThrow(/before narrowing/);
+});
+
+native("short-circuits tag conditions in expressions, guards and loops", () => {
+  const run = compileAndRun(`
+    type Job = { kind: "work"; n: int } | { kind: "end" } | { kind: "paused" };
+    function positive(j: Job): boolean { return j.kind === "work" && j.n > 0; }
+    function check(n: int): boolean { console.log(n); return n < 5; }
+    function pick(j: Job): int {
+      if (j.kind !== "work" || j.n <= 0) return -1;
+      return j.n;
+    }
+    function show(j: Job): void {
+      if (j.kind === "work" && j.n > 0 && check(j.n)) console.log(j.n);
+      else console.log("skip");
+    }
+    function drain(start: int): int {
+      let j: Job = { kind: "work", n: start };
+      let k = 0;
+      while (j.kind === "work" && j.n > 1) {
+        k += j.n;
+        j = { kind: "work", n: j.n - 1 };
+      }
+      return k;
+    }
+    const jobs: Job[] = [{ kind: "end" }, { kind: "work", n: 0 }, { kind: "work", n: 3 }, { kind: "paused" }];
+    for (const j of jobs) { console.log(positive(j), pick(j)); show(j); }
+    console.log(drain(3));
+  `);
+  expect(run).toMatchObject({ code: 0, warnings: "", stdout: "false -1\nskip\nfalse -1\nskip\ntrue 3\n3\n3\nfalse -1\nskip\n5\n" });
+});
+
+native("uses fresh fields after replacing a narrowed union", () => {
+  const file = "examples/unionUpdates.ts";
+  const run = compileAndRun(readFileSync(file, "utf8"));
+  const expected = execFileSync(process.execPath, ["--import", "tsx", file], { encoding: "utf8" }).replaceAll("\r\n", "\n");
+  expect(expected).toBe("8\nnew\n3 4 -1\n");
+  expect(run).toMatchObject({ code: 0, warnings: "", stdout: expected });
+});
+
+it("rejects fields from the previous variant after assignment", () => {
+  expect(() => rust(SHAPE + `
+    function f(): double {
+      let s: Shape = { kind: "circle", radius: 1 };
+      if (s.kind === "circle") {
+        s = { kind: "rect", width: 2, height: 3 };
+        return s.radius;
+      }
+      return 0;
+    }
+  `)).toThrow(/radius/);
+});
+
+it("checks the type of the condition after narrowing", () => {
+  expect(() => rust(SHAPE + 'function f(s: Shape): boolean { return s.kind === "circle" && s.radius; }')).toThrow(/boolean/);
 });

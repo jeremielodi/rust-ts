@@ -84,7 +84,7 @@ function parsed(path: string): { source: string; program: Program } {
   const source = readFileSync(path, "utf8");
   try {
     // A module with a Rust twin: its signatures only (rustTwins.ts).
-    return { source, program: parse(readTwin(path) ? twinSignatures(source, path) : source, path) };
+    return { source, program: parse(readTwin(path) ? twinSignatures(source, path) : source, path, true) };
   } catch (error) {
     if (error instanceof CompileError) error.location ??= { file: path, source };
     throw error;

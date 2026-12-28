@@ -286,7 +286,7 @@ export type Shape = { pos: number; binding?: string } & (
   | { test: "range"; first: Literal; last: Literal }
   /** `oneOf(["a", "b"])` */
   | { test: "choice"; options: Shape[] }
-  | { test: "list"; items: Shape[]; rest?: { binding?: string };
+  | { test: "list"; items: Shape[]; rest?: { index: number; binding?: string };
       /** `([a, b]) =>` where the pattern has `_`: names the parts of a tuple, or of an array of a fixed size. */
       named?: boolean }
   | { test: "fields"; fields: { key: string; shape: Shape }[] });
@@ -476,6 +476,7 @@ export type BindingPattern =
       rest?: Binding };
 
 export interface LetDecl extends Commented {
+  patternConstant?: boolean;
   /** Temporary for an object rest on a possible Express request body. */
   restBody?: boolean;
   using?: boolean;

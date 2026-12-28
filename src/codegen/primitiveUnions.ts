@@ -10,11 +10,11 @@
 // The union is a tagged union whose tag is `typeof` (unions.ts narrows it as it narrows `s.kind`),
 // and it prints its value as JavaScript does (impl Display).
 import type { Expr, IfStmt, Stmt, UnionDecl } from "../ast.js";
-import { fail, forEachExpr, variantName, type Ctx, type Narrowing, type UnionInfo, type VariantInfo } from "./context.js";
+import { fail, forEachExpr, variantName, type Ctx, type UnionInfo, type VariantInfo } from "./context.js";
 import { emitOwned, inferType } from "./expr.js";
 import type { Out } from "./stmt.js";
 import { isCopy, isKnown, isNumeric, renderType, resolveType, ty, type Ty } from "./types.js";
-import { narrowArm, subjectCode, tagTest, typeNarrowing, withNarrowing, writesTo } from "./unions.js";
+import { narrowArm, subjectCode, tagTest, withNarrowing, writesTo } from "./unions.js";
 
 /** The tag of a union of primitives: what `typeof` gives. */
 export const TYPEOF_TAG = "typeof";
@@ -84,17 +84,8 @@ function branchVariants(test: TypeofTest): { then?: VariantInfo; else?: VariantI
   return test.negated ? { then: other, else: test.variant } : { then: test.variant, else: other };
 }
 
-/** For the ownership pass: the types of the narrowed variable in each branch. */
-export function typeofBranches(e: Expr, ctx: Ctx): { then?: Narrowing; else?: Narrowing } | undefined {
-  const test = typeofTest(e, ctx);
-  if (!test) return undefined;
-  const { then, else: other } = branchVariants(test);
-  const narrow = (v?: VariantInfo) => v && typeNarrowing(test.access.object, test.access, v, ctx);
-  return { then: narrow(then), else: narrow(other) };
-}
-
 /** Leaves the statements that follow: return, throw, break or continue on every path. */
-function leaves(s: Stmt): boolean {
+export function leaves(s: Stmt): boolean {
   if (s.kind === "ReturnStmt" || s.kind === "ThrowStmt" || s.kind === "LoopControl") return true;
   if (s.kind === "Block") return !!s.body.length && leaves(s.body.at(-1)!);
   if (s.kind === "IfStmt") return !!s.else && leaves(s.then) && leaves(s.else);

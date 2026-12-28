@@ -63,6 +63,15 @@ function optionTest(e: Expr, inner: Ty, ctx: Ctx, negated: boolean): string {
   return `${isString(inner) ? code + ".as_deref()" : code}.${negated ? "is_none_or" : "is_some_and"}(|${p}| ${test})`;
 }
 
+export function emitTagGuard(e: Expr, ctx: Ctx): string {
+  // The comparison of the tag is already consumed. Check the remaining operand
+  // as a condition in the scope where its payload fields are available.
+  const t = inferType(e, ctx);
+  if (isKnown(t) && t.name !== "bool" && !isTruthyCondition(e, ctx))
+    fail("the condition after a tag comparison must be a boolean", e.pos);
+  return emitCondition(e, ctx);
+}
+
 /**
  * The code of a condition: an optional value tested as JavaScript does, `!`, `&&` and `||`
  * over such tests, or a boolean.

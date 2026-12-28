@@ -129,7 +129,8 @@ function staticNameOf(decl: LetDecl, taken: Set<string>, literal = false): strin
     : init?.kind === "NewExpr" && !init.className.includes(".") ? init.className : "default";
   let name = rustName(base).replace(/^r#/, "").toUpperCase();
   // const MAX_SIZE = compute(): the static cannot share the name of the reference that reads it.
-  if (!literal && name === rustName(decl.name)) name += "_STATIC";
+  // A local pattern constant can shadow a module const in TS. Rust would parse let K as a pattern.
+  if ((!literal || decl.patternConstant) && name === rustName(decl.name)) name += "_STATIC";
   while (taken.has(name)) name += "_";
   taken.add(name);
   return name;
@@ -163,7 +164,7 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
   // The constants read by the initializers of other constants, from the last one up.
   const chosen = new Set<LetDecl>();
   for (const decl of [...tops].reverse()) {
-    if (!library && !decl.exported && !read.has(decl.name)) continue;
+    if (!library && !decl.exported && !decl.patternConstant && !read.has(decl.name)) continue;
     chosen.add(decl);
     if (decl.init) for (const name of names([{ kind: "ExprStmt", expr: decl.init, pos: decl.pos }])) read.add(name);
   }
@@ -236,7 +237,7 @@ export function emitConstantAliases(block: Block | Stmt[], out: Out, ctx: Ctx): 
   if (!constants.size) return;
   const stmts = Array.isArray(block) ? block : block.body;
   const own = declared(stmts);
-  const read = names(stmts);
+  const read = names(stmts.filter(s => !isConstantDecl(s, ctx)));
   // main starts with the constants declared beside it, in their order, as Node.js creates them before calling it.
   if (ctx.currentFn === "main") {
     for (const c of constants.values()) {
@@ -262,7 +263,8 @@ export function noteTopLevel(list: Stmt[], ctx: Ctx): void {
   list.forEach((s, i) => {
     const c = s.kind === "LetDecl" ? registry(ctx).get(s.name) : undefined;
     if (s.kind !== "LetDecl" || c?.decl !== s || c.comments) return;
-    if (names(list.slice(i + 1)).has(s.name)) readAfter.add(s);
+    // Other statics read their dependencies in their own initializers, outside main.
+    if (names(list.slice(i + 1).filter(next => !isConstantDecl(next, ctx))).has(s.name)) readAfter.add(s);
     // Its comments go with its static.
     c.comments = [...s.comments ?? [], ...s.after ?? []];
     s.comments = s.after = undefined;
@@ -301,6 +303,7 @@ export function emitConstantStatics(ctx: Ctx): string[] {
     const init = regexConstant(decl.init!, ctx) ?? withConstants(ctx, () => emitOwned(decl.init!, ctx, c.ty), new Set(others.map(o => o.name)));
     const vis = decl.exported ? "pub(crate) " : "";
     const type = renderType(c.ty, ctx.uses);
+    if (decl.patternConstant) lines.push("#[allow(dead_code)]");
     if (c.literal && isString(c.ty) && decl.init!.kind === "Literal") {
       // new RegExp(`^(${UUID})$`) compiled once: only the compiler read UUID (constantText.ts).
       if (readAtCompileTime(decl)) lines.push("#[allow(dead_code)]");

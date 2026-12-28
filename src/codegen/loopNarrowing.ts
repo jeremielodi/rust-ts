@@ -10,6 +10,7 @@ import type { Expr, LoopStmt, Stmt } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { forEachNode } from "./lending.js";
 import { binding, narrowed, noneTest } from "./optional.js";
+import { narrowArm, subjectCode, tagBranches, writesTo } from "./unions.js";
 import { isCopy } from "./types.js";
 
 const andChain = (e: Expr): Expr[] => e.kind === "BinaryExpr" && e.op === "&&" ? [...andChain(e.left), e.right] : [e];
@@ -52,6 +53,26 @@ function ordered(list: Stmt[], name: string, later: boolean): boolean {
     later ||= reads(s, name);
   }
   return true;
+}
+
+/** Recheck the discriminant on every iteration. A final reassignment targets the union. */
+export function unionLoop(s: LoopStmt, ctx: Ctx) {
+  const test = s.test && tagBranches(s.test, ctx);
+  if (!test?.then || test.access.object.kind !== "Identifier") return;
+  const object = test.access.object;
+  const body: Stmt[] = [s.body];
+  if (s.update) body.push({ kind: "ExprStmt", expr: s.update, pos: s.pos });
+  if (test.guard) body.unshift({ kind: "ExprStmt", expr: test.guard, pos: test.guard.pos });
+  if (!reads(body, object.name)) return;
+  const changed = writes(body, object.name);
+  if (changed && !ordered(body, object.name, false)) return;
+  const mutable = writesTo(object, body, ctx);
+  const arm = narrowArm(test.access, test.then, body, mutable, ctx, changed);
+  const n = arm.narrowing;
+  const header = `while let ${arm.pattern} = ${subjectCode(object, mutable, ctx)}`;
+  return { header, guard: test.guard, narrowing: changed && n?.whole ? undefined : n, declare() {
+    if (changed && n?.whole) ctx.declare(object.name, { ...n.whole, outer: n.v });
+  } };
 }
 
 /** The header of the loop; `declare` gives x its value type in the body. */

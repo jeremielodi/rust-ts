@@ -10,8 +10,10 @@ const fits = (pattern, value) => {
   if (pattern === ANY) return true;
   if (Array.isArray(pattern)) {
     if (!Array.isArray(value)) return false;
-    const open = pattern.at(-1) === REST, size = pattern.length - (open ? 1 : 0);
-    return (open ? value.length >= size : value.length === size) && pattern.slice(0, size).every((p, i) => fits(p, value[i]));
+    const at = pattern.indexOf(REST);
+    if (at < 0) return pattern.length === value.length && pattern.every((p, i) => fits(p, value[i]));
+    const gap = value.length - pattern.length + 1;
+    return gap >= 0 && pattern.every((p, i) => i === at || fits(p, value[i < at ? i : i + gap - 1]));
   }
   if (pattern?.[TEST]) return pattern[TEST](value);
   if (pattern !== null && typeof pattern === "object") return value !== undefined && Object.entries(pattern).every(([key, p]) => fits(p, value[key]));

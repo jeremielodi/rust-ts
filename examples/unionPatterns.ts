@@ -20,10 +20,14 @@ interface Entry {
   line?: int;
 }
 
+const ESCAPE = 27;
+const DIGIT_START = 48;
+const DIGIT_END = DIGIT_START + 9;
+
 function describe(event: Event): string {
   return match(event, [
-    like({ kind: "key", code: 27 }, () => "escape"),
-    like({ kind: "key", code: range(48, 57) }, ({ code }) => `digit ${code - 48}`),
+    like({ kind: "key", code: ESCAPE }, () => "escape"),
+    like({ kind: "key", code: range(DIGIT_START, DIGIT_END) }, ({ code }) => `digit ${code - DIGIT_START}`),
     like({ kind: "key", shift: true }, ({ code }) => `shift + ${code}`),
     like({ kind: "key" }, ({ code }) => `key ${code}`),
     like({ kind: "click" }, when(({ x, y }) => x === y, ({ x }) => `diagonal ${x}`)),
@@ -43,7 +47,20 @@ function report(entry: Entry): string {
   ]);
 }
 
-export function classify(n: int): int {
+type Notice =
+  | { kind: "mail"; id: int; text: string }
+  | { kind: "sms"; text: string; id: int }
+  | { kind: "ping"; id: int };
+
+function summary(n: Notice): string {
+  return match(n, [
+    like({ id: 0 }, () => "draft"),
+    like({ kind: oneOf(["mail", "sms"]) }, ({ text }) => text),
+    like({}, ({ id }) => "ping " + id),
+  ]);
+}
+
+function classify(n: int): int {
   return match(n, [
     range(0, 9, when(x => x % 2 === 0, x => x * 10)),
     oneOf([3, 5], when(x => x === 3, () => 30)),
@@ -52,7 +69,9 @@ export function classify(n: int): int {
   ]);
 }
 
-function main(): void {
+export function main(): void {
+  console.log(summary({ kind: "mail", id: 0, text: "pending" }));
+  console.log(summary({ kind: "sms", id: 1, text: "hello" }), summary({ kind: "ping", id: 2 }));
   for (const n of [2, 3, 5, -7, 10]) console.log(classify(n));
   const events: Event[] = [
     { kind: "key", code: 27, shift: false },

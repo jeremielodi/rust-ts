@@ -16,7 +16,7 @@ export function compile(source: string, file?: string): string {
 /** The program (`rust`) and the runtime modules it declares, to write in rust_ts/ next to it. */
 export function compileProject(source: string, file?: string,
   options: { entryTestsOnly?: boolean; modulePath?: (source: string) => string } = {}) {
-  const program = parse(source, file);
+  const program = parse(source, file, true);
   if (program.imports?.length || program.namespaces?.length) {
     const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly, options.modulePath);
     // The modules in their own files (folders.ts) use the runtime as the entry does.

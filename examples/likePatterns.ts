@@ -66,7 +66,25 @@ function summary(order: Order): string {
   ]);
 }
 
+function ends(xs: int[]): int {
+  return match(xs, [
+    like([_, rest, 9], ([first]) => first),
+    like([rest, 8, 0], () => 80),
+    otherwise(() => -1),
+  ]);
+}
+
+function firstRow(grid: int[][]): int {
+  return match(grid, [
+    like([], () => -1),
+    like([[], rest], () => 0),
+    like([[_, rest], rest], ([[x, ...tail]]) => x + tail.length),
+  ]);
+}
+
 export function main(): void {
+  console.log(firstRow([]), firstRow([[]]), firstRow([[7, 8, 9], [1]]));
+  console.log(ends([]), ends([9]), ends([4, 9]), ends([4, 7, 9]), ends([8, 9, 0]), ends([7, 8, 0]));
   console.log(place({ x: 0, y: 0 }), place({ x: 0, y: 4 }), place({ x: 3, y: 0 }), place({ x: 1, y: 2 }));
   console.log(total([]), total([4, 5, 6]));
   console.log(command(["add", "tea", "3"]), command(["remove", "tea"]), command(["quit", "now", "please"]));

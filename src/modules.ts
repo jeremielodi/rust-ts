@@ -24,6 +24,8 @@ import { generate, prepare } from "./codegen/stmt.js";
 import { usesTimers } from "./codegen/timers.js";
 import { reconcileTraits } from "./codegen/traitModules.js";
 import { CompileError } from "./diagnostics.js";
+import { evaluatePattern, linkPatterns } from "./patternConstants.js";
+import type { Literal, LetDecl } from "./ast.js";
 import { parse } from "./parser.js";
 
 interface Unit {
@@ -33,6 +35,8 @@ interface Unit {
   name: string;
   ctx: Ctx;
   deps: Unit[];
+  patternImports?: Map<string, { unit: Unit; decl: LetDecl }>;
+  patternValues?: Map<LetDecl, Literal>;
   runtimeDeps?: Unit[];
   /** Its Rust is written by hand, in the .rs file beside it (rustTwins.ts). */
   twin?: RustTwin;
@@ -47,6 +51,32 @@ function atSource<T>(unit: Unit, action: () => T): T {
     if (error instanceof CompileError) error.location ??= { file: unit.path, source: unit.source };
     throw error;
   }
+}
+
+// Follow the already validated import graph, including aliases and re-exports.
+// A dependency's initializer reads its own module scope, never the caller's.
+function importedPattern(unit: Unit, name: string, pos: number): Literal {
+  const binding = unit.patternImports?.get(name);
+  if (!binding) return fail("a pattern requires an imported constant: " + name, pos);
+  return { ...constantValue(binding.unit, binding.decl), pos };
+}
+
+function constantValue(unit: Unit, decl: LetDecl): Literal {
+  const values = unit.patternValues ??= new Map();
+  const cached = values.get(decl);
+  if (cached) return cached;
+  return atSource(unit, () => {
+    if (decl.mutable || !decl.init) return fail("a pattern requires an initialized const", decl.pos);
+    const result = evaluatePattern(decl.init, (name, pos) => {
+      const local = unit.program.body.find(s => s.kind === "LetDecl" && s.name === name);
+      if (local?.kind !== "LetDecl") return importedPattern(unit, name, pos);
+      if (local.pos >= decl.pos) return fail("a pattern constant requires a preceding const", pos);
+      return constantValue(unit, local);
+    });
+    decl.patternConstant = true;
+    values.set(decl, result);
+    return result;
+  });
 }
 
 function resolveImport(file: string, imp: ImportDecl, resolver: ResolverFactory): string {
@@ -75,7 +105,8 @@ function resolveImport(file: string, imp: ImportDecl, resolver: ResolverFactory)
 }
 
 /** Binds the imports of a module; returns the modules that declare the names it re-exports. */
-function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>, http: boolean): Unit[] {
+function bindImports(unit: Unit, dep: Unit, imp: ImportDecl, reserved: Set<string>, http: boolean): Unit[] {
+  const ctx = unit.ctx;
   const origins: Unit[] = [];
   const lines: string[] = [];
   applyComments(lines, imp.comments);
@@ -96,7 +127,7 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
     // export { f } from "./a": the name is imported from the module that declares it.
     const origin = reexportOrigin(dep, b.name);
     if (origin) {
-      origins.push(origin.module, ...bindImports(ctx, origin.module, originImport(imp, b, origin.name), reserved, http));
+      origins.push(origin.module, ...bindImports(unit, origin.module, originImport(imp, b, origin.name), reserved, http));
       continue;
     }
     const decl = dep.program.body.find(s => "exported" in s && s.exported && s.name === b.name);
@@ -105,6 +136,7 @@ function bindImports(ctx: Ctx, dep: Unit, imp: ImportDecl, reserved: Set<string>
     // Routers and controllers given to the application are resolved by express.ts.
     if (decl.kind === "LetDecl") {
       bindConstant(ctx, dep, b, http);
+      (unit.patternImports ??= new Map()).set(b.local, { unit: dep, decl });
       continue;
     }
     let name = b.name;
@@ -166,7 +198,7 @@ export function compileModules(source: string, file: string, program: Program, e
       if (!known) {
         const text = readFileSync(path, "utf8");
         try {
-          known = { program: parse(text, path), source: text };
+          known = { program: parse(text, path, true), source: text };
         } catch (error) {
           if (error instanceof CompileError) error.location ??= { file: path, source: text };
           throw error;
@@ -196,7 +228,7 @@ export function compileModules(source: string, file: string, program: Program, e
       if (!entry) {
         // A module with a Rust twin: rust-ts reads its signatures only (rustTwins.ts).
         unit.twin = readTwin(path);
-        unit.program = unit.twin ? parse(twinSignatures(text, path), path) : parsed.get(path)?.program ?? parse(text, path);
+        unit.program = unit.twin ? parse(twinSignatures(text, path), path) : parsed.get(path)?.program ?? parse(text, path, true);
         // Directory discovery runs each source as an entry point exactly once.
         if (entryTestsOnly) unit.program.body = unit.program.body.filter(s => s.kind !== "FnDecl" || !s.testName);
         const routes = unit.program.imports?.find(i => i.source === "express" && i.bindings.some(b => !b.typeOnly));
@@ -375,7 +407,7 @@ export function compileModules(source: string, file: string, program: Program, e
         const target = resolveImport(path, imp, resolver);
         if (active.has(target)) fail("cyclic import: " + [...active, target].map(p => basename(p)).join(" -> "), imp.pos);
         const dep = units.get(target) ?? visit(target, readFileSync(target, "utf8"));
-        const origins = bindImports(unit.ctx, dep, imp, reserved, !!application);
+        const origins = bindImports(unit, dep, imp, reserved, !!application);
         unit.deps.push(dep, ...origins);
         if (!imp.bindings.length || imp.bindings.some(b => !b.typeOnly))
           (unit.runtimeDeps ??= []).push(dep, ...origins);
@@ -431,6 +463,7 @@ export function compileModules(source: string, file: string, program: Program, e
       if (!entry && (unit.program.body.length || unit.ctx.asyncStores.size)) unit.name = moduleName(path);
       testCount += unit.program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
       if (!entry) markLibrary(unit.ctx);
+      linkPatterns(unit.program, (name, pos) => importedPattern(unit, name, pos));
       prepare(unit.program, unit.ctx);
       if (unit.twin) bindTwin(unit.program, unit.ctx, unit.twin);
       for (const kind of unit.ctx.iterated) ordered.add(kind);

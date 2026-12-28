@@ -9,7 +9,8 @@ import type { Expr, Literal, MatchArm, MatchExpr, Pattern, Shape } from "../ast.
 import { fail, forEachExpr, rustName, type Ctx, type VariantInfo, type VarInfo } from "./context.js";
 import { ATOM, emitExpr, emitLiteral, emitOwned, inferType, rustStringLiteral, usesName, wrap } from "./expr.js";
 import { fieldType, requireBound } from "./generics.js";
-import { integer, integerBounds } from "./matchPatterns.js";
+import { integer } from "../patternInteger.js";
+import { integerBounds } from "./matchPatterns.js";
 import { containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, ty, type Ty } from "./types.js";
 import { plainPattern, varOf } from "./unions.js";
 
@@ -54,15 +55,27 @@ function fieldsOf(s: Shape & { test: "fields" }, t: Ty, ctx: Ctx): Fields {
     const tags = [...union.variants.keys()].map(k => JSON.stringify(k)).join(", ");
     const tag = s.fields.find(f => f.key === union.tag);
     const options = tag?.shape.test === "choice" ? tag.shape.options : tag ? [tag.shape] : [];
-    if (!tag || !options.every(o => o.test === "literal")) return fail(`${t.name} is a union: the pattern gives its tag`, s.pos, `like({ ${union.tag}: ... }), one of ${tags}`);
-    if (tag.shape.binding) fail(`the tag ${union.tag} cannot be named in a pattern`, tag.shape.pos, "the pattern already gives it");
-    const variants = options.map(o => {
+    if (!options.every(o => o.test === "literal")) return fail(`${t.name} is a union: the pattern gives its tag`, s.pos, `like({ ${union.tag}: ... }), one of ${tags}`);
+    if (tag?.shape.binding) fail(`the tag ${union.tag} cannot be named in a pattern`, tag.shape.pos, "the pattern already gives it");
+    const variants = !tag ? [...union.variants.values()] : options.map(o => {
       const value = (o as Shape & { test: "literal" }).literal;
       return union.variants.get(String(value.value)) ?? fail(`${value.raw} is not a tag of ${t.name}`, o.pos, "tags: " + tags);
     });
+    if (tag && new Set(variants).size !== variants.length) fail("this alternative is given twice", tag.shape.pos);
     const parts = s.fields.filter(f => f !== tag);
-    if (variants.length > 1 && parts.length) fail("the members of a union have different fields", parts[0]!.shape.pos, "write one like for each tag");
-    return { types: variants.length > 1 ? new Map() : variantFields(variants[0]!, ctx), parts, variants };
+    const types = variantFields(variants[0]!, ctx);
+    for (const v of variants.slice(1)) {
+      const fields = variantFields(v, ctx);
+      for (const [key, type] of types) {
+        const other = fields.get(key);
+        if (!other || renderType(type) !== renderType(other)) types.delete(key);
+      }
+    }
+    if (!tag || variants.length > 1) {
+      for (const f of parts) if (!types.has(f.key))
+        fail(`field ${f.key} must exist with the same type on every selected member of ${t.name}`, f.shape.pos, "select the matching tags with oneOf");
+    }
+    return { types, parts, variants };
   }
   if (!info || info.isTrait || t.trait || !info.fields.size)
     return fail(`an object pattern does not match type ${renderType(t)}`, s.pos, "it reads the fields of an interface or of a class");
@@ -97,25 +110,26 @@ export function shapeBindings(p: ShapePattern, subject: Ty, ctx: Ctx): { name: s
 
 type Span = [bigint, bigint];
 /** A pattern reduced to the cases that it accepts, for the coverage of the arms. */
-type Row = { any: true } | { any?: false; keys: string[]; spans?: Span[]; parts: Row[]; open?: boolean };
+type Row = { any: true } | { any?: false; keys: string[]; spans?: Span[]; parts: Row[]; restIndex?: number; names?: string[]; implicit?: Shape };
 /** One case of a type: every value has exactly one case. */
-type Case = { key: string; parts: Ty[]; last?: boolean; at?: bigint };
+type Case = { key: string; parts: Ty[]; last?: boolean; at?: bigint; names?: string[] };
 const ANY: Row = { any: true };
 const one = (key: string, parts: Row[] = []): Row => ({ keys: [key], parts });
 
 /** The spans of a range that Rust prints (`5 | 6..=9` after `0..=5`), and the tests of some shapes replaced by others. */
+const printedVariants = new WeakMap<Shape, string[]>();
 const printedSpans = new WeakMap<Shape, Span[]>();
 type Replaced = Map<Shape, Row>;
 
-function reduce(s: Shape, whole: Ty, ctx: Ctx, replaced: Replaced, inside = false): Row {
+function reduce(s: Shape, whole: Ty, ctx: Ctx, replaced: Replaced): Row {
   if (!isKnown(whole)) fail("the type of this value is unknown", s.pos, "give a type to the matched variable");
   if (s.test === "any") return ANY;
   if (s.test === "none") return whole.name === "Option" ? one("None") : fail(`undefined does not match type ${renderType(whole)}`, s.pos, "only an optional value can be missing");
-  const row = replaced.get(s) ?? reduceTested(s, testedType(s, whole), ctx, replaced, inside);
+  const row = replaced.get(s) ?? reduceTested(s, testedType(s, whole), ctx, replaced);
   return whole.name === "Option" ? one("Some", [row]) : row;
 }
 
-function reduceTested(s: Shape, t: Ty, ctx: Ctx, replaced: Replaced, inside: boolean): Row {
+function reduceTested(s: Shape, t: Ty, ctx: Ctx, replaced: Replaced): Row {
   const number = (lit: Literal): bigint => {
     const [min, max] = integerBounds(t), n = integer(lit);
     if (n < min || n > max) fail("pattern outside the range of " + t.name, lit.pos);
@@ -144,7 +158,7 @@ function reduceTested(s: Shape, t: Ty, ctx: Ctx, replaced: Replaced, inside: boo
       return { keys: [], spans: [[first, last]], parts: [] };
     }
     case "choice": {
-      const rows = s.options.map(o => reduceTested(o, t, ctx, replaced, inside)) as Exclude<Row, { any: true }>[];
+      const rows = s.options.map(o => reduceTested(o, t, ctx, replaced)) as Exclude<Row, { any: true }>[];
       const spans = rows.flatMap(r => r.spans ?? []), keys = rows.flatMap(r => r.keys);
       rows.forEach((r, i) => {
         if (rows.slice(0, i).some(o => (r.spans ? o.spans![0]![0] === r.spans[0]![0] : o.keys[0] === r.keys[0]))) fail("this alternative is given twice", s.options[i]!.pos);
@@ -155,33 +169,33 @@ function reduceTested(s: Shape, t: Ty, ctx: Ctx, replaced: Replaced, inside: boo
       const size = t.name === "Tuple" ? t.args.length : fixedSize(t);
       if (t.name !== "Tuple" && !isList(t)) fail(`a list pattern does not match type ${renderType(t)}`, s.pos, "e.g. like({ x: 0 }, ({ y }) => ...)");
       if (t.name === "Tuple" && s.rest) fail("rest is not supported in the pattern of a tuple", s.pos, "write _ for each element");
-      // Rust reads a Vec through a slice, which a pattern cannot do by itself.
-      if (inside && isList(t) && size === undefined) fail("a T[] cannot be matched inside another pattern", s.pos, "name it with _, then match it in the arm (a FixedArray is accepted here)");
       if (s.named) {
         if (size === undefined) fail("a list has any number of elements: say how many in the pattern", s.pos, "like([_, rest], ([first, ...others]) => ...)");
         while (s.items.length < size) s.items.push({ test: "any", pos: s.pos });
       }
       if (size !== undefined && (s.rest ? s.items.length > size : s.items.length !== size))
         fail(`this value has ${size} element(s), the pattern ${s.items.length}`, s.pos, "write _ for the elements that can be anything");
-      const parts = s.items.map((item, i) => reduce(item, partType(t, i), ctx, replaced, true));
-      return t.name === "Tuple" ? one("all", parts) : { keys: [String(parts.length)], parts, open: !!s.rest };
+      const parts = s.items.map((item, i) => reduce(item, partType(t, i), ctx, replaced));
+      return t.name === "Tuple" ? one("all", parts) : { keys: [String(parts.length)], parts, restIndex: s.rest?.index };
     }
     case "fields": {
       const { types, parts, variants } = fieldsOf(s, t, ctx);
       const names = [...types.keys()];
       const rows: Row[] = names.map(() => ANY);
-      const links = ctx.types.get(variants?.[0]?.struct ?? t.name)!.fields;
+      const links = variants?.map(v => v.struct ? ctx.types.get(v.struct)!.fields : v.fields) ?? [ctx.types.get(t.name)!.fields];
       for (const f of parts) {
         const at = names.indexOf(f.key);
         if (at < 0) fail(`${t.name} has no field ${f.key}`, f.shape.pos, "fields: " + names.join(", "));
-        if (links.get(f.key)?.boxedLink && (f.shape.binding || !plain.has(f.shape.test))) fail("a recursive link can only be tested with undefined in a pattern", f.shape.pos, "name the whole value, then read the link");
-        rows[at] = reduce(f.shape, types.get(f.key)!, ctx, replaced, true);
+        if (links.some(fields => fields.get(f.key)?.boxedLink) && (f.shape.binding || !plain.has(f.shape.test))) fail("a recursive link can only be tested with undefined in a pattern", f.shape.pos, "name the whole value, then read the link");
+        rows[at] = reduce(f.shape, types.get(f.key)!, ctx, replaced);
       }
       // One alternative of the tag, when checkLikeArms tests them one by one.
       const tag = variants && s.fields.find(f => !parts.includes(f));
       const only = tag && replaced.get(tag.shape);
       const chosen = only && !only.any ? variants!.filter(v => v.tagValue === only.keys[0]) : variants;
-      return { keys: chosen ? chosen.map(v => v.variant) : ["all"], parts: rows };
+      return chosen
+        ? { keys: chosen.map(v => v.variant), parts: rows, names, implicit: tag ? undefined : s }
+        : one("all", rows);
     }
   }
 }
@@ -197,7 +211,10 @@ function casesOf(t: Ty, column: Row[], ctx: Ctx): Case[] {
     const size = fixedSize(t);
     if (size !== undefined) return [of(size)];
     // The longest case stands for all the longer lists.
-    const longest = Math.max(...rows.map(r => r.parts.length)) + 1;
+    // Prefix and suffix constraints from different arms can overlap on shorter lists.
+    const prefix = Math.max(...rows.map(r => r.restIndex ?? 0));
+    const suffix = Math.max(...rows.map(r => r.restIndex === undefined ? 0 : r.parts.length - r.restIndex));
+    const longest = Math.max(prefix + suffix, ...rows.map(r => r.parts.length + 1));
     return Array.from({ length: longest + 1 }, (_, n) => of(n, n === longest));
   }
   if (t.name === "bool") return [{ key: "true", parts: [] }, { key: "false", parts: [] }];
@@ -212,7 +229,10 @@ function casesOf(t: Ty, column: Row[], ctx: Ctx): Case[] {
   }
   const info = ctx.types.get(t.name);
   if (info?.enumInfo) return [...info.enumInfo.members.keys()].map(key => ({ key, parts: [] }));
-  if (info?.unionInfo) return [...info.unionInfo.variants.values()].map(v => ({ key: v.variant, parts: [...variantFields(v, ctx).values()] }));
+  if (info?.unionInfo) return [...info.unionInfo.variants.values()].map(v => {
+    const fields = variantFields(v, ctx);
+    return { key: v.variant, parts: [...fields.values()], names: [...fields.keys()] };
+  });
   if (info?.fields.size) return [{ key: "all", parts: [...info.fields.keys()].map(k => fieldType(t, k, ctx)) }];
   return [...new Set(rows.flatMap(r => r.keys))].map(key => ({ key, parts: [] as Ty[] })).concat({ key: "other", parts: [] });
 }
@@ -222,8 +242,16 @@ function specialize(row: Row, c: Case): Row[] | undefined {
   const parts = (r: Row[]) => c.parts.map((_, i) => r[i] ?? ANY);
   if (row.any) return parts([]);
   if (row.spans) return c.at !== undefined && row.spans.some(([lo, hi]) => lo <= c.at! && c.at! <= hi) ? [] : undefined;
-  if (row.open) return row.parts.length <= c.parts.length ? parts(row.parts) : undefined;
-  return row.keys.includes(c.key) && !c.last ? parts(row.parts) : undefined;
+  if (row.restIndex !== undefined) {
+    const gap = c.parts.length - row.parts.length;
+    if (gap < 0) return undefined;
+    const at = row.restIndex;
+    return c.parts.map((_, i) => i < at ? row.parts[i]! : i < at + gap ? ANY : row.parts[i - gap]!);
+  }
+  if (!row.keys.includes(c.key) || c.last) return undefined;
+  // Union members can declare the same fields in different positions.
+  if (row.names && c.names) return c.names.map(k => row.parts[row.names!.indexOf(k)] ?? ANY);
+  return parts(row.parts);
 }
 
 /** Whether some value matches `row` and none of `before`. */
@@ -242,7 +270,7 @@ function useful(before: Row[][], row: Row[], types: Ty[], ctx: Ctx): boolean {
 
 /** The ranges and alternatives of a pattern, each with its place in the value. */
 function leaves(s: Shape, path = ""): { shape: Shape; path: string }[] {
-  if (s.test === "list") return s.items.flatMap((item, i) => leaves(item, `${path}/${i}`));
+  if (s.test === "list") return s.items.flatMap((item, i) => leaves(item, `${path}/${s.rest && i >= s.rest.index ? i - s.items.length : i}`));
   if (s.test === "fields") return s.fields.flatMap(f => leaves(f.shape, `${path}/${f.key}`));
   return s.test === "range" || s.test === "choice" ? [{ shape: s, path }] : [];
 }
@@ -255,6 +283,21 @@ export function checkLikeArms(e: MatchExpr, t: Ty, ctx: Ctx): void {
     const test = (replaced: Replaced) => useful(before, [reduce(pattern.shape, t, ctx, replaced)], [t], ctx);
     const row = [reduce(pattern.shape, t, ctx, new Map())];
     if (!test(new Map())) fail("unreachable match arm", pos, "the arms before it already match these values");
+    // Omitted tags expand only to variants still reachable in this arm.
+    const select = (part: Row) => {
+      if (part.any) return;
+      if (part.implicit) {
+        const keys = part.keys;
+        const reachable = keys.filter(key => {
+          part.keys = [key];
+          return useful(before, row, [t], ctx);
+        });
+        part.keys = keys;
+        printedVariants.set(part.implicit, reachable);
+      }
+      part.parts.forEach(select);
+    };
+    row.forEach(select);
     for (const { shape, path } of leaves(pattern.shape)) {
       if (shape.test === "choice") for (const option of shape.options) {
         const alone = reduceTestedOption(option);
@@ -293,7 +336,8 @@ function reduceTestedOption(option: Shape): Row | undefined {
 // ---------- Rust ----------
 
 /** The Rust pattern of an arm, and the tests of its strings: a String is compared in a guard. */
-export function shapeCode(arm: MatchArm & { pattern: ShapePattern }, subject: Ty, ctx: Ctx): { code: string; tests: string[] } {
+export function shapeCode(arm: MatchArm & { pattern: ShapePattern }, subject: Ty, ctx: Ctx): { code: string; tests: string[]; nested: boolean } {
+  let nested = false;
   const p = arm.pattern;
   const tests: string[] = [];
   const texts: string[] = shapeBindings(p, subject, ctx).map(b => b.info.rustName);
@@ -312,6 +356,23 @@ export function shapeCode(arm: MatchArm & { pattern: ShapePattern }, subject: Ty
       tests.push(values.length === 1 ? `${text} == ${values[0]}` : `matches!(&${text}[..], ${values.join(" | ")})`);
       if (!optional) return "ref " + text;
       return own ? `${own} @ Some(ref ${text})` : `Some(ref ${text})`;
+    }
+    // A nested Vec needs its own slice view. Bind parents before their children
+    // so later guards and the arm can use every name introduced by the pattern.
+    if (s.test === "list" && isList(t) && fixedSize(t) === undefined && (optional || s !== p.shape)) {
+      const all = !s.items.length && s.rest;
+      const tail = all && name(all.binding, t, true);
+      const id = ctx.freshName("matched_list", texts);
+      if (!all) {
+        nested = true;
+        texts.push(id);
+        const at = tests.length;
+        const inner = list(s, t);
+        tests.splice(at, 0, `let ${inner} = ${id}[..]`);
+      }
+      const part = all ? tail || "_" : "ref " + id;
+      const code = optional ? `Some(${part})` : part;
+      return own ? `${own} @ ${code}` : code;
     }
     const code = tested(s, t);
     const full = optional ? `Some(${code})` : code;
@@ -335,7 +396,7 @@ export function shapeCode(arm: MatchArm & { pattern: ShapePattern }, subject: Ty
     if (t.name === "Tuple") return `(${items.join(", ")}${items.length === 1 ? "," : ""})`;
     if (s.rest) {
       const rest = name(s.rest.binding, t, true);
-      items.push(rest ? rest + " @ .." : "..");
+      items.splice(s.rest.index, 0, rest ? rest + " @ .." : "..");
     }
     return `[${items.join(", ")}]`;
   };
@@ -346,14 +407,17 @@ export function shapeCode(arm: MatchArm & { pattern: ShapePattern }, subject: Ty
       const field = rustName(f.key);
       return code === "_" ? [] : [code === field || code === "ref " + field ? code : `${field}: ${code}`];
     });
-    if (variants && !printed.length) return variants.map(v => plainPattern(path(t), v)).join(" | ");
-    if (printed.length < types.size) printed.push("..");
-    const [v] = variants ?? [];
-    const body = `{ ${printed.join(", ")} }`;
-    if (!v) return `${path(t)} ${body}`;
-    return v.struct ? `${path(t)}::${v.variant}(${path(ty(v.struct))} ${body})` : `${path(t)}::${v.variant} ${body}`;
+    const body = (size: number) => "{ " + (printed.length < size ? [...printed, ".."] : printed).join(", ") + " }";
+    if (!variants) return `${path(t)} ${body(types.size)}`;
+    const selected = printedVariants.get(s);
+    return variants.filter(v => !selected || selected.includes(v.variant)).map(v => {
+      if (!printed.length) return plainPattern(path(t), v);
+      const fields = body(variantFields(v, ctx).size);
+      const variant = `${path(t)}::${v.variant}`;
+      return v.struct ? `${variant}(${path(ty(v.struct))} ${fields})` : `${variant} ${fields}`;
+    }).join(" | ");
   };
-  return { code: print(p.shape, subject), tests };
+  return { code: print(p.shape, subject), tests, nested };
 }
 
 /** The matched value, read in place. */

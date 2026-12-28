@@ -24,7 +24,7 @@ import {
 import { checkImplementation } from "./traits.js";
 import { iterSource, patternTypes } from "./iteration.js";
 import { emitJoin, emitMutexCall, emitMutexNew, emitSpawn, isMutexNew, isSpawn, isThreadType, mutexNewType, spawnSig, threadMethodSig } from "./threads.js";
-import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, unionVariantOf, varOf } from "./unions.js";
+import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, tagBranches, readsPayload, narrowArm, subjectCode, withNarrowing, unionVariantOf, varOf } from "./unions.js";
 import { checkFixed, checkSize, emitFilled, refuseResize, widens } from "./constGenerics.js";
 import { sameProjection } from "./projections.js";
 import { blockCalls, orderArguments } from "./argumentOrder.js";
@@ -54,7 +54,7 @@ import { emitSocketCall, socketSig } from "./socketIO.js";
 import { asyncStoreSig, emitAsyncStore } from "./asyncLocal.js";
 import { emitNumberParse, numberParseSig } from "./numberParse.js";
 import { isRecord, emitDelete, emitIn, emitKeyCount, emitObjectCall, emitRecordLiteral, emitRecordRead, emitRecordWrite, objectSig, recordReadType } from "./records.js";
-import { emitCondition, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
+import { emitCondition, emitTagGuard, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { emitSharedCall, emitSharedNew, emitSharedValue, isSharedNew, isSharedType, isSharedValue, sharedMemberType, sharedMethodSig, sharedNewType, sharedPrintError } from "./shared.js";
 import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
@@ -618,7 +618,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "Literal":
       return emitLiteral(e, expected);
     case "Identifier": {
-      const v = ctx.lookup(e.name);
+      const v = varOf(e, ctx);
       if (v) return v.rustName;
       if (e.name === "os:EOL") return osEol;
       if (e.moduleDir && ctx.unbound(e.name)) return `String::from(${rustStringLiteral(e.moduleDir)})`;
@@ -905,6 +905,19 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): string {
   if (e.op === "??") return emitPatternDefault(e, ctx) ?? emitCoalesce(e.left, e.right, ctx);
+  if (e.op === "&&" || e.op === "||") {
+    const test = tagBranches(e, ctx);
+    if (test?.guard) {
+      const body = [{ kind: "ExprStmt" as const, expr: test.guard, pos: test.guard.pos }];
+      if (readsPayload(test.access, body)) {
+        const arm = narrowArm(test.access, test.then ?? test.otherwise!, body, false, ctx);
+        const condition = withNarrowing(arm.narrowing, ctx, () => emitTagGuard(test.guard!, ctx));
+        const subject = subjectCode(test.access.object, false, ctx);
+        return test.then ? `matches!(${subject}, ${arm.pattern} if ${condition})`
+          : `!matches!(${subject}, ${arm.pattern} if !(${condition}))`;
+      }
+    }
+  }
   const chosen = emitValueOr(e, ctx) ?? emitIn(e, ctx);
   if (chosen) return chosen;
   if (e.op === "instanceof") return emitInstanceof(e, ctx);
@@ -2142,6 +2155,10 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
   }
   const length = emitLength(e, ctx);
   if (length) return length;
+  if (t.kind === "Identifier" && e.op === "=" && varOf(t, ctx) !== ctx.lookup(t.name)) {
+    const outer = ctx.lookup(t.name)!;
+    return outer.rustName + " = " + emitOwned(e.value, ctx, outer.ty);
+  }
   const targetTy = inferType(t, ctx);
   if (e.postfix && !isNumeric(targetTy)) fail("++ and -- require a numeric value", e.pos);
   const narrowed = t.kind === "MemberExpr" ? narrowedField(t, ctx) : undefined;
@@ -2444,6 +2461,7 @@ export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, stat
       (a.pattern.kind === "LiteralPattern" && a.pattern.literal.litKind === "string"))) subject = asStr(e.subject, subject, ctx);
   const resultTy = statement ? undefined : expected && isKnown(expected) ? expected : matchResultType(e, ctx);
 
+  let nestedSlices = false;
   const armCode = e.arms.map((arm) =>
     withArmScope(arm, subjectTy, ctx, () => {
       const binding = patternBinding(arm.pattern);
@@ -2455,6 +2473,7 @@ export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, stat
       const text = literal ? ctx.freshName("matched_text") : undefined;
       const guard = guardCode(arm, ctx, g => inferType(g, ctx), g => emitExpr(g, ctx));
       const shape = arm.pattern.kind === "ShapePattern" ? shapeCode(arm as MatchArm & { pattern: typeof arm.pattern }, subjectTy, ctx) : undefined;
+      if (shape?.nested) nestedSlices = true;
       if (shape && guard) shape.tests.push(shape.tests.length && arm.guard!.kind === "BinaryExpr" && arm.guard!.op === "||" ? `(${guard})` : guard);
       const pat = shape ? shape.code + (shape.tests.length ? " if " + shape.tests.join(" && ") : "") : patternCode(arm.pattern as Exclude<Pattern, { kind: "ShapePattern" }>, arm.body, arm.guard, text, ranges?.get(arm.pattern)) +
         (text ? ` if ${text} == ${literal}${guard ? " && (" + guard + ")" : ""}` : guard ? " if " + guard : "");
@@ -2481,6 +2500,9 @@ export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, stat
     lines.push(...(armCode[i] ?? "").split("\n"));
     applyComments(lines, arm.after);
   });
+  // Rust ignores guards for exhaustiveness. checkLikeArms already proved coverage.
+  if (nestedSlices && !e.arms.some(a => !a.guard && a.pattern.kind === "ShapePattern" && a.pattern.shape.test === "any"))
+    lines.push('#[allow(unreachable_patterns)] _ => unreachable!(),');
   applyComments(lines, e.endComments, { blankLines: false });
   return `match ${subject} {\n${indent(lines.join("\n"))}\n}`;
 }

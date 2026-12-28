@@ -1950,6 +1950,12 @@ Un motif peut aussi contenir :
 | `range(48, 57)` | un entier entre deux bornes incluses | `48..=57` |
 | `oneOf(["yes", "no"])` | une des valeurs | `"yes" \| "no"` |
 
+Sur une matrice, `like([[_, rest], rest], ([[x, ...tail]]) => x + tail.length)` lit le premier élément et la longueur du reste de la première ligne. Si la matrice ou sa première ligne est vide, la recherche continue. Les motifs de liste fonctionnent aussi dans les champs facultatifs. Le code Rust utilise des tranches empruntées dans des gardes `if let`.
+
+Dans `like([_, rest, 9], ([first]) => first)`, le tableau doit contenir au moins deux valeurs et finir par 9. `rest` accepte aussi un intervalle vide. Seules les valeurs avant `rest` peuvent alors être déstructurées. Pour lire la fin, nomme le tableau entier dans le bras.
+
+Avec `range`, `oneOf`, `otherwise` ou `like`, un test faux laisse la recherche continuer. Seuls les bras sans condition comptent pour la couverture. Par exemple, `otherwise(when(x => x < 0, x => -x))` peut précéder `otherwise(x => x)`.
+
 Remplace le bras par `when(test, bras)` pour ajouter une condition :
 
 ```typescript
@@ -1959,6 +1965,10 @@ match(event, [
   like({ kind: "close" }, () => "bye"),
 ]);
 ```
+
+Dans `like`, `range` et `oneOf`, tu peux utiliser une constante locale ou du module, déclarée avant le motif. Par exemple, `const ESCAPE = 27` permet d’écrire `like({ kind: "key", code: ESCAPE }, () => "escape")`. Le compilateur accepte les nombres, les chaînes, les booléens et leurs alias. Tu peux calculer une borne avec des entiers, par exemple `const DIGIT_END = DIGIT_START + 9`. Les opérateurs `+`, `-`, `*`, `%` et `/` sont acceptés si la division est exacte. Le compilateur reconnaît aussi `!` sur les booléens et `+` entre deux chaînes (jusqu’à 1 048 576 unités UTF-16). La compilation accepte aussi les constantes importées depuis un module local, y compris les alias et les réexportations. Par exemple, après `import { MIN as debut, MAX } from "./limites"`, tu peux écrire `range(debut, MAX, x => x)`. Les commandes qui analysent un fichier isolé sans résoudre ses imports ne peuvent pas évaluer ces motifs.
+
+Sans tag, `like({ id: 0 }, () => "draft")` teste toutes les variantes. Avec `like({ kind: oneOf(["mail", "sms"]) }, ({ text }) => text)`, seules les variantes `mail` et `sms` doivent avoir un champ `text`. Chaque champ lu ou testé doit avoir le même type dans toutes les variantes retenues. Son ordre de déclaration peut varier. Voir [unionPatterns.ts](examples/unionPatterns.ts).
 
 Le tag restreint l’union dans l’éditeur aussi : `({ x, y })` ne propose que les champs de `click`. Un bras avec `when` ne compte pas pour couvrir tous les cas.
 
@@ -2922,6 +2932,10 @@ function area(shape: Shape): double {
 ```
 
 Une union d'objets qui partagent un champ « tag » de type littéral (`kind`, `type`...) devient un `enum` Rust avec données : `Circle { radius: f64 }`. Un membre nommé (`type Shape = Circle | Rect`, avec `interface Circle { kind: "circle"; ... }`) devient `Circle(Circle)`. Le tag disparaît en Rust. Un `switch (s.kind)` devient un `match`, et `if (s.kind === "circle")` devient un `if let`. Dans la branche, `s` est restreint à sa variante : `s.radius` lit la liaison du motif, et seuls les champs lus sont liés. Une comparaison seule devient `matches!(...)`. Lire un champ sans restreindre d'abord la valeur est refusé avec une suggestion. Voir [unions.ts](examples/unions.ts).
+
+Si une comparaison du tag ne laisse qu’une variante possible, le compilateur en reconnaît les champs dans la branche correspondante. Par exemple, après `if (s.kind !== "more") return -1;`, tu peux lire `s.count`. Rust utilise `let ... else` pour cette sortie anticipée. Dans `while (s.kind === "more")`, un `while let` vérifie le tag à chaque tour. Si tu remplaces `s`, fais-le après la dernière lecture du tour. Voir [unionGuards.ts](examples/unionGuards.ts).
+
+Quand le test du tag vient en premier, `s.kind === "label" && s.text.length > 0` ne lit `text` que pour une variante `label`. Une sortie comme `if (s.kind !== "count" || s.n < 0) return -1;` laisse ensuite accès à `s.n`. Si la branche remplace directement `s` par une valeur dont le tag est connu, les lectures suivantes utilisent les champs de cette nouvelle valeur. Voir [unionUpdates.ts](examples/unionUpdates.ts).
 
 ## Fonctions, classes et interfaces génériques
 

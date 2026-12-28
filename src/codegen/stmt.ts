@@ -20,7 +20,7 @@ import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn,
 
 import type { BindingPattern, Block, ClassDecl, Comment, Contract, EnumDecl, Expr, FieldDecl, FnDecl, ForOfStmt, InterfaceDecl, LetDecl, MethodDecl, Program, Stmt, SwitchCase, SwitchStmt, TryStmt, UnionDecl } from "../ast.js";
 import { emitThrow, passOn } from "./errors.js";
-import { emitUnion, finishUnion, narrowArm, narrowedField, plainPattern, subjectCode, tagAccess, tagTest, unionInfo, varOf, variantOf, withNarrowing, writesTo, type TagAccess } from "./unions.js";
+import { assignedTag, emitUnion, finishUnion, narrowArm, narrowedField, plainPattern, subjectCode, tagAccess, tagBranches, tagExits, readsPayload, unionInfo, varOf, variantOf, withNarrowing, writesTo, type TagAccess } from "./unions.js";
 import { splitTrailing } from "../sourceComments.js";
 import { applyComments, type CommentOptions } from "./comments.js";
 import { isCollection } from "./collections.js";
@@ -39,7 +39,7 @@ import { emitStoreStatics, requestScope } from "./asyncLocal.js";
 import { absentGuard, noneTest, presentBranch } from "./optional.js";
 import { SKIP_UNDEFINED } from "./optionalOutput.js";
 import { timerVariable, usesTimers, withTimerName } from "./timers.js";
-import { emitCondition, isTruthyCondition, letElseFilter, receiver, truthyBranch, truthyGuard } from "./truthiness.js";
+import { emitCondition, emitTagGuard, isTruthyCondition, letElseFilter, receiver, truthyBranch, truthyGuard } from "./truthiness.js";
 import { INCOMING } from "./expressRequest.js";
 import { emitStaticLayer } from "./expressStatic.js";
 import { emitHelmetLayer } from "./expressHelmet.js";
@@ -52,7 +52,7 @@ import { checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding
 import { refuseGenericObjects } from "./genericMethods.js";
 import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
-import { narrowedLoop } from "./loopNarrowing.js";
+import { narrowedLoop, unionLoop } from "./loopNarrowing.js";
 import { declareRestStructs, isRestStruct } from "./restStructs.js";
 import { isOptionalCall } from "./optionalChain.js";
 import { isQueryInterface } from "../destructuring.js";
@@ -1256,12 +1256,37 @@ function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx): string[
 }
 
 /** Body of a block, or a single statement (`if (x) f();`). */
+// A new payload must be borrowed from the replacement value. The old pattern
+// bindings are valid only up to the assignment, even for the same variant.
+function emitBranchStatements(list: Stmt[], ret: Ty, out: Out, ctx: Ctx): void {
+  const depth = ctx.narrowings.length;
+  for (const [i, st] of list.entries()) {
+    emitStmt(st, ret, out, ctx);
+    if (i + 1 === list.length) continue;
+    const next = assignedTag(st, ctx);
+    if (!next) continue;
+    const { access, variant, v } = next;
+    const rest = list.slice(i + 1);
+    if (!variant || !readsPayload(access, rest)) {
+      ctx.declare(access.object.name, { ...v });
+      continue;
+    }
+    const mutable = writesTo(access.object, rest, ctx);
+    const arm = narrowArm(access, variant, rest, mutable, ctx);
+    const subject = v.mode === "mut" ? v.rustName : (mutable ? "&mut " : "&") + v.rustName;
+    out.line(`let ${arm.pattern} = ${subject} else { unreachable!() };`);
+    if (arm.narrowing) ctx.narrowings.push(arm.narrowing);
+    else ctx.declare(access.object.name, { ...v });
+  }
+  ctx.narrowings.length = depth;
+}
+
 function emitBlockBody(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
   ctx.pushScope();
   out.indent();
   if (s.kind === "Block") {
     out.comments(s.comments);
-    for (const st of s.body) emitStmt(st, ret, out, ctx);
+    emitBranchStatements(s.body, ret, out, ctx);
     out.comments(s.endComments, { blankLines: false });
   } else emitStmt(s, ret, out, ctx);
   out.dedent();
@@ -1495,6 +1520,8 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   let scoped = false;
   let update: string | undefined;
   let narrowing = false;
+  let loopGuard: string | undefined;
+  let loopTag: import("./context.js").Narrowing | undefined;
   if (s.kind === "ForOfStmt") {
     const stream = streamLoop(s, ctx);
     if (stream) out.line(stream.before);
@@ -1510,7 +1537,9 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
         emitStmt(s.init, ret, out, ctx);
       }
       if (s.test && inferType(s.test, ctx).name !== "bool" && !isTruthyCondition(s.test, ctx)) fail("the loop condition must be a boolean", s.test.pos);
-      const loop = narrowedLoop(s, ctx, e => emitCondition(e, ctx));
+      const tagged = unionLoop(s, ctx);
+      loopTag = tagged?.narrowing;
+      const loop = tagged ?? narrowedLoop(s, ctx, e => emitCondition(e, ctx));
       header = loop ? loop.header : s.test && !(s.test.kind === "Literal" && s.test.value === true)
         ? "while " + emitCondition(s.test, ctx) : !s.init && !s.update && lentLoop(s.body, ctx) || "loop";
       if (loop) {
@@ -1518,14 +1547,16 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
         ctx.pushScope();
         loop.declare();
       }
-      if (s.update) update = emitExprStmt(s.update, ctx);
+      if (tagged?.guard) loopGuard = withNarrowing(loopTag, ctx, () => emitTagGuard(tagged.guard!, ctx));
+      if (s.update) update = withNarrowing(loopTag, ctx, () => emitExprStmt(s.update!, ctx));
     }
   }
   const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false, tries: ctx.tryLabels.length };
   ctx.loops.push(loop);
   const body = new Out();
-  emitBlockBody(s.body, ret, body, ctx);
+  withNarrowing(loopTag, ctx, () => emitBlockBody(s.body, ret, body, ctx));
   out.line((loop.hasBreak ? "'outer_" + ctx.loops.length + ": " : "") + header + " {");
+  if (loopGuard) out.line(`    if !(${loopGuard}) { break; }`);
   if (loop.needsLabel) {
     out.line("    'step_" + ctx.loops.length + ": {");
     out.indent();
@@ -1766,12 +1797,71 @@ function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keywo
   // if (typeof id === "string") { ... } else { ... } of a union of primitives → match (primitiveUnions.ts).
   if (emitTypeofMatch(s, ret, out, ctx, keyword, emitBlockBody)) return;
   // `if (s.kind === "circle")` → `if let Shape::Circle { r, .. } = &s`: `s` is narrowed in the branch.
-  const test = tagTest(s.test, ctx);
-  // `if (user)` where the branch reads `user`: truthiness.ts.
+  const test = tagBranches(s.test, ctx);
+  if (test?.guard) {
+    const { access, guard } = test;
+    const positive = !!test.then;
+    const yes = positive ? s.then : s.else;
+    const no = positive ? s.else : s.then;
+    const parts: Stmt[] = [{ kind: "ExprStmt", expr: guard, pos: guard.pos }, ...(yes ? [yes] : [])];
+    const mutable = writesTo(access.object, parts, ctx);
+    const arm = narrowArm(access, test.then ?? test.otherwise!, parts, mutable, ctx);
+    const condition = withNarrowing(arm.narrowing, ctx, () => emitTagGuard(guard, ctx));
+    if (keyword !== "if") { out.line("} else {"); out.indent(); }
+    out.line(`match ${subjectCode(access.object, mutable, ctx)} {`);
+    out.indent();
+    out.line(`${arm.pattern} if ${positive ? condition : "!(" + condition + ")"} => {`);
+    if (yes) withNarrowing(arm.narrowing, ctx, () => emitBlockBody(yes, ret, out, ctx));
+    out.line("}");
+    out.line("_ => {");
+    if (no) emitBlockBody(no, ret, out, ctx);
+    out.line("}");
+    out.dedent();
+    out.line("}");
+    if (keyword !== "if") { out.dedent(); out.line("}"); }
+    return;
+  }
   const present = presentBranch(s, ctx) ?? (test ? undefined : truthyBranch(s, ctx));
-  if (test && !test.negated && test.access.object.kind === "Identifier") {
+  if (test?.otherwise && s.else && readsPayload(test.access, [s.else])) {
+    const { access, otherwise } = test;
+    const other = s.else;
+    const both = test.then && readsPayload(access, [s.then]);
+    const mutable = writesTo(access.object, both ? [s.then, other] : [other], ctx);
+    const subject = subjectCode(access.object, mutable, ctx);
+    const arm = narrowArm(access, otherwise, [other], mutable, ctx);
+    if (tagExits.has(s) && keyword === "if") {
+      out.line(`let ${arm.pattern} = ${subject} else {`);
+      emitBlockBody(s.then, ret, out, ctx);
+      out.line("};");
+      withNarrowing(arm.narrowing, ctx, () => {
+        if (other.kind === "Block") emitBranchStatements(other.body, ret, out, ctx);
+      });
+    } else if (both && test.then) {
+      const first = narrowArm(access, test.then, [s.then], mutable, ctx);
+      if (keyword !== "if") { out.line("} else {"); out.indent(); }
+      out.line(`match ${subject} {`);
+      out.indent();
+      out.line(first.pattern + " => {");
+      withNarrowing(first.narrowing, ctx, () => emitBlockBody(s.then, ret, out, ctx));
+      out.line("}");
+      out.line(arm.pattern + " => {");
+      withNarrowing(arm.narrowing, ctx, () => emitBlockBody(other, ret, out, ctx));
+      out.line("}");
+      out.dedent();
+      out.line("}");
+      if (keyword !== "if") { out.dedent(); out.line("}"); }
+    } else {
+      out.line(`${keyword} let ${arm.pattern} = ${subject} {`);
+      withNarrowing(arm.narrowing, ctx, () => emitBlockBody(other, ret, out, ctx));
+      out.line("} else {");
+      emitBlockBody(s.then, ret, out, ctx);
+      out.line("}");
+    }
+    return;
+  }
+  if (test?.then) {
     const mutable = writesTo(test.access.object, [s.then], ctx);
-    const arm = narrowArm(test.access, test.variant, [s.then], mutable, ctx);
+    const arm = narrowArm(test.access, test.then, [s.then], mutable, ctx);
     out.line(`${keyword} let ${arm.pattern} = ${subjectCode(test.access.object, mutable, ctx)} {`);
     withNarrowing(arm.narrowing, ctx, () => emitBlockBody(s.then, ret, out, ctx));
   } else if (present) {
@@ -1846,7 +1936,7 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
   const annotation = shown && shown.name !== "Fn" ? `: ${renderType(shown, ctx.uses)}` : "";
-  const guard = s.using ? "#[allow(unused_variables)]\n" : "";
+  const guard = s.patternConstant ? "#[allow(unused_variables, non_snake_case)]\n" : s.using ? "#[allow(unused_variables)]\n" : "";
   return guard + `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
 }
 

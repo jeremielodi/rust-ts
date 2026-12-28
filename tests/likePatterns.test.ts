@@ -45,6 +45,8 @@ describe("like patterns", () => {
 
   it.each([
     ["every length", "int[]", "like([], () => 0), like([_], ([a]) => a), like([_, _, rest], ([a]) => a)"],
+    ["every last value", "boolean[]", "like([], () => 0), like([rest, true], () => 1), like([rest, false], () => 2)"],
+    ["fixed suffix", "FixedArray<boolean, 3>", "like([_, rest, true], () => 1), like([rest, false], () => 2)"],
     ["every pair of booleans", "[boolean, boolean]", "like([true, _], () => 0), like([_, true], () => 1), like([false, false], () => 2)"],
   ])("need no otherwise for %s", (_, type, arms) => {
     expect(() => rust(fn(type, arms))).not.toThrow();
@@ -62,10 +64,14 @@ describe("like patterns", () => {
     ["the length of a tuple", "[int, int]", "like([1], () => 0), otherwise(() => 2)", "this value has 2 element(s), the pattern 1"],
     ["too many names", "int[]", "like([_], ([a, b]) => 0), otherwise(() => 2)", "the pattern has no such element"],
     ["a misplaced ...", "int[]", "like([_, _, rest], ([a, ...r]) => 0), otherwise(() => 2)", "must stand where the pattern has rest"],
-    ["rest before the end", "int[]", "like([rest, 1], () => 0), otherwise(() => 2)", "rest is the last element"],
+    ["disjoint ends at length four", "boolean[]", "like([], () => 0), like([_], () => 1), like([_, true, rest], () => 2), like([rest, false, _], () => 3), like([_, _], () => 4)", "non-exhaustive match"],
+    ["two rests", "int[]", "like([rest, 1, rest], () => 0), otherwise(() => 2)", "only one rest"],
+    ["suffix binding", "int[]", "like([rest, _], ([x]) => x), otherwise(() => 2)", "before rest"],
+    ["covered suffix", "int[]", "like([rest, 1], () => 0), like([2, rest, 1], () => 1), otherwise(() => 2)", "unreachable match arm"],
     ["range beside like", "int", "range(1, 2, () => 0), like(3, () => 1), otherwise(() => 2)", "cannot be mixed with like"],
     ["a computed value", "int[]", "like([v.length], () => 1), otherwise(() => 2)", "a pattern is made of literals"],
-    ["a list in a list", "int[][]", "like([[1], rest], () => 1), otherwise(() => 2)", "a T[] cannot be matched inside another pattern"],
+    ["missing inner length", "int[][]", "like([], () => 0), like([[_, rest], rest], () => 1)", "non-exhaustive"],
+    ["covered inner suffix", "int[][]", "like([[rest, 1], rest], () => 0), like([[2, 1]], () => 1), otherwise(() => 2)", "unreachable"],
     ["a default value", "int[]", "like([_], ([a = 1]) => 1), otherwise(() => 2)", "a match arm has no default value"],
   ])("report %s", (_, type, arms, message) => {
     expect(compileError(fn(type, arms)).message).toContain(message);
@@ -73,6 +79,23 @@ describe("like patterns", () => {
 
   native("match as Node.js does", async () => {
     const source = `
+      interface Rows { left?: int[]; right: int[][] }
+      function both(r: Rows): int {
+        return match(r, [
+          like({ left: [rest, 5], right: [[1, _], rest] }, ({ right: [[, y]] }) => y),
+          otherwise(() => -1)
+        ]);
+      }
+      console.log(both({ right: [[1, 3]] }), both({ left: [2, 5], right: [[1, 7]] }), both({ left: [5], right: [[]] }));
+      interface Bag { words: string[] }
+      function readBag(b: Bag): string {
+        return match(b, [
+          like({ words: ["go", _, rest] }, when(({ words: [, x] }) => x.length > 1, ({ words: [, x, ...tail] }) => x + tail.length)),
+          like({ words: [] }, () => "empty"),
+          like({ words: [_, rest] }, ({ words: [first] }) => first)
+        ]);
+      }
+      console.log(readBag({ words: [] }), readBag({ words: ["go", "a"] }), readBag({ words: ["go", "now", "!"] }));
       interface Point { x: double; y: double }
       interface Pair<A, B> { a: A; b: B }
       interface Deep { p: Point; name: string; on: boolean; next?: int }

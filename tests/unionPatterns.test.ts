@@ -11,6 +11,7 @@ const node = (...args: string[]) =>
 
 const fn = (type: string, arms: string) => `
   type S = { kind: "a"; n: int } | { kind: "b"; m: int };
+  type Different = { kind: "a"; n: int } | { kind: "b"; n: string };
   enum C { X, Y }
   interface O { n?: int; c: C; next?: O }
   function f(v: ${type}): int { return match(v, [${arms}]); }`;
@@ -32,7 +33,9 @@ describe("like patterns over unions, enums and optional values", () => {
   });
 
   it.each([
-    ["the tag of a union", "S", "like({ n: 1 }, () => 1), otherwise(() => 2)", "the pattern gives its tag"],
+    ["the tag of a union", "S", "like({ n: 1 }, () => 1), otherwise(() => 2)", "same type on every selected member"],
+    ["different field types", "Different", 'like({ kind: oneOf(["a", "b"]) }, ({ n }) => 1)', "same type on every selected member"],
+    ["a repeated tag", "S", 'like({ kind: oneOf(["a", "a"]) }, () => 1), otherwise(() => 0)', "given twice"],
     ["a wrong tag", "S", 'like({ kind: "z" }, () => 1), otherwise(() => 2)', '"z" is not a tag of S'],
     ["a named tag", "S", 'like({ kind: "a" }, ({ kind }) => 1), otherwise(() => 2)', "the tag kind cannot be named"],
     ["the field of another member", "S", 'like({ kind: "a" }, ({ m }) => m), otherwise(() => 2)', "S has no field m"],
@@ -53,6 +56,25 @@ describe("like patterns over unions, enums and optional values", () => {
 
   native("match as Node.js does", async () => {
     const source = `
+      const YES = !false;
+      const GO = "g" + "o";
+      function token(s: string, ok: boolean): int {
+        const pair: [string, boolean] = [s, ok];
+        return match(pair, [like([GO, YES], () => 1), otherwise(() => 0)]);
+      }
+      console.log(token("go", true), token("go", false), token("stop", true));
+      interface Start { kind: "start"; id: int; label: string }
+      type Action = Start | { kind: "stop"; label: string; id: int } | { kind: "pause"; id: int };
+      function show(a: Action): string {
+        return match(a, [
+          like({ id: 0 }, () => "zero"),
+          like({ kind: oneOf(["start", "stop"]), id: 1 }, ({ label }) => label),
+          like({ kind: "pause" }, () => "paused"),
+          like({}, ({ id }) => "other" + id)
+        ]);
+      }
+      const actions: Action[] = [{kind:"stop", label:"end", id:0}, {kind:"start", label:"begin", id:1}, {kind:"stop", label:"end", id:1}, {kind:"pause", id:3}, {kind:"stop", label:"x", id:4}];
+      for (const a of actions) console.log(show(a));
       interface Circle { kind: "circle"; r: int; tag?: string }
       interface Rect { kind: "rect"; w: int; h: int }
       type Shape = Circle | Rect | { kind: "dot" };

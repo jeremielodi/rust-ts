@@ -562,7 +562,7 @@ declare function oneOf<V extends number | string | boolean, R>(values: readonly 
 declare function otherwise<V, R>(arm: ((value: V) => R) | Guarded<V, R>): MatchCase<V, R>;
 /** In the pattern of `like`: any value. */
 declare const _: any;
-/** In the pattern of `like`: the other elements of a list, however many. */
+/** In the pattern of `like`: zero or more elements between the prefix and suffix, e.g. [1, rest, 9]. */
 declare const rest: any;
 /**
  * An arm of a match list for a list, a tuple or an object. The pattern says what must match, the

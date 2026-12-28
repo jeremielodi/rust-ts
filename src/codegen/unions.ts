@@ -10,7 +10,7 @@ import {
 } from "./context.js";
 import { emitExpr, inferType } from "./expr.js";
 import { containsTrait, isCopy, renderType, resolveType, ty } from "./types.js";
-import { copiedVariant, primitiveUnionDisplay, primitiveUnionInfo, typeofAccess } from "./primitiveUnions.js";
+import { leaves, copiedVariant, primitiveUnionDisplay, primitiveUnionInfo, typeofAccess } from "./primitiveUnions.js";
 
 // ---------- declarations ----------
 
@@ -151,6 +151,71 @@ export function tagTest(e: Expr, ctx: Ctx): { access: TagAccess; variant: Varian
   return { access, variant, negated: e.op === "!==" || e.op === "!=" };
 }
 
+/** A tag comparison determines the opposite branch only for a two-member union. */
+export function tagBranches(e: Expr, ctx: Ctx) {
+  // Only the true side of && and the false side of || keep the first test's
+  // information. Keep the suffix grouped so short-circuit evaluation is preserved.
+  const op = e.kind === "BinaryExpr" && (e.op === "&&" || e.op === "||") ? e.op : undefined;
+  let first = e;
+  let guard: Expr | undefined;
+  while (op && first.kind === "BinaryExpr" && first.op === op) {
+    guard = guard ? { kind: "BinaryExpr", op, left: first.right, right: guard, pos: first.right.pos } : first.right;
+    first = first.left;
+  }
+  const test = tagTest(first, ctx);
+  if (!test || test.access.object.kind !== "Identifier") return;
+  const { access, variant, negated } = test;
+  const variants = access.union.variants;
+  const other = variants.size === 2 ? [...variants.values()].find(v => v !== variant) : undefined;
+  const then = op === "||" ? undefined : negated ? other : variant;
+  const otherwise = op === "&&" ? undefined : negated ? variant : other;
+  if (guard && !then && !otherwise) return;
+  return { access, then, otherwise, guard };
+}
+
+export function readsPayload(access: TagAccess, body: Stmt[]): boolean {
+  const object = access.object;
+  if (object.kind !== "Identifier") return false;
+  let found = false;
+  forEachExpr(body, e => {
+    if (e.kind === "MemberExpr" && e.object.kind === "Identifier" && e.object.name === object.name &&
+        e.property !== access.union.tag) found = true;
+  });
+  return found;
+}
+
+/** A direct assignment establishes a new variant for the rest of this block. */
+export function assignedTag(s: Stmt, ctx: Ctx) {
+  if (s.kind !== "ExprStmt" || s.expr.kind !== "AssignExpr" || s.expr.op !== "=") return;
+  const { target, value } = s.expr;
+  if (target.kind !== "Identifier") return;
+  const v = ctx.lookup(target.name);
+  if (!v) return;
+  const info = ctx.types.get(v.ty.name);
+  const union = info?.unionInfo;
+  if (!union || !info) return;
+  const tag = value.kind === "ObjectExpr" && value.fields.find(f => f.name === union.tag)?.value;
+  const variant = tag && tag.kind === "Literal" ? union.variants.get(String(tag.value))
+    : unionVariantOf(info, inferType(value, ctx).name);
+  return { access: { object: target, name: v.ty.name, union }, variant, v };
+}
+
+// Like mergeTypeofExit, make the continuation a branch for ownership analysis.
+// Keep track of synthetic branches so codegen can emit a flat let-else guard.
+export const tagExits = new WeakSet<Stmt>();
+export function mergeTagExit(list: Stmt[], i: number, ctx: Ctx): void {
+  const s = list[i];
+  if (s?.kind !== "IfStmt" || s.else || i + 1 === list.length || !leaves(s.then)) return;
+  const test = tagBranches(s.test, ctx);
+  if (!test?.otherwise) return;
+  const rest = list.slice(i + 1);
+  const object = test.access.object;
+  if (object.kind !== "Identifier" || !readsPayload(test.access, rest)) return;
+  s.else = { kind: "Block", body: rest, pos: rest[0]!.pos };
+  list.length = i + 1;
+  if (!readsPayload(test.access, [s.then])) tagExits.add(s);
+}
+
 /** Pattern without bindings: `Shape::Circle { .. }`, `Shape::Rect(_)`, `Shape::Empty`. */
 export function plainPattern(name: string, v: VariantInfo): string {
   if (v.struct) return `${name}::${v.variant}(_)`;
@@ -237,11 +302,22 @@ function namesIn(node: unknown, out = new Set<string>()): Set<string> {
 }
 
 /** Pattern of an arm narrowed to `variant`, binding only what `body` reads. */
-export function narrowArm(access: TagAccess, variant: VariantInfo, body: Stmt[], mutable: boolean, ctx: Ctx): { pattern: string; narrowing?: Narrowing } {
+export function narrowArm(access: TagAccess, variant: VariantInfo, body: Stmt[], mutable: boolean, ctx: Ctx, reassign = false): { pattern: string; narrowing?: Narrowing } {
   const path = `${access.name}::${variant.variant}`;
   const object = access.object;
   const v = object.kind === "Identifier" ? ctx.lookup(object.name) : undefined;
   if (!v || object.kind !== "Identifier") return { pattern: plainPattern(access.name, variant) };
+  // Only bind fields used before the first replacement, including its RHS.
+  const statements = body.flatMap(s => s.kind === "Block" ? s.body : [s]);
+  const at = statements.findIndex(s => s.kind === "ExprStmt" && s.expr.kind === "AssignExpr" &&
+    s.expr.target.kind === "Identifier" && s.expr.target.name === object.name);
+  if (at >= 0) {
+    const write = statements[at]!;
+    if (write.kind === "ExprStmt" && write.expr.kind === "AssignExpr") {
+      body = [...statements.slice(0, at), { ...write, expr: write.expr.value }];
+      reassign = true;
+    }
+  }
   const mode = mutable ? "mut" as const : "ref" as const;
   if (variant.struct) {
     let used = false;
@@ -254,8 +330,9 @@ export function narrowArm(access: TagAccess, variant: VariantInfo, body: Stmt[],
       const whole: VarInfo = { rustName: v.rustName, ty: ty(variant.struct), mutable: v.mutable };
       return { pattern: `&${path}(${v.rustName})`, narrowing: { v, union: access.name, variant, whole, fields: new Map() } };
     }
-    const whole: VarInfo = { rustName: v.rustName, ty: ty(variant.struct), mutable: v.mutable, mode };
-    return { pattern: `${path}(${v.rustName})`, narrowing: { v, union: access.name, variant, whole, fields: new Map() } };
+    const binding = reassign ? ctx.freshName(v.rustName + "_value", namesIn(body)) : v.rustName;
+    const whole: VarInfo = { rustName: binding, ty: ty(variant.struct), mutable: v.mutable, mode };
+    return { pattern: `${path}(${binding})`, narrowing: { v, union: access.name, variant, whole, fields: new Map() } };
   }
   if (!variant.fields.size) return { pattern: path };
   const read: string[] = [];

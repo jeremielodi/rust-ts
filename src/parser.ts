@@ -15,10 +15,11 @@ import { lowerDestructuring } from "./destructuring.js";
 import { expandNamespaceImports, namespaceMember, referencedNames } from "./namespaceImports.js";
 import { exportLocals, sourcedReexport } from "./reexports.js";
 import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
+import { patternLinker } from "./patternConstants.js";
 import { armName, isStructuredArm, listArms, structuredArms, type ArmLowering } from "./matchArms.js";
 import { generatorReturnType, yieldStatement } from "./asyncGenerators.js";
 
-export function parse(source: string, file = "input.ts"): Program {
+export function parse(source: string, file = "input.ts", deferPatterns = false): Program {
   const result = parseSync(file, source, {
     lang: "ts", sourceType: "module", preserveParens: false,
     showSemanticErrors: true, rawTransfer: rawTransferSupported(),
@@ -26,7 +27,7 @@ export function parse(source: string, file = "input.ts"): Program {
   const error = result.errors[0];
   if (error) throw syntaxError(source, error);
   expandNamespaceImports(result.program);
-  return lowerDestructuring(new Lowering(source, result.comments, dirname(resolve(file))).program(result.program));
+  return lowerDestructuring(new Lowering(source, result.comments, dirname(resolve(file)), result.program, deferPatterns).program());
 }
 
 type Statement = O.Statement | O.Directive;
@@ -328,13 +329,16 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
 
 class Lowering {
   private comments: SourceComments;
+  private initializers = new Map<number, LetDecl>();
+  private constant?: ReturnType<typeof patternLinker>;
   private bases = new Set<string>();
 
-  constructor(private source: string, comments: OxcComment[], private moduleDir: string) {
+  constructor(private source: string, comments: OxcComment[], private moduleDir: string, private tree: O.Program, private deferPatterns: boolean) {
     this.comments = new SourceComments(source, comments);
   }
 
-  program(n: O.Program): Program {
+  program(): Program {
+    const n = this.tree;
     for (const entry of n.body) {
       const decl = entry.type === "ExportNamedDeclaration" ? entry.declaration : entry;
       if (decl?.type === "ClassDeclaration" && decl.abstract && decl.id) this.bases.add(decl.id.name);
@@ -431,6 +435,7 @@ class Lowering {
       endComments: this.comments.take(this.source.length) };
     if (localExports.length)
       exportLocals(localExports, program, referencedNames(n.body.filter(s => s.type !== "ImportDeclaration" && !isReexport(s))));
+    this.constant?.finish(program);
     return program;
   }
 
@@ -503,9 +508,11 @@ class Lowering {
     if (v.definite) return unsupported(v);
     if (resource && (!v.init || v.id.type !== "Identifier")) fail(s, "using requires an initialized local name");
     const pattern = v.id.type === "Identifier" ? undefined : bindingPattern(v.id, e => this.expr(e));
-    return { kind: "LetDecl", name: v.id.type === "Identifier" ? v.id.name : "", pattern, type: annotation(v.id.typeAnnotation),
+    const decl: LetDecl = { kind: "LetDecl", name: v.id.type === "Identifier" ? v.id.name : "", pattern, type: annotation(v.id.typeAnnotation),
       mutable: !resource && s.kind !== "const", ...(resource && { using: true }),
       init: v.init ? this.expr(v.init) : undefined, pos: s.start };
+    if (v.init && s.kind === "const") this.initializers.set(v.init.start, decl);
+    return decl;
   }
 
   private lowerStatement(s: Statement): Stmt {
@@ -914,6 +921,7 @@ class Lowering {
     const arms: MatchArm[] = [];
     // Lists of guarded arms and nested arms (matchArms.ts).
     const lower: ArmLowering = {
+      constant: (name, pos) => (this.constant ??= patternLinker(this.tree, this.initializers, this.deferPatterns)).read(name, pos),
       expr: e => this.expr(e), block: b => this.block(b), literal: l => this.literal(l),
       params: f => signature(f).params.map(p => p.name), comments: until => this.comments.take(until),
     };

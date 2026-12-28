@@ -24,12 +24,14 @@ const isName = (e: Part, name: string): boolean => e?.type === "Identifier" && e
 export function likeShape(e: O.Expression, read: Read): Shape {
   const pos = e.start;
   if (isName(e, "_")) return { test: "any", pos };
-  if (isName(e, "rest")) return fail(e, "rest is the last element of a list pattern", "like([_, rest], ([first, ...others]) => ...)");
+  if (isName(e, "rest")) return fail(e, "rest belongs directly inside a list pattern", "like([_, rest], ([first, ...others]) => ...)");
   if (e.type === "ArrayExpression") {
-    const open = isName(e.elements.at(-1) ?? null, "rest");
-    const items = (open ? e.elements.slice(0, -1) : e.elements).map(item =>
+    const index = e.elements.findIndex(item => isName(item, "rest"));
+    if (index >= 0 && e.elements.slice(index + 1).some(item => isName(item, "rest")))
+      return fail(e, "a list pattern accepts only one rest", HINT);
+    const items = e.elements.filter((_, i) => i !== index).map(item =>
       !item || item.type === "SpreadElement" ? fail(item ?? e, "a list pattern has one pattern for each element", HINT) : likeShape(item, read));
-    return { test: "list", items, ...(open && { rest: {} }), pos };
+    return { test: "list", items, ...(index >= 0 && { rest: { index } }), pos };
   }
   if (e.type === "ObjectExpression") {
     const seen = new Set<string>();
@@ -58,7 +60,7 @@ export function likeShape(e: O.Expression, read: Read): Shape {
     });
     return { test: "choice", options, pos };
   }
-  if (e.type === "Literal" || e.type === "UnaryExpression") return { test: "literal", literal: read(e), pos };
+  if (e.type === "Identifier" || e.type === "Literal" || e.type === "UnaryExpression") return { test: "literal", literal: read(e), pos };
   return fail(e, "a pattern is made of literals, enum members, undefined, range, oneOf, _, rest, lists and objects", HINT);
 }
 
@@ -88,9 +90,11 @@ export function nameShape(shape: Shape, param: O.BindingPattern, seen = new Set<
     let rest = shape.rest;
     param.elements.forEach((p, i) => {
       if (!p) return;
+      if (rest && rest.index < items.length && i >= rest.index)
+        return fail(p, "only elements before rest can be destructured with a suffix", "name the whole array to read its last elements");
       if (p.type === "RestElement") {
         if (!rest || i !== items.length) fail(p, "`...` must stand where the pattern has rest", "like([_, rest], ([first, ...others]) => ...)");
-        rest = { binding: named(p.argument, rest.binding) };
+        rest = { index: rest.index, binding: named(p.argument, rest.binding) };
       } else if (i >= items.length && shape.named) {
         while (items.length < i) items.push({ test: "any", pos: shape.pos });
         items.push(nameShape({ test: "any", pos: p.start }, p, seen));

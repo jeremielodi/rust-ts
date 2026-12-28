@@ -13,11 +13,11 @@ import { HASH } from "./nodeBuiltins.js";
 import { callSig, inferType, patternBindingType } from "./expr.js";
 import { patternLeaf } from "./matchPatterns.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
-import { tagAccess, tagTest, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
+import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { iteratorMode } from "./classIterators.js";
-import { mergeTypeofExit, typeofBranches } from "./primitiveUnions.js";
+import { mergeTypeofExit } from "./primitiveUnions.js";
 import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
 import { isValueOr } from "./valueOr.js";
@@ -240,6 +240,16 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           branches([() => visit(e.then, "owned"), () => visit(e.else, "owned")]);
           break;
         case "BinaryExpr":
+          if (e.op === "&&" || e.op === "||") {
+            const test = tagBranches(e, ctx);
+            const variant = test?.then ?? test?.otherwise;
+            if (test && variant) {
+              visit(e.left);
+              const n = typeNarrowing(test.access.object, test.access, variant, ctx);
+              branches([() => withNarrowing(n, ctx, () => visit(e.right)), () => {}]);
+              break;
+            }
+          }
           if (e.op === "??" || isValueOr(e, ctx)) {
             visit(e.left, "owned");
             branches([() => visit(e.right, "owned"), () => {}]);
@@ -405,16 +415,24 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     }
     // A statement list; a destructuring `let` remembers the statements after it.
     function each(list: Stmt[]): void {
+      const depth = ctx.narrowings.length;
       for (let i = 0; i < list.length; i++) {
         // `if (typeof x === "number")`: the branch that runs takes the place of the if (typeofCheck.ts).
         foldTypeofIf(list, i, ctx, typeofRead);
         // `if (typeof id === "string") return ...;` narrows the code after it (primitiveUnions.ts).
         mergeTypeofExit(list, i, ctx);
+        if (!armDepth) mergeTagExit(list, i, ctx);
         const s = list[i];
         if (!s) break;
         if (s.kind === "LetDecl" || s.kind === "IfStmt") ctx.following.set(s, list.slice(i + 1));
         stmt(s);
+        const next = assignedTag(s, ctx);
+        if (next?.variant) {
+          const n = typeNarrowing(next.access.object, next.access, next.variant, ctx);
+          if (n) ctx.narrowings.push(n);
+        }
       }
+      ctx.narrowings.length = depth;
     }
     function stmt(s: Stmt): void {
       switch (s.kind) {
@@ -436,8 +454,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           branches([() => {
             if (s.kind === "ForOfStmt") vars.forEach(([name, t, decl]) => bind(name, t, decl));
             else if (s.test) visit(s.test);
-            stmt(s.body);
-            if (s.kind === "LoopStmt" && s.update) visit(s.update);
+            const tag = s.kind === "LoopStmt" && s.test ? tagBranches(s.test, ctx) : undefined;
+            const narrowed = tag?.then ? typeNarrowing(tag.access.object, tag.access, tag.then, ctx) : undefined;
+            withNarrowing(narrowed, ctx, () => {
+              stmt(s.body);
+              if (s.kind === "LoopStmt" && s.update) visit(s.update);
+            });
           }, () => {}]);
           depth--;
           ctx.popScope();
@@ -534,10 +556,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           visit(s.test);
           {
-            const test = tagTest(s.test, ctx);
-            const typed = typeofBranches(s.test, ctx);
-            const narrowing = typed ? typed.then : test && !test.negated ? typeNarrowing(test.access.object, test.access, test.variant, ctx) : undefined;
-            branches([() => withNarrowing(narrowing, ctx, () => stmt(s.then)), () => { if (s.else) withNarrowing(typed?.else, ctx, () => stmt(s.else!)); }]);
+            const test = tagBranches(s.test, ctx);
+            const yes = test?.then && typeNarrowing(test.access.object, test.access, test.then, ctx);
+            const no = test?.otherwise && typeNarrowing(test.access.object, test.access, test.otherwise, ctx);
+            branches([() => withNarrowing(yes, ctx, () => stmt(s.then)), () => { if (s.else) withNarrowing(no, ctx, () => stmt(s.else!)); }]);
           }
           break;
       }

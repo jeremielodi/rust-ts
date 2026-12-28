@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compile, compileProject } from "../src/compiler.js";
 import { CompileError } from "../src/diagnostics.js";
-import { compileError, hasRustc } from "./helpers.js";
+import { compileError, hasRustc, runRust } from "./helpers.js";
 
 const run = promisify(execFile);
 
@@ -215,4 +215,48 @@ describe.skipIf(!hasRustc())("module constants: Node and native", () => {
       expect(a, path).toEqual(b);
     }
   });
+});
+it.skipIf(!hasRustc())("links pattern constants through imports, aliases and re-exports", () => {
+  const project = compileFiles({
+    "base.ts": 'export const BASE = 40; export const KEY = "go";',
+    "bounds.ts": 'import { BASE as start } from "./base"; const delta = 2; export const LOW = start + delta;',
+    "api.ts": 'export { LOW as MIN } from "./bounds"; export * from "./base";',
+    "main.ts": `
+      import { MIN as first, KEY } from "./api";
+      const last = first + 2;
+      function pick(n: int): int {
+        return match(n, [range(first, last, x => x), otherwise(() => 0)]);
+      }
+      function word(w: string): int {
+        return match(w, [like(KEY, () => 1), otherwise(() => 0)]);
+      }
+      console.log(pick(41), pick(42), pick(44), pick(45), word("go"), word("no"));
+    `,
+  });
+  expect(runRust(project.rust)).toMatchObject({ code: 0, stdout: "0 42 44 0 1 0\n", warnings: "" });
+});
+
+it("checks imported alternatives against local values", () => {
+  const error = errorOf({
+    "keys.ts": "export const KEY = 7;",
+    "main.ts": 'import * as keys from "./keys"; function f(n: int): int { return match(n, [oneOf([7, keys.KEY], () => 1), otherwise(() => 0)]); }',
+  });
+  expect(error.message).toMatch(/unreachable/);
+});
+
+it("reports a dynamic pattern initializer in its defining module", () => {
+  const error = errorOf({
+    "keys.ts": "function key(): int { return 7; } export const KEY = key();",
+    "main.ts": 'import { KEY } from "./keys"; function f(n: int): int { return match(n, [like(KEY, () => 1), otherwise(() => 0)]); }',
+  });
+  expect(error.message).toMatch(/constant arithmetic/);
+  expect(error.location?.file).toMatch(/keys\.ts$/);
+});
+
+it("does not substitute an imported constant for a shadowing parameter", () => {
+  const error = errorOf({
+    "keys.ts": "export const KEY = 7;",
+    "main.ts": 'import { KEY } from "./keys"; function f(KEY: int): int { return match(KEY, [like(KEY, () => 1), otherwise(() => 0)]); }',
+  });
+  expect(error.message).toMatch(/preceding const/);
 });
