@@ -278,6 +278,14 @@ export interface MatchArm extends Commented {
 export type Shape = { pos: number; binding?: string } & (
   | { test: "any" }
   | { test: "literal"; literal: Literal }
+  /** `Color.Red`, a member of an enum. */
+  | { test: "member"; owner: string; member: string }
+  /** `undefined`: an optional value that is missing. */
+  | { test: "none" }
+  /** `range(1, 9)` */
+  | { test: "range"; first: Literal; last: Literal }
+  /** `oneOf(["a", "b"])` */
+  | { test: "choice"; options: Shape[] }
   | { test: "list"; items: Shape[]; rest?: { binding?: string };
       /** `([a, b]) =>` where the pattern has `_`: names the parts of a tuple, or of an array of a fixed size. */
       named?: boolean }

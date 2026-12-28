@@ -1935,9 +1935,34 @@ function place(point: Point): string {
 - Le compilateur vérifie que chaque valeur a un bras et refuse un bras inatteignable. `like([], ...)` et `like([_, rest], ...)` couvrent toutes les listes, donc `otherwise` est inutile.
 - Pour tester plusieurs valeurs ensemble, écris `match([n % 3, n % 5], [...])`. Aucun tableau n’est alloué sur le tas.
 - La valeur est lue sur place. Elle est copiée d’abord seulement si un bras la modifie pendant qu’il en lit une partie empruntée.
-- Un `T[]` placé dans un autre motif est refusé, car Rust ne peut pas le lire à cet endroit : nomme-le, puis teste-le dans le bras. Un `FixedArray` est accepté. Pour une union, utilise `switch` sur son tag.
+- Un `T[]` placé dans un autre motif est refusé, car Rust ne peut pas le lire à cet endroit : nomme-le, puis teste-le dans le bras. Un `FixedArray` est accepté.
 
 Lance [likePatterns.ts](examples/likePatterns.ts) avec `rust-ts run examples/likePatterns.ts`.
+
+Un motif peut aussi contenir :
+
+| Dans le motif | Ce qu’il accepte | En Rust |
+| --- | --- | --- |
+| `{ kind: "click" }` | un membre d’une union, donné par son tag | `Event::Click { x, y }` |
+| `Level.Error` | un membre d’un enum | `Level::Error` |
+| `undefined` | une valeur facultative absente | `None` |
+| `line: 1` | un champ facultatif présent et égal à 1 | `line: Some(1)` |
+| `range(48, 57)` | un entier entre deux bornes incluses | `48..=57` |
+| `oneOf(["yes", "no"])` | une des valeurs | `"yes" \| "no"` |
+
+Remplace le bras par `when(test, bras)` pour ajouter une condition :
+
+```typescript
+match(event, [
+  like({ kind: "click" }, when(({ x, y }) => x === y, ({ x }) => `diagonal ${x}`)), // if x == y
+  like({ kind: "click" }, ({ x, y }) => `click ${x},${y}`),
+  like({ kind: "close" }, () => "bye"),
+]);
+```
+
+Le tag restreint l’union dans l’éditeur aussi : `({ x, y })` ne propose que les champs de `click`. Un bras avec `when` ne compte pas pour couvrir tous les cas.
+
+Lance [unionPatterns.ts](examples/unionPatterns.ts) avec `rust-ts run examples/unionPatterns.ts`.
 
 ### Opérateurs
 

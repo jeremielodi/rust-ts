@@ -6,7 +6,7 @@
 // The first argument says what must match, and the parameter of the arrow function gives names
 // to the parts. This module merges both; codegen/likePatterns.ts checks and prints the result.
 import type * as O from "oxc-parser";
-import type { Literal, Shape } from "./ast.js";
+import type { Expr, Literal, Shape } from "./ast.js";
 import { CompileError } from "./diagnostics.js";
 
 type Read = (value: O.Expression) => Literal;
@@ -41,20 +41,38 @@ export function likeShape(e: O.Expression, read: Read): Shape {
     });
     return { test: "fields", fields, pos };
   }
+  if (isName(e, "undefined")) return { test: "none", pos };
+  if (e.type === "MemberExpression" && !e.computed && e.object.type === "Identifier" && e.property.type === "Identifier")
+    return { test: "member", owner: e.object.name, member: e.property.name, pos };
+  if (e.type === "CallExpression" && e.callee.type === "Identifier" && e.callee.name === "range") {
+    const [first, last] = e.arguments;
+    if (e.arguments.length !== 2 || first!.type === "SpreadElement" || last!.type === "SpreadElement") return fail(e, "inside like, range takes two bounds", "like({ x: range(1, 9) }, ({ x }) => ...)");
+    return { test: "range", first: read(first!), last: read(last!), pos };
+  }
+  if (e.type === "CallExpression" && e.callee.type === "Identifier" && e.callee.name === "oneOf") {
+    const [list] = e.arguments;
+    if (e.arguments.length !== 1 || list?.type !== "ArrayExpression" || !list.elements.length) return fail(e, "inside like, oneOf takes a list of values", "like({ x: oneOf([1, 2]) }, ({ x }) => ...)");
+    const options = list.elements.map(o => {
+      const shape = !o || o.type === "SpreadElement" ? fail(o ?? list, "oneOf requires literal alternatives") : likeShape(o, read);
+      return shape.test === "literal" || shape.test === "member" ? shape : fail(o!, "oneOf takes literals or enum members");
+    });
+    return { test: "choice", options, pos };
+  }
   if (e.type === "Literal" || e.type === "UnaryExpression") return { test: "literal", literal: read(e), pos };
-  return fail(e, "a pattern is made of literals, _, rest, lists and objects", HINT);
+  return fail(e, "a pattern is made of literals, enum members, undefined, range, oneOf, _, rest, lists and objects", HINT);
 }
 
 /** Gives the names of an arrow function's parameter to the parts of the pattern. */
 export function nameShape(shape: Shape, param: O.BindingPattern, seen = new Set<string>()): Shape {
-  const named = (p: O.BindingPattern): string | undefined => {
+  const named = (p: O.BindingPattern, given?: string): string | undefined => {
     if (p.type !== "Identifier") return fail(p, "the rest of a pattern is a plain name", "[first, ...others]");
-    if (p.name === "_") return undefined;
+    if (p.name === "_") return given;
     if (seen.has(p.name)) fail(p, "the names of a pattern must be distinct");
+    if (given && given !== p.name) fail(p, `the test and the arm of when name this part ${given} and ${p.name}`, "give it the same name");
     seen.add(p.name);
     return p.name;
   };
-  if (param.type === "Identifier") return { ...shape, binding: named(param) };
+  if (param.type === "Identifier") return { ...shape, binding: named(param, shape.binding) };
   if (param.type === "AssignmentPattern") return fail(param, "a match arm has no default value", "add an arm for the other values");
   if (param.type === "ArrayPattern") {
     if (shape.test === "any") {
@@ -72,7 +90,10 @@ export function nameShape(shape: Shape, param: O.BindingPattern, seen = new Set<
       if (!p) return;
       if (p.type === "RestElement") {
         if (!rest || i !== items.length) fail(p, "`...` must stand where the pattern has rest", "like([_, rest], ([first, ...others]) => ...)");
-        rest = { binding: named(p.argument) };
+        rest = { binding: named(p.argument, rest.binding) };
+      } else if (i >= items.length && shape.named) {
+        while (items.length < i) items.push({ test: "any", pos: shape.pos });
+        items.push(nameShape({ test: "any", pos: p.start }, p, seen));
       } else if (i >= items.length) fail(p, "the pattern has no such element", `add _ to the pattern: it has ${items.length} element(s)`);
       else items[i] = nameShape(items[i]!, p, seen);
     });
@@ -89,5 +110,31 @@ export function nameShape(shape: Shape, param: O.BindingPattern, seen = new Set<
     if (at < 0) fields.push({ key, shape: value });
     else fields[at] = { key, shape: value };
   }
-  return { test: "fields", fields, pos: shape.pos };
+  return { ...(shape.binding && { binding: shape.binding }), test: "fields", fields, pos: shape.pos };
+}
+
+/** The names given by an arm, each one once: `when` names the parts in its test and in its arm. */
+export function checkNames(shape: Shape): void {
+  const seen = new Set<string>();
+  const add = (name: string | undefined, pos: number) => {
+    if (name && seen.has(name)) throw new CompileError(`two parts of the pattern are named ${name}`, pos, "give the same names in the test and in the arm of when");
+    if (name) seen.add(name);
+  };
+  const visit = (s: Shape): void => {
+    add(s.binding, s.pos);
+    if (s.test === "list") { s.items.forEach(visit); add(s.rest?.binding, s.pos); }
+    if (s.test === "fields") s.fields.forEach(f => visit(f.shape));
+  };
+  visit(shape);
+}
+
+/** `when(test, arm)` in place of the arm of `like`. */
+export function guardedLike(e: O.Expression, expr: (e: O.Expression) => Expr): { test: O.ArrowFunctionExpression; guard: Expr; arm: O.ArrowFunctionExpression } | undefined {
+  if (e.type !== "CallExpression" || e.callee.type !== "Identifier" || e.callee.name !== "when") return undefined;
+  const [test, arm] = e.arguments;
+  if (e.arguments.length !== 2 || test?.type !== "ArrowFunctionExpression" || arm?.type !== "ArrowFunctionExpression" || test.async || arm.async)
+    return fail(e, "when takes a test and an arm", "like(pattern, when(({ x }) => x > 0, ({ x }) => ...))");
+  if (test.body.type === "BlockStatement") return fail(test, "the test of when is an expression", "when(({ x }) => x > 0, ...)");
+  if (test.params.length > 1) fail(test, "the test of when takes one parameter");
+  return { test, guard: expr(test.body as O.Expression), arm };
 }

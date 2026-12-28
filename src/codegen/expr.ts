@@ -2454,7 +2454,8 @@ export function emitMatch(e: MatchExpr, ctx: Ctx, expected: Ty | undefined, stat
         ? rustStringLiteral(String(leaf.literal.value)) : undefined;
       const text = literal ? ctx.freshName("matched_text") : undefined;
       const guard = guardCode(arm, ctx, g => inferType(g, ctx), g => emitExpr(g, ctx));
-      const shape = arm.pattern.kind === "ShapePattern" ? shapeCode(arm.pattern, subjectTy, arm.body, ctx) : undefined;
+      const shape = arm.pattern.kind === "ShapePattern" ? shapeCode(arm as MatchArm & { pattern: typeof arm.pattern }, subjectTy, ctx) : undefined;
+      if (shape && guard) shape.tests.push(shape.tests.length && arm.guard!.kind === "BinaryExpr" && arm.guard!.op === "||" ? `(${guard})` : guard);
       const pat = shape ? shape.code + (shape.tests.length ? " if " + shape.tests.join(" && ") : "") : patternCode(arm.pattern as Exclude<Pattern, { kind: "ShapePattern" }>, arm.body, arm.guard, text, ranges?.get(arm.pattern)) +
         (text ? ` if ${text} == ${literal}${guard ? " && (" + guard + ")" : ""}` : guard ? " if " + guard : "");
       if (arm.body.kind === "Block") {

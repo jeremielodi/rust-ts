@@ -13,7 +13,7 @@
 import type * as O from "oxc-parser";
 import type { Block, Comment, Expr, Literal, MatchArm, Pattern } from "./ast.js";
 import { CompileError } from "./diagnostics.js";
-import { likeShape, nameShape } from "./likeArms.js";
+import { checkNames, guardedLike, likeShape, nameShape } from "./likeArms.js";
 
 /** What the parser lends to this module. */
 export interface ArmLowering {
@@ -41,31 +41,48 @@ function listLiteral(value: O.Expression, lower: ArmLowering): Literal {
   return fail(value, "a match pattern requires literal values");
 }
 
+function isGuard(arg: O.CallExpression["arguments"][number] | undefined): boolean {
+  return arg?.type === "CallExpression" && arg.callee.type === "Identifier" && arg.callee.name === "when";
+}
+
 /** Ordered match arms. The helper calls disappear entirely in native code. */
 export function listArms(list: O.ArrayExpression, lower: ArmLowering): MatchArm[] {
   if (!list.elements.length) fail(list, "empty match list");
-  const shapes = list.elements.some(e => e?.type === "CallExpression" && e.callee.type === "Identifier" && e.callee.name === "like");
+  const hasLike = list.elements.some(e => e?.type === "CallExpression" && e.callee.type === "Identifier" && e.callee.name === "like");
+  const shapes = hasLike || list.elements.some(e => e?.type === "CallExpression" && isGuard(e.arguments.at(-1)));
   return list.elements.map((entry, index) => {
     if (entry?.type !== "CallExpression" || entry.callee.type !== "Identifier" || entry.optional || entry.typeArguments)
       return fail(entry ?? list, "expected range, oneOf, like or otherwise in a match list");
     const test = entry.callee.name;
     const comments = lower.comments(entry.start);
     const args = entry.arguments;
-    const arrow = args.at(-1);
+    const given = args.at(-1);
+    const guarded = given && given.type !== "SpreadElement" ? guardedLike(given, lower.expr) : undefined;
+    const arrow = guarded?.arm ?? given;
     if (arrow?.type !== "ArrowFunctionExpression" || arrow.async)
       return fail(entry, "a match list arm ends with a synchronous arrow function");
     // like(pattern, arm), and the otherwise beside it: likeArms.ts.
-    if (test === "like" || (shapes && test === "otherwise")) {
+    if (shapes) {
+      if (hasLike && (test === "range" || test === "oneOf"))
+        return fail(entry, "range and oneOf cannot be mixed with like", "use like(range(1, 9), x => ...)");
       const [pattern] = args;
       if (test === "like" && (args.length !== 2 || !pattern || pattern.type === "SpreadElement")) fail(entry, "expected like(pattern, arm)");
-      if (test === "otherwise" && (args.length !== 1 || index !== list.elements.length - 1)) fail(entry, "otherwise(arm) must be last");
+      if (test === "otherwise" && (args.length !== 1 || !guarded && index !== list.elements.length - 1)) fail(entry, "otherwise(arm) must be last");
       if (arrow.params.length > 1) fail(arrow, "a match arm takes at most one parameter");
       const [param] = arrow.params;
       if (param && (param.type === "RestElement" || param.type === "TSParameterProperty")) return fail(param, "a match arm takes one plain parameter");
-      const tested = test === "like" ? likeShape(pattern as O.Expression, l => listLiteral(l, lower)) : { test: "any" as const, pos: entry.start };
-      const shape = param ? nameShape(tested, param) : tested;
+      // A scalar arm with a guard is equivalent to like(range(...), when(...)).
+      if (test !== "like" && test !== "otherwise" && test !== "range" && test !== "oneOf")
+        return fail(entry, "expected range, oneOf, like or otherwise in a match list");
+      const tested = test === "otherwise" ? { test: "any" as const, pos: entry.start }
+        : likeShape(test === "like" ? pattern as O.Expression : { ...entry, arguments: args.slice(0, -1) }, l => listLiteral(l, lower));
+      const [first] = guarded?.test.params ?? [];
+      if (first && (first.type === "RestElement" || first.type === "TSParameterProperty")) return fail(first, "the test of when takes one plain parameter");
+      const read = first ? nameShape(tested, first) : tested;
+      const shape = param ? nameShape(read, param) : read;
+      checkNames(shape);
       const body = arrow.body.type === "BlockStatement" ? lower.block(arrow.body) : lower.expr(arrow.body as O.Expression);
-      return { pattern: { kind: "ShapePattern", shape }, body, comments, pos: entry.start };
+      return { pattern: { kind: "ShapePattern", shape }, ...(guarded && { guard: guarded.guard }), body, comments, pos: entry.start };
     }
     const params = lower.params(arrow);
     if (params.length > 1) fail(arrow, "a match arm takes at most one parameter");

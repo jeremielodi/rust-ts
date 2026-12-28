@@ -553,9 +553,13 @@ interface MatchCase<V, R> {
   test(value: V): boolean;
   arm(value: V): R;
 }
-declare function range<R>(first: number, last: number, arm: (value: number) => R): MatchCase<number, R>;
-declare function oneOf<V extends number | string | boolean, R>(values: readonly V[], arm: (value: V) => R): MatchCase<V, R>;
-declare function otherwise<V, R>(arm: (value: V) => R): MatchCase<V, R>;
+/** Inside `like`: an integer between two bounds, both included. */
+declare function range(first: number, last: number): any;
+/** Inside `like`: one of these values. */
+declare function oneOf<const V extends number | string | boolean>(values: readonly V[]): V;
+declare function range<R>(first: number, last: number, arm: ((value: number) => R) | Guarded<number, R>): MatchCase<number, R>;
+declare function oneOf<V extends number | string | boolean, R>(values: readonly V[], arm: ((value: V) => R) | Guarded<V, R>): MatchCase<V, R>;
+declare function otherwise<V, R>(arm: ((value: V) => R) | Guarded<V, R>): MatchCase<V, R>;
 /** In the pattern of `like`: any value. */
 declare const _: any;
 /** In the pattern of `like`: the other elements of a list, however many. */
@@ -564,8 +568,11 @@ declare const rest: any;
  * An arm of a match list for a list, a tuple or an object. The pattern says what must match, the
  * parameter names the parts: `like([_, rest], ([first, ...others]) => ...)`, `like({ x: 0 }, ({ y }) => ...)`.
  */
-declare function like<V, R>(pattern: NoInfer<V> extends readonly (infer T)[] ? readonly T[] : Partial<NoInfer<V>>, arm: (value: V) => R): MatchCase<V, R>;
-declare function match<V, R>(value: V, arms: MatchArms<V, R> | MatchCase<NoInfer<V>, R>[]): R;
+declare function like<V, const P, R>(pattern: P, arm: ((value: Fitting<V, P>) => R) | Guarded<Fitting<V, P>, R>): MatchCase<V, R>;
+/** The members of the union V that the pattern P can match: `{ kind: "circle" }` leaves the circles. */
+type Fitting<V, P> = V extends unknown ? P extends readonly unknown[] ? V : P extends object ? (true extends { [K in keyof P]: K extends keyof V ? Never<P[K], V[K]> : true }[keyof P] ? never : V) : V : never;
+type Never<A, B> = 0 extends 1 & A ? false : [A & B] extends [never] ? true : false;
+declare function match<V, R>(value: V, arms: MatchArms<V, R> | MatchCase<V, R>[]): R;
 declare function match<T, R>(value: Option<T>, arms: { Some?: (value: T) => R; None?: () => R; _?: () => R }): R;
 /** Optional interface fields are represented as Option in generated Rust. */
 declare function match<T, R>(value: T & (undefined extends T ? unknown : never), arms: { Some: (value: Exclude<T, undefined>) => R; None: () => R }): R;
