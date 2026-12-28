@@ -1591,7 +1591,7 @@ Une construction reconnue par Oxc doit encore avoir une traduction Rust pour êt
 
 - Types précis via [prelude/rust-ts.d.ts](prelude/rust-ts.d.ts) : `int` (= `number`, i32), `long`, `double`, `float`, `i64`, `u8`...
 - `let` = modifiable, `const` = immuable ; `export` = public ; `function main(): int` = code de sortie.
-- Le compilateur refuse `null`, `any` et l’héritage de classes. `undefined` est la valeur absente d’une `Option` : `T | undefined` s’écrit comme en TypeScript (voir [Valeurs optionnelles](#valeurs-optionnelles)), et `undefined` saute aussi un argument facultatif ou doté d’une valeur par défaut.
+- Le compilateur refuse `null`, `any` et l’héritage de classes concrètes. Il accepte les [classes abstraites sans état](#classes-abstraites-sans-état). `undefined` est la valeur absente d’une `Option` : `T | undefined` s’écrit comme en TypeScript (voir [Valeurs optionnelles](#valeurs-optionnelles)), et `undefined` saute aussi un argument facultatif ou doté d’une valeur par défaut.
 - `Option` / `Result` (`Some`, `None`, `Ok`, `Err`), `match(valeur, { Ok: (v) => ..., Err: (e) => ... })` avec gardes `when(test, bras)` et motifs imbriqués (voir [Gardes et motifs imbriqués](#gardes-et-motifs-imbriqués)), propagation `f().try()` (→ `?`) et les méthodes `map`, `andThen`, `okOr`, `mapErr`... (voir [Option et Result](#option-et-result)).
 - Les commentaires du `.ts` sont conservés dans le `.rs` (`/** */` reste un commentaire de doc sur les fonctions, structs, champs et méthodes).
 - Une interface de champs produit une structure. Une interface de méthodes produit un trait que les classes déclarent avec `implements`. Le compilateur vérifie les signatures et les accès aux membres privés.
@@ -2707,6 +2707,31 @@ println!("median: {}", median(totals.clone()));
 - Ne sont pas encore pris en charge : les fonctions async ou génériques, les paramètres optionnels, Map, Set et les classes à la frontière, les références dans un type (`Option<&str>`), et les crates utilisées par le code Rust.
 
 Lance `rust-ts run examples/twin/main.ts` ou `node --import tsx examples/twin/main.ts` : la sortie est la même. Voir [stats.ts](examples/twin/stats.ts) et [stats.rs](examples/twin/stats.rs).
+
+## Classes abstraites sans état
+
+Une classe abstraite composée de méthodes publiques synchrones devient un trait Rust. Les méthodes abstraites restent obligatoires. Une méthode concrète donne son implémentation par défaut à chaque classe dérivée.
+
+```ts
+abstract class Score {
+  abstract points(): int;
+
+  twice(): int {
+    return this.points() * 2;
+  }
+}
+
+class Player extends Score {
+  points(): int { return 5; }
+}
+
+const player = new Player();
+console.log(player.twice()); // 10
+```
+
+Avec `extends`, une classe peut redéfinir une méthode avec `override`. Avec `implements`, elle doit fournir toutes les méthodes elle-même. La classe abstraite peut avoir des paramètres de type. Les champs et le constructeur appartiennent à la classe concrète. Si celle-ci déclare un constructeur, il commence par `super();`.
+
+L’héritage à plusieurs niveaux, les appels à `super.methode()` et les méthodes ayant leurs propres paramètres de type restent hors périmètre. Voir [defaultMethods.ts](examples/defaultMethods.ts) pour les appels via le type de base.
 
 ## Traits standards Rust
 

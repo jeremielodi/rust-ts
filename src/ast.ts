@@ -487,6 +487,7 @@ export interface MethodDecl extends Commented {
 
 /** Fields only → struct; methods only → trait (decided during codegen). */
 export interface InterfaceDecl extends Commented {
+  abstractBase?: boolean;
   typeParams?: TypeParam[];
   kind: "InterfaceDecl";
   name: string;
@@ -506,6 +507,7 @@ export interface InterfaceDecl extends Commented {
 }
 
 export interface ClassDecl extends Commented {
+  base?: string;
   typeParams?: TypeParam[];
   kind: "ClassDecl";
   name: string;

@@ -29,6 +29,8 @@ export interface FnSig {
 export type Receiver = "none" | "ref" | "mut"; // associated function, &self, &mut self
 
 export interface MethodInfo extends FnSig {
+  /** The trait supplies an implementation unless the class overrides it. */
+  hasDefault?: boolean;
   receiver: Receiver;
 }
 
@@ -40,6 +42,7 @@ export interface FieldInfo {
 
 /** Field interface (→ struct) or class (→ struct + impl). */
 export interface TypeInfo {
+  abstractBase?: boolean;
   operators?: import("./operators.js").OperatorMethods;
   implementedTypes?: Map<string, Ty>;
   nativeType?: Ty;

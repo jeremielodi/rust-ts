@@ -708,6 +708,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (!info) fail(`unknown class \`${e.className}\``, e.pos);
       if (e.typeArgs?.length && !info.typeParams) fail(`class \`${e.className}\` is not generic`, e.pos);
       if (info.enumInfo) fail(`\`${e.className}\` is an enum: \`new\` is not allowed`, e.pos, `use a member: ${e.className}.${[...info.enumInfo.members.keys()][0]}`);
+      if (info.abstractBase) fail("cannot instantiate abstract class " + e.className, e.pos, "construct a concrete subclass");
       if (!info.isClass) fail(`\`${e.className}\` is an interface: \`new\` is not allowed`, e.pos, "declare a `class` with a constructor");
       checkAccess(ctx, info.name, "constructor", e.pos);
       const { sig, args } = constructorInstance(e, ctx, true, expected);

@@ -230,6 +230,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       const isTrait = s.kind === "InterfaceDecl" && s.methods.length > 0;
       ctx.types.set(s.name, {
         name: s.name, isClass: s.kind === "ClassDecl", isTrait,
+        abstractBase: s.kind === "InterfaceDecl" && s.abstractBase,
         typeParams: s.typeParams,
         standard: s.kind === "ClassDecl" ? standardTraits(s) : undefined,
         traits: new Set(s.kind === "ClassDecl" ? s.implements.map(t => t.name) : []),
@@ -289,6 +290,8 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (s.kind === "ClassDecl" && s.implements.length) {
         info.implementedTypes = new Map();
         for (const ref of s.implements) {
+          if (s.base === ref.name && !names.get(ref.name)?.abstractBase)
+            fail("extends requires a method-only abstract class", ref.pos, "use implements for an interface");
           if (!names.get(ref.name)?.isTrait) fail(ref.name + " is not a trait", ref.pos, "use an interface of methods");
           if (info.implementedTypes.has(ref.name)) fail("duplicate implementation of " + ref.name, ref.pos);
           info.implementedTypes.set(ref.name, resolveType(ref, names));
@@ -323,6 +326,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
           fail("a generic method cannot implement a non-generic interface method", m.pos);
         enterGenerics(m.typeParams, ctx);
         info.methods.set(m.name, { ...sigOf(m.params, m.returnType), typeParams: m.typeParams,
+          ...(info.isTrait && m.body && { hasDefault: true }),
           receiver: m.isStatic ? "none" : "ref", ...methodAsync(m, s, ctx) });
         leaveGenerics(m.typeParams, ctx);
       }
@@ -1945,7 +1949,9 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
       return ty("Self::" + p.name);
     });
     const receiver = projected && ty(s.name, ...projected);
+    ctx.currentClass = info;
     for (const m of s.methods) emitMethod(m, info, false, out, ctx, receiver && methodSig(receiver, m.name, ctx));
+    ctx.currentClass = undefined;
     leaveGenerics(s.typeParams, ctx);
     out.comments(s.endComments, { blankLines: false });
     out.dedent();
@@ -2048,7 +2054,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   const method = dispose ? "drop" : display ? "__rust_ts_display" :
     m.name === "default" && info.standard?.factory ? "__rust_ts_default" : rustName(m.name);
   const head = `${vis}${asyncPrefix(mi)}fn ${method}${genericList(m.typeParams, true)}(${[...self, ...params].join(", ")})${retCode}`;
-  if (info.isTrait) out.line(head + ";");
+  if (info.isTrait && !m.body) out.line(head + ";");
   else {
     methodHeader(head, info, mi, out, ctx);
     enterMethod(mi, ctx);

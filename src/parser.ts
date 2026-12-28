@@ -280,12 +280,19 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
 
 class Lowering {
   private comments: SourceComments;
+  private bases = new Set<string>();
 
   constructor(private source: string, comments: OxcComment[], private moduleDir: string) {
     this.comments = new SourceComments(source, comments);
   }
 
   program(n: O.Program): Program {
+    for (const entry of n.body) {
+      const decl = entry.type === "ExportNamedDeclaration" ? entry.declaration : entry;
+      if (decl?.type === "ClassDeclaration" && decl.abstract && decl.id) this.bases.add(decl.id.name);
+      // Imported bases are checked against their resolved type during code generation.
+      if (decl?.type === "ImportDeclaration") for (const spec of decl.specifiers) this.bases.add(spec.local.name);
+    }
     this.socketIO = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "socket.io");
     const body: Stmt[] = [];
     const builtinTest = !bindsTest(n.body);
@@ -624,11 +631,18 @@ class Lowering {
 
   private structure(s: O.Class | O.TSInterfaceDeclaration): ClassDecl | InterfaceDecl {
     if (s.declare) return unsupported(s);
+    const abstract = s.type !== "TSInterfaceDeclaration" && s.abstract;
+    let base: string | undefined;
     if (s.type === "TSInterfaceDeclaration") {
       if (s.extends.length) fail(s, "extends is not supported on an interface");
     } else {
-      if (s.superClass) fail(s, "inheritance (extends) is not supported", "use an interface and implements");
-      if (s.abstract || s.decorators.length) return unsupported(s);
+      if (s.superClass) {
+        if (abstract || s.superClass.type !== "Identifier" || !this.bases.has(s.superClass.name))
+          fail(s, "extends requires a method-only abstract class", "use an interface and implements");
+        base = s.superClass.name;
+      }
+      if (abstract && s.implements?.length) fail(s, "an abstract trait cannot implement another interface");
+      if (s.decorators.length) return unsupported(s);
     }
     const fields: FieldDecl[] = [];
     const methods: MethodDecl[] = [];
@@ -638,7 +652,10 @@ class Lowering {
       const pos = m.start;
       const comments = this.comments.take(pos, prev);
       if (m.type !== "TSMethodSignature" && m.type !== "TSPropertySignature" &&
-          m.type !== "PropertyDefinition" && m.type !== "MethodDefinition") return unsupported(m);
+          m.type !== "PropertyDefinition" && m.type !== "MethodDefinition" && m.type !== "TSAbstractMethodDefinition") return unsupported(m);
+      if (m.type === "TSAbstractMethodDefinition" && !abstract) fail(m, "abstract methods require an abstract class");
+      if (abstract && (m.type === "PropertyDefinition" || ("kind" in m && m.kind === "constructor")))
+        fail(m, "an abstract trait cannot have fields or a constructor");
       const symbol = m.type === "MethodDefinition" && m.computed && m.key.type === "MemberExpression" &&
         !m.key.computed && m.key.object.type === "Identifier" && m.key.object.name === "Symbol" &&
         m.key.property.type === "Identifier" ? m.key.property.name : undefined;
@@ -659,6 +676,8 @@ class Lowering {
         if (!("kind" in m) || m.kind === "get" || m.kind === "set" || m.optional) return unsupported(m);
         const fn = "params" in m ? m : m.value;
         const isAsync = "async" in fn && fn.async;
+        if (abstract && (isAsync || fn.typeParameters || isPrivate || m.static))
+          fail(m, "an abstract trait requires public synchronous instance methods without method type parameters");
         if (isAsync && m.kind === "constructor") fail(m, "a constructor cannot be async");
         // The return type of [Symbol.iterator]() (`this`, or the iterator) is the class itself.
         const sig = signature(iterator ? { ...fn, returnType: null } : fn, e => this.expr(e), isAsync);
@@ -673,8 +692,16 @@ class Lowering {
           sig.returnType = returnType(t.args[0]);
         }
         if (fn.typeParameters && m.kind === "constructor") fail(m, "declare constructor type parameters on the class");
+        let body = "body" in fn ? fn.body : undefined;
+        if (base && m.kind === "constructor" && body) {
+          const first = body.body[0];
+          if (first?.type !== "ExpressionStatement" || first.expression.type !== "CallExpression" ||
+              first.expression.callee.type !== "Super" || first.expression.arguments.length)
+            fail(m, "a derived constructor must start with super() without arguments");
+          body = { ...body, body: body.body.slice(1) };
+        }
         const method: MethodDecl = { name, ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && { async: true }),
-          body: "body" in fn && fn.body ? this.block(fn.body, true) : undefined, comments, pos };
+          body: body ? this.block(body, true) : undefined, comments, pos };
         if (m.type === "MethodDefinition" && !method.body) fail(m, "method body expected");
         if (m.kind === "constructor") {
           if (ctor) fail(m, "only one constructor per class");
@@ -686,6 +713,10 @@ class Lowering {
     const endComments = this.comments.take(s.body.end - 1, prev);
     if (!s.id) return unsupported(s);
     const common = { name: s.id.name, fields, methods, exported: false, pos: s.start, endComments };
+    if (abstract) {
+      if (!methods.length) fail(s, "an abstract trait needs at least one method");
+      return { kind: "InterfaceDecl", abstractBase: true, ...common, ...generics(s.typeParameters) };
+    }
     if (s.type === "TSInterfaceDeclaration") {
       const params = generics(s.typeParameters);
       return { kind: "InterfaceDecl", ...common, ...params };
@@ -694,7 +725,8 @@ class Lowering {
       if (t.expression.type !== "Identifier") return unsupported(t);
       return { kind: "TypeRef" as const, name: t.expression.name, args: t.typeArguments?.params.map(typeNode) ?? [], pos: t.start };
     });
-    return { kind: "ClassDecl", ...common, ...generics(s.typeParameters), ctor, implements: traits };
+    if (base) traits.unshift({ kind: "TypeRef", name: base, args: s.superTypeArguments?.params.map(typeNode) ?? [], pos: s.start });
+    return { kind: "ClassDecl", ...common, ...generics(s.typeParameters), ctor, implements: traits, ...(base && { base }) };
   }
 
   /** A field type. A string literal type (`kind: "circle"`) is a tag: only interface and union members may declare one. */

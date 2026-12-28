@@ -45,9 +45,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     const top: Stmt[] = [];
     for (const item of program.body) {
       if (item.kind === "FnDecl") scan([item.body], ctx.fns.get(item.name));
-      else if (item.kind === "ClassDecl") {
+      else if (item.kind === "ClassDecl" || (item.kind === "InterfaceDecl" && item.methods.length)) {
         const cls = ctx.types.get(item.name)!;
-        if (item.ctor?.body) scan([item.ctor.body], cls.ctor, cls);
+        if (item.kind === "ClassDecl" && item.ctor?.body) scan([item.ctor.body], cls.ctor, cls);
         for (const m of item.methods) {
           if (m.body) scan([m.body], cls.methods.get(m.name), cls);
         }

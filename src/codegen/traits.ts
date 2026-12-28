@@ -27,6 +27,12 @@ export function checkTraits(program: Program, ctx: Ctx): void {
         seen.add(key);
         const actual = cls.methods.get(key);
         const label = name + "." + key;
+        if (!actual && required.hasDefault && s.base === name) {
+          // Make inherited methods available to concrete calls as well as trait
+          // objects. Only explicit overrides appear in the Rust impl.
+          cls.methods.set(key, required);
+          continue;
+        }
         if (!actual) fail("missing method: " + label, s.pos);
         const pos = s.methods.find(m => m.name === key)!.pos;
         if (actual.receiver === "none" || cls.privateMembers.has(key))
