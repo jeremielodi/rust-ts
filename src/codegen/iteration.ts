@@ -67,6 +67,7 @@ export function patternTypes(p: BindingPattern, t: Ty, ctx: Ctx): [Binding, Ty][
     if (t.name === "Vec") return p.elems.flatMap(b => (b ? [[b, t.args[0] ?? UNKNOWN] as [Binding, Ty]] : []));
     return fail(`cannot destructure a value of type \`${renderType(t)}\` with [...]`, p.pos, "[a, b] works on tuples and arrays");
   }
+  if (t.name === "serde_json::Value") return p.props.map(b => [b, t]);
   const info = ctx.types.get(t.name);
   if (info?.unionInfo)
     fail(`cannot destructure the union \`${info.name}\``, p.pos, `narrow it first: switch (x.${info.unionInfo.tag}) { case ${JSON.stringify([...info.unionInfo.variants.keys()][0])}: ... }`);

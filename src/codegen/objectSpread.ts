@@ -9,7 +9,7 @@
 import type { Comment, Expr, Identifier, MemberExpr, ObjectExpr, ObjectSpread, ObjectSpreadExpr } from "../ast.js";
 import { applyComments } from "./comments.js";
 import { fail, rustName, type Ctx, type FieldInfo, type TypeInfo } from "./context.js";
-import { emitExpr, emitFieldValue, emitOwned, inferType } from "./expr.js";
+import { emitExpr, emitFieldValue, emitOwned, inferType, rustStringLiteral } from "./expr.js";
 import { noneTest } from "./optional.js";
 import { restType } from "./restStructs.js";
 import { BOOL, isCopy, isKnown, renderType, UNKNOWN, type Ty } from "./types.js";
@@ -121,6 +121,32 @@ export function objectSpreadType(e: ObjectSpreadExpr, ctx: Ctx): Ty {
 
 /** The struct literal of an object with spreads, where `expected` is its interface. */
 export function emitObjectSpread(e: ObjectSpreadExpr, ctx: Ctx, expected?: Ty): string {
+  const source = e.parts[0];
+  if (e.omit && source && isSpread(source) && inferType(source.spread, ctx).name === "serde_json::Value") {
+    ctx.features.add("json");
+    ctx.features.add("orderedJson");
+    const keys = e.omit.map(rustStringLiteral).join(", ");
+    return `{
+    let source = &(${emitExpr(source.spread, ctx)});
+    let omitted: &[&str] = &[${keys}];
+    let mut rest = serde_json::Map::new();
+    match source {
+        serde_json::Value::Object(fields) => {
+            for (key, value) in fields {
+                if !omitted.contains(&key.as_str()) { rest.insert(key.clone(), value.clone()); }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (i, value) in items.iter().enumerate() {
+                let key = i.to_string();
+                if !omitted.contains(&key.as_str()) { rest.insert(key, value.clone()); }
+            }
+        }
+        _ => {}
+    }
+    serde_json::Value::Object(rest)
+}`;
+  }
   // `const copy = { ...user };`: the type of the spread value.
   if (!expected || !isKnown(expected)) expected = objectSpreadType(e, ctx);
   const info = isKnown(expected) ? ctx.types.get(expected.name) : undefined;

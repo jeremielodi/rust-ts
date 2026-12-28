@@ -1,3 +1,4 @@
+import { checkContractPurity } from "./contractPurity.js";
 import { checkTraits } from "./traits.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
 import { arithmeticImpls, discoverAllOperators, emitIndexImpls } from "./operators.js";
@@ -271,6 +272,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (ctx.fns.has(s.name)) fail(`function \`${s.name}\` is declared twice`, s.pos, "overloads are not supported");
       if (s.typeParams && s.name === "main") fail("main cannot be generic", s.pos);
       enterGenerics(s.typeParams, ctx);
+      ctx.localFunctions.set(s.name, s);
       ctx.fns.set(s.name, { ...sigOf(s.params, s.returnType), typeParams: s.typeParams, async: s.async });
       leaveGenerics(s.typeParams, ctx);
       // Route handlers own their path parameters and modify their response.
@@ -985,10 +987,10 @@ function emitContract(c: Contract, out: Out, ctx: Ctx, ret: Ty, result?: string)
   const condition = emitExpr(c.condition, ctx);
   if (inferType(c.condition, ctx).name !== "bool")
     fail("the condition of " + c.kind + " must be a boolean", c.pos);
-  const macro = c.result ? "debug_assert" : "assert";
+  checkContractPurity(c.condition, ctx);
   const message = (c.result ? "postcondition violated: " : "precondition violated: ") + c.source;
   out.comments(c.comments);
-  out.line(`${macro}!(${condition}, "{}", ${rustStringLiteral(message)});`);
+  out.line(`assert!(${condition}, "{}", ${rustStringLiteral(message)});`);
   out.comments(c.after);
   ctx.popScope();
 }
@@ -1642,6 +1644,17 @@ function emitLetPattern(s: LetDecl, pattern: BindingPattern, ctx: Ctx): string {
   if (declared) checkFieldValue(init, declared, "this declaration", ctx);
   const t = declared ?? inferType(init, ctx);
   if (!fullyKnown(t)) fail("the type of this value is unknown", init.pos, "annotate it: const [a, b]: [int, string] = ...;");
+  if (pattern.kind === "ObjectPattern" && t.name === "serde_json::Value") {
+    const src = ctx.freshName("json_source", pattern.props.map(b => rustName(b.name)));
+    const lines = [`let ${src} = &(${emitExpr(init, ctx)});`];
+    for (const b of pattern.props) {
+      const rn = rustName(b.name);
+      const mut = s.mutable && ctx.mutated.has(b) ? "mut " : "";
+      lines.push(`let ${mut}${rn} = ${src}[${rustStringLiteral(b.key)}].clone();`);
+      ctx.declare(b.name, { rustName: rn, ty: t, mutable: s.mutable });
+    }
+    return lines.join("\n");
+  }
   if (pattern.kind === "ArrayPattern" && t.name === "Vec") {
     const item = t.args[0] ?? UNKNOWN;
     if (containsTrait(item)) fail("cannot copy a trait object out of an array", init.pos);

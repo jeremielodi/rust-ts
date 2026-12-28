@@ -442,6 +442,8 @@ export type BindingPattern =
       rest?: Binding };
 
 export interface LetDecl extends Commented {
+  /** Temporary for an object rest on a possible Express request body. */
+  restBody?: boolean;
   using?: boolean;
   kind: "LetDecl";
   /** Empty when `pattern` is set. */

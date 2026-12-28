@@ -239,6 +239,8 @@ describe.skipIf(!hasRustc())("Express: Node and native", () => {
     const cases: [string, string, Record<string, string>?, string?][] = [
       ["GET", "/users"], ["GET", "/users/2"], ["GET", "/users/9"], ["GET", "/nope"],
       ["POST", "/users", json, '{"id":3,"name":"Grace"}'], ["GET", "/users"], ["GET", "/users/3"],
+      ["POST", "/public", json, '{"z":1,"password":"hidden","a":[null,{"x":true}],"token":"private"}'],
+      ["POST", "/public", json, '{"password":"only"}'], ["POST", "/public", json, '[1,2]'],
       ["POST", "/users", json, "{ bad"], ["POST", "/users", json, '"text"'],
       ["POST", "/users", { "content-type": "application/json; charset=latin1" }, "{}"],
       ["POST", "/users", json, "x".repeat(200000)],

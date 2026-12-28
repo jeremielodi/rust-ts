@@ -52,6 +52,7 @@ export function restType(e: ObjectSpreadExpr & { omit: string[] }, ctx: Ctx): Ty
   if (!part || !("spread" in part)) return UNKNOWN;
   const t = inferType(part.spread, ctx);
   if (!isKnown(t)) return UNKNOWN;
+  if (t.name === "serde_json::Value") return t;
   const info = ctx.types.get(t.name);
   if (t.name === "Option") fail("the rest of an undefined value", e.pos, "test it first: if (x !== undefined) { ... }");
   if (info?.isClass) fail("rest properties of a class instance are not supported yet", e.pos, "list the fields");

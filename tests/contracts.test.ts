@@ -14,10 +14,10 @@ native("runs the verification example in both profiles", () => {
 it("emits entry checks and one shared set of exit checks", () => {
   const out = rust(example);
   expect(out).toContain('assert!(b > 0, "{}", "precondition violated: b > 0");');
-  expect(out).toContain("debug_assert!(__rust_ts_result >= 0");
-  expect(out).toContain("debug_assert!(__rust_ts_result <= a");
-  expect(out.match(/debug_assert!/g)).toHaveLength(2);
-  expect(out.indexOf("return 0;")).toBeLessThan(out.indexOf("debug_assert!"));
+  expect(out).toContain("assert!(__rust_ts_result >= 0");
+  expect(out).toContain("assert!(__rust_ts_result <= a");
+  expect(out.match(/postcondition violated/g)).toHaveLength(2);
+  expect(out.indexOf("return 0;")).toBeLessThan(out.indexOf("postcondition violated"));
 });
 
 it("preserves contract comments and avoids shadowing parameters", () => {
@@ -30,13 +30,21 @@ it("preserves contract comments and avoids shadowing parameters", () => {
   }`);
   expect(out).toContain("// input\n    assert!");
   expect(out).toContain("); // nonnegative");
-  expect(out).toContain("// output\n    debug_assert!(__rust_ts_result_ == __rust_ts_result");
+  expect(out).toContain("// output\n    assert!(__rust_ts_result_ == __rust_ts_result");
   expect(out).toContain("); // unchanged");
 });
 
 it("distinguishes comparisons from adjacent generic closers and assignments", () => {
   expect(rust("const x: Option<int>=Some(3); console.log(x.unwrap()>=2);"))
     .toContain("x.unwrap() >= 2");
+});
+
+it("checks the whole call graph of contract helpers", () => {
+  const use = "function check(x: int): int { requires(ok(x)); return x; }";
+  const ok = "function ok(x: int): boolean { return positive(x); }";
+  expect(rust(use + ok + "function positive(x: int): boolean { return x > 0; }")).toContain("assert!(ok(x)");
+  expect(() => rust(use + ok + "function positive(x: int): boolean { console.log(x); return x > 0; }")).toThrow(/pure/);
+  expect(() => rust("function f(): int { ensures(x => Math.random() > 0); return 1; }")).toThrow(/pure/);
 });
 
 it.each([
@@ -62,7 +70,7 @@ native("checks both return paths in debug mode", () => {
   const debug = compileAndRun(bad, "debug");
   expect(debug.code).not.toBe(0);
   expect(debug.stderr).toContain("postcondition violated: result >= 0");
-  expect(compileAndRun(bad)).toMatchObject({ stdout: "-1 3\n", warnings: "", code: 0 });
+  expect(compileAndRun(bad, "release").stderr).toContain("postcondition violated: result >= 0");
 });
 
 native("retains preconditions in release builds", () => {

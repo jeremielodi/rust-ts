@@ -12,6 +12,21 @@ const USER = `
   const user: User = { id: 7, name: "Ada", password: "secret", email: "ada@example.com" };
 `;
 
+describe("dynamic JSON rest", () => {
+  it("reads the source once and excludes keys before renaming", () => {
+    const code = compile('const { password: secret, ...safe } = JSON.parse("{}"); console.log(secret, safe);');
+    expect(code.match(/serde_json::from_str/g)).toHaveLength(1);
+    expect(code).toContain('let secret = json_source["password"].clone()');
+    expect(code).toContain('let omitted: &[&str] = &["password"]');
+  });
+
+  it("keeps the original available and accepts an explicit JsonValue", () => {
+    const code = compile('const data: JsonValue = JSON.parse("{}"); const { ...copy } = data; console.log(data, copy);');
+    expect(code).toContain("let source = &(data)");
+    expect(code).toContain("let omitted: &[&str] = &[]");
+  });
+});
+
 describe("rest properties: lowering", () => {
   it("keep the rest of an object pattern", () => {
     const program = parse(`

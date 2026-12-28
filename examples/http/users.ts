@@ -21,6 +21,12 @@ app.use(morgan("dev"));
 app.use(cors());
 app.use(express.json());
 
+// Keep unknown JSON fields, excluding the two private keys.
+app.post("/public", (request, res) => {
+  const { password, token: secret, ...profile } = request.body;
+  res.json(profile);
+});
+
 // Lists every user.
 app.get("/users", (req, res) => {
   return res.json(users);

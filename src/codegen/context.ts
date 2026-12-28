@@ -263,6 +263,7 @@ export class Ctx {
   readonly types = new Map<string, TypeInfo>();
   readonly typeOnly = new Set<string>();
   readonly importedTypes = new Set<string>();
+  readonly localFunctions = new Map<string, import("../ast.js").FnDecl>();
   readonly fns = new Map<string, FnSig>();
   readonly uses = new Set<string>();
   /** `use` lines added only if the generated code names their item (the types of the Express request). */

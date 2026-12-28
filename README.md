@@ -379,7 +379,7 @@ Essaie `rust-ts run examples/asyncStreams.ts`. Le même programme tourne sous No
 
 ### Compilation rapide et cache
 
-`--dev` désactive les optimisations et active les assertions de débogage, dont `ensures`, et les vérifications de dépassement entier. Sans cette option, `build` et `run` compilent en release avec les optimisations habituelles. Les deux profils acceptent `--native`.
+`--dev` désactive les optimisations et active les assertions de débogage et les vérifications de dépassement entier. Sans cette option, `build` et `run` compilent en release avec les optimisations habituelles. Les deux profils acceptent `--native` et vérifient les contrats.
 
 À chaque appel, le compilateur régénère le Rust et interroge la version de `rustc`. Il réutilise l’exécutable si son empreinte, le Rust généré (imports compris), les versions des compilateurs et les options correspondent. Les empreintes sont dans `~/.cache/rust-ts/build-v1`. Si ce dossier est inaccessible ou si le binaire a changé, la compilation reprend. Pour conserver les deux profils, donne-leur des chemins distincts avec `-o`.
 
@@ -2614,6 +2614,17 @@ let safe = UserWithoutPassword { id: user.id, name: user.name.clone(), email: us
 
 Quand la valeur n'est plus utilisée ensuite (le résultat d'un appel, par exemple), le reste prend ses champs sans les copier. Le reste fonctionne aussi dans les paramètres (`function f({ id, ...rest }: Order)`), les boucles `for...of` et avec `let`. Le reste d'une classe, d'une interface générique, d'une interface à champ tag ou d'une interface récursive est refusé. Essaie `rust-ts run examples/restProperties.ts`. `tests/restProperties.test.ts` le compare à Node.js.
 
+Pour un objet JSON dont les clés ne sont pas connues à la compilation, déstructure directement `JSON.parse(texte)` ou `req.body`. Tu peux aussi déclarer une variable intermédiaire de type `JsonValue`. Le reste conserve les clés inconnues et copie les valeurs imbriquées. Un alias retire la clé d’origine. Par exemple, cette route de [users.ts](examples/http/users.ts) retire `password` et `token` au premier niveau.
+
+```ts
+app.post("/public", (request, res) => {
+  const { password, token: secret, ...profile } = request.body;
+  res.json(profile);
+});
+```
+
+Ce mode vise les objets JSON. Pour un tableau, le reste contient les indices sous forme de clés. Une clé extraite absente donne `null`. Les valeurs par défaut sur les clés dynamiques restent hors périmètre.
+
 ## Map et Set
 
 ```ts
@@ -3139,8 +3150,8 @@ function divide(a: int, b: int): int {
 ```
 
 - `requires` vérifie une précondition à chaque appel, même avec `rustc -O`.
-- En release avec les options par défaut de `rustc -O`, les expressions de `ensures` ne sont pas exécutées. Évite les effets de bord dans ces expressions.
-- `ensures` vérifie la valeur retournée lorsque les assertions de débogage Rust sont actives. Les retours anticipés et la propagation via `.try()` passent par les mêmes vérifications. Indique le type du résultat pour les valeurs autres que `number`.
+- `requires` et `ensures` restent actifs en mode debug et en release. Les retours anticipés et la propagation via `.try()` passent par les mêmes vérifications. Indique le type du résultat pour les valeurs autres que `number`.
+- Le compilateur vérifie la pureté des conditions. Il accepte les opérateurs, les lectures de champs, les indices, `length`, certaines fonctions déterministes de `Math` et les fonctions locales dont il peut vérifier le corps et les appels. Il refuse notamment les écritures, les sorties console et `Math.random()`, même dans une fonction auxiliaire.
 - Les conditions doivent être booléennes et sans effets de bord. Une violation provoque une panique Rust qui indique la condition (message en anglais : `precondition violated: …`).
 
 ### Prouver les contrats : `rust-ts verify`

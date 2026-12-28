@@ -491,6 +491,7 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
   forEachStmt(body.body, s => {
     if (s.kind === "LetDecl" && s.init?.kind === "MemberExpr" && s.init.property === "body" &&
         s.init.object.kind === "Identifier" && s.init.object.name === req) {
+      if (s.restBody) s.type ??= typeRef("json:value", s.pos);
       if (!s.type) fail("req.body needs an explicit type", s.pos, `const ${s.name || "user"}: User = req.body;`);
       const placeholder: CallExpr = { kind: "CallExpr", callee: { kind: "Identifier", name: "req.body", pos: s.init.pos }, args: [], pos: s.init.pos };
       app.bodies.add(placeholder);

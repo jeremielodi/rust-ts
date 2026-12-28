@@ -1266,6 +1266,7 @@ function pureStage(e: CallExpr, ctx: Ctx): boolean {
 }
 
 export function requireJsonType(t: Ty, ctx: Ctx, pos: number, what = "JSON.parse"): void {
+  if (t.name === "serde_json::Value") return;
   if (t.name === DATE.name) fail(`${what} gives the text of a date, not a Date`, pos, "declare the field as a string, then convert it: new Date(text)");
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
   if (t.name === "Vec" || t.name === "Option" || isRecord(t)) return requireJsonType(innerOf(t), ctx, pos, what);

@@ -163,9 +163,14 @@ export function lowerDestructuring(program: Program): Program {
     let source = s.init;
     let type = s.type;
     // The value of a call is read once: name it first.
-    if (!isPlace(source)) {
+    const objectRest = s.pattern.kind === "ObjectPattern" && s.pattern.rest;
+    const body = objectRest && source.kind === "MemberExpr" && source.property === "body";
+    const parse = objectRest && source.kind === "CallExpr" && source.callee.kind === "MemberExpr" &&
+      source.callee.object.kind === "Identifier" && source.callee.object.name === "JSON" && source.callee.property === "parse";
+    if (parse) type ??= { kind: "TypeRef", name: "json:value", args: [], pos: source.pos };
+    if (!isPlace(source) || body) {
       const name = fresh(s.pattern.kind === "ArrayPattern" ? "items" : "record");
-      out.push({ kind: "LetDecl", name, type, mutable: false, init: source, pos: s.pos } as LetDecl);
+      out.push({ kind: "LetDecl", name, type, mutable: false, init: source, pos: s.pos, ...(body && { restBody: true }) } as LetDecl);
       source = { kind: "Identifier", name, pos: s.pos };
       type = undefined;
     }
