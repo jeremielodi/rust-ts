@@ -25,6 +25,8 @@ import { checkImplementation } from "./traits.js";
 import { iterSource, patternTypes } from "./iteration.js";
 import { emitJoin, emitMutexCall, emitMutexNew, emitSpawn, isMutexNew, isSpawn, isThreadType, mutexNewType, spawnSig, threadMethodSig } from "./threads.js";
 import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, unionVariantOf, varOf } from "./unions.js";
+import { checkFixed, checkSize, emitFilled, refuseResize, widens } from "./constGenerics.js";
+import { sameProjection } from "./projections.js";
 import { blockCalls, orderArguments } from "./argumentOrder.js";
 import { outerTarget } from "./loopNarrowing.js";
 import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
@@ -502,8 +504,10 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
     checkImplementation(actual, expected, e.pos, ctx);
     if (!actual.trait) return "Box::new(" + emitOwned(e, ctx) + ")";
   }
+  if (expected) checkFixed(e, expected, ctx);
   const code = emitExpr(e, ctx, expected);
   const actual = inferType(e, ctx);
+  if (widens(actual, expected)) return wrap(e, ctx, ATOM) + ".to_vec()";
   if (borrowedRead(e)) return code + ".to_owned()";
   if (borrowedFieldRead(e, ctx)) return code + ".to_owned()";
   if (isCopy(actual)) return code;
@@ -590,9 +594,11 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         if (other) fail(`the elements of an array must have the same type: found \`${renderType(first)}\` and \`${renderType(other)}\``, e.pos,
           `for a pair of values, declare a tuple: const p: [${tsName(first)}, ${tsName(other)}] = [...];`);
       }
+      const open = expected?.size ? "[" : "vec![";
+      if (expected?.size) checkSize(e.items.length, expected, e.pos);
       const values = e.items.map(item => emitOwned(item.value, ctx, elem));
-      if (!e.endComments && !e.items.some(i => i.comments || i.after)) return "vec![" + values.join(", ") + "]";
-      const lines = ["vec!["];
+      if (!e.endComments && !e.items.some(i => i.comments || i.after)) return open + values.join(", ") + "]";
+      const lines = [open];
       e.items.forEach((item, i) => {
         applyComments(lines, item.comments, { pad: "    " });
         lines.push("    " + values[i] + ",");
@@ -624,7 +630,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       const condition = inferType(e.test, ctx);
       // `user ? user.name : "anonymous"`: an optional value tested as in JavaScript (truthiness.ts).
       if (isKnown(condition) && condition.name !== "bool" && !isTruthyCondition(e.test, ctx)) fail("a ternary condition must be boolean", e.test.pos);
-      const t = expected && isKnown(expected) ? expected : inferType(e, ctx);
+      const t = expected && isKnown(expected) && !expected.impl ? expected : inferType(e, ctx);
       const branch = (v: Expr) => {
         // A value where an Option is expected: Some(value).
         const vt = t.name === "Option" && !isNone(v, ctx) && inferType(v, ctx).name !== "Option" ? innerOf(t) : t;
@@ -654,13 +660,16 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (isRowsAccess(e.value, x => inferType(x, ctx))) return emitRows(e.value, resolveType(e.target, ctx.types), ctx);
       if (e.value.kind === "CallExpr" && e.value.callee.kind === "Identifier" && e.value.callee.name === "auth:verify")
         return emitCall(e.value, ctx, resolveType(e.target, ctx.types));
-      const from = inferType(e.value, ctx);
       const to = resolveType(e.target, ctx.types);
+      const filled = emitFilled(e, to, ctx);
+      if (filled) return filled;
+      const from = inferType(e.value, ctx);
       // (e as Error).message: a caught error already is one.
       if (to.name === ERROR.name) {
         if (from.name !== ERROR.name) fail("only a caught error can be seen as an Error", e.pos);
         return emitExpr(e.value, ctx, expected);
       }
+      if (sameProjection(from, to)) return emitOwned(e.value, ctx, expected);
       if (!isNumeric(from) || !isNumeric(to)) fail("as requires two numeric types", e.pos);
       return wrap(e.value, ctx, UNARY) + " as " + renderType(to);
     }
@@ -747,6 +756,7 @@ export function checkFieldValue(value: Expr, expected: Ty, label: string, ctx: C
       ctx.unbound(value.callee.name) && ["Some", "Ok", "Err"].includes(value.callee.name) && actual.name === expected.name) {
     return checkFieldValue(value.args[0], innerOf(expected, value.callee.name === "Err" ? 1 : 0), label, ctx);
   }
+  if (widens(actual, expected)) return;
   if (actual.name !== expected.name || (fullyKnown(actual) && renderType(actual) !== renderType(expected)))
     fail(`mismatched types for ${label}: expected ${renderType(expected)}, found ${renderType(actual)}`, value.pos);
 }
@@ -1161,7 +1171,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
     if (c.property === "includes") return { params: [], ret: BOOL };
     if (c.property === "join") return { params: [], ret: STRING };
-    if (["filter", "slice", "subarray", "sort", "concat"].includes(c.property)) return { params: [], ret: recvTy };
+    if (["filter", "slice", "subarray", "sort", "concat"].includes(c.property)) return { params: [], ret: { ...recvTy, size: undefined } };
     if (["some", "every"].includes(c.property)) return { params: [], ret: BOOL };
     if (c.property === "find") return { params: [], ret: ty("Option", innerOf(recvTy)) };
     if (c.property === "findIndex") return { params: [], ret: I32 };
@@ -1259,6 +1269,8 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
       if (actual.trait && mode !== "ref" && mode !== "mut")
         return code + (p.mode === "mut" ? ".as_mut()" : ".as_ref()");
     }
+    checkFixed(a, p.ty, ctx);
+    if (p.mode === "ref" && widens(inferType(a, ctx), p.ty)) return `&${code}.to_vec()`;
     // A view of an array where the function takes `&Vec<T>`.
     if (a.kind === "Identifier" && varOf(a, ctx)?.sliceView && p.mode === "ref") return `&${code}.to_vec()`;
     if (mode === "ref" || mode === "mut" || a.kind === "ThisExpr") return code;
@@ -1683,6 +1695,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     });
   }
 
+  refuseResize(c.property, objTy, c.pos);
   const root = rootVar(c.object, ctx);
   if (mutators.has(c.property) && root && !root.mutable)
     fail("cannot modify a constant: " + root.name, c.pos, "declare it with let");

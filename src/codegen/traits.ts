@@ -81,7 +81,7 @@ export function unifyTraits(ctx: Ctx): boolean {
 export function checkImplementation(actual: Ty, trait: Ty, pos: number, ctx: Ctx): void {
   if (trait.args.length) {
     const impl = actual.name === trait.name ? actual : implementedType(actual, trait.name, ctx);
-    if (!impl || renderType(impl) !== renderType(trait))
+    if (!impl || renderType({ ...impl, trait: true, impl: false }) !== renderType(trait))
       fail(renderType(actual) + " does not implement " + renderType(ty(trait.name, ...trait.args)), pos);
     return;
   }

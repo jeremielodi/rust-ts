@@ -103,7 +103,7 @@ function appendParts(target: string, parts: Item[], item: Ty, ctx: Ctx): string[
 
 /** An array literal with spreads, where `expected` may give its element type. */
 export function emitArraySpread(e: ArrayLiteral, ctx: Ctx, expected?: Ty): string {
-  const vecTy = expected?.name === "Vec" && isKnown(expected.args[0] ?? UNKNOWN) ? expected : arraySpreadType(e, ctx);
+  const vecTy = expected?.name === "Vec" && isKnown(expected.args[0] ?? UNKNOWN) ? { ...expected, size: undefined } : arraySpreadType(e, ctx);
   const item = vecTy.args[0] ?? UNKNOWN;
   if (!isKnown(item)) fail("the array needs an element type", e.pos, "give the type: const items: int[] = [...a, ...b];");
   // Arrays that stay in use, copied together: one allocation.

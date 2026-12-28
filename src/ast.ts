@@ -37,6 +37,8 @@ export interface TupleType {
 /** `int`, `string`, `Point`, `Result<int, string>` */
 export interface TypeRef {
   kind: "TypeRef";
+  /** `ReturnType<S["read"]>`: the method, whose owner is the only argument (codegen/projections.ts). */
+  method?: string;
   name: string;
   args: TypeNode[];
   pos: number;
@@ -401,6 +403,8 @@ export interface Program {
 
 export interface TypeParam {
   name: string;
+  /** `N extends number`: the size of an array (codegen/constGenerics.ts). */
+  const?: boolean;
   /** `F extends Kind`: stands for a type constructor (codegen/kinds.ts). */
   kind?: boolean;
   associated?: boolean;

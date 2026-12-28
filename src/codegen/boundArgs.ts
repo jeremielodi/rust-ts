@@ -3,8 +3,9 @@
 import type { TypeParam } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { fail, type Ctx } from "./context.js";
+import { resolveBound } from "./projections.js";
 import { implementedType, substitute } from "./generics.js";
-import { isKnown, renderType, resolveType, traitPath, type Ty } from "./types.js";
+import { isKnown, renderType, traitPath, type Ty } from "./types.js";
 
 /** The Rust text of each bound, as last resolved by boundTypes. */
 const rendered = new WeakMap<TypeParam, string[]>();
@@ -19,7 +20,7 @@ export function boundTypes(p: TypeParam, ctx: Ctx): Map<string, Ty> | undefined 
   if (!p.boundTypes) return undefined;
   const result = new Map<string, Ty>();
   p.boundTypes.forEach((node, i) => {
-    if (node) result.set(p.bounds![i]!, resolveType(node, ctx.types));
+    if (node) result.set(p.bounds![i]!, resolveBound(p, p.bounds![i]!, node, ctx));
   });
   resolvedBounds.set(p, result);
   rendered.set(p, p.bounds!.map(name => {
@@ -80,7 +81,9 @@ export function checkTypeBounds(params: TypeParam[] | undefined, args: Ty[], pos
       const declared = own?.implementedTypes?.get(name);
       if (!declared) continue; // a missing trait is reported by the caller
       const implemented = substitute(declared, new Map((own!.typeParams ?? []).map((q, j) => [q.name, actual.args[j]!])));
-      const want = written(substitute(bound, bindings)), have = written(implemented);
+      // Source<unknown> accepts any associated type.
+      const required = substitute(bound, bindings);
+      const want = written({ ...required, args: required.args.map((a, j) => bound.open?.has(j) ? implemented.args[j]! : a) }), have = written(implemented);
       if (want !== have) throw new CompileError(`${renderType(actual)} implements ${have}, not ${want}`, positions[i]!);
     }
   });

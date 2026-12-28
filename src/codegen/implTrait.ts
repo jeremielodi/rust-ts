@@ -1,0 +1,113 @@
+// P8-5e: `impl Trait` in return position, found without any syntax.
+//
+//   function make(r: double): Shape { return new Circle(r); }  →  fn make(r: f64) -> impl Shape
+//
+// Every return creates the same class, and every use of the result accepts its hidden type:
+// a method call, an argument, a value returned or stored as a `Shape`. Any other use, two
+// different classes, an exported function or a function given as a value keep `Box<dyn Shape>`.
+import type { CallExpr, Expr, FnDecl, LetDecl, NewExpr, Program, Stmt } from "../ast.js";
+import type { Ctx } from "./context.js";
+import { forEachNode } from "./lending.js";
+import type { Ty } from "./types.js";
+
+/** The class created by a returned value, and undefined when it is not known. */
+function created(e: Expr, locals: Map<string, LetDecl>): string | undefined {
+  if (e.kind === "ConditionalExpr") {
+    const then = created(e.then, locals);
+    return then === created(e.else, locals) ? then : undefined;
+  }
+  if (e.kind === "Identifier") {
+    const decl = locals.get(e.name);
+    return decl?.init && !decl.type && !decl.pattern && decl.init.kind === "NewExpr" ? created(decl.init, locals) : undefined;
+  }
+  return e.kind === "NewExpr" && !(e as NewExpr).typeArgs?.length ? e.className : undefined;
+}
+
+function returnsOneClass(fn: FnDecl, ctx: Ctx): boolean {
+  const locals = new Map<string, LetDecl>();
+  const values: Expr[] = [];
+  let clear = true;
+  forEachNode(fn.body, n => {
+    if (n.kind === "ArrowExpr") return false;
+    const s = n as Stmt;
+    if (s.kind === "LetDecl") {
+      if (locals.has(s.name) || fn.params.some(p => p.name === s.name)) clear = false;
+      locals.set(s.name, s);
+    }
+    if (s.kind === "ReturnStmt" && s.value) values.push(s.value);
+    return undefined;
+  });
+  const classes = new Set(values.map(v => created(v, locals)));
+  const [name] = classes;
+  return clear && classes.size === 1 && !!name && !!ctx.types.get(name)?.isClass && !ctx.types.get(name)!.typeParams;
+}
+
+/** Marks the functions whose result is one hidden type. */
+export function discoverImplReturns(program: Program, ctx: Ctx): void {
+  const candidates = new Map<string, FnDecl>();
+  for (const s of program.body) {
+    if (s.kind !== "FnDecl" || s.exported || s.async || s.generator || s.typeParams || s.testName || s.body.contracts?.length) continue;
+    const ret = ctx.fns.get(s.name)?.ret;
+    if (ret?.trait && returnsOneClass(s, ctx)) candidates.set(s.name, s);
+  }
+  if (!candidates.size) return;
+
+  const boxed = new Set<string>();
+  const parents = new Map<object, object | undefined>();
+  const calls: CallExpr[] = [];
+  forEachNode(program.body, (n, parent) => {
+    parents.set(n, parent);
+    if (n.kind !== "Identifier") return;
+    const name = (n as { name?: string }).name!;
+    if (!candidates.has(name)) return;
+    const call = parent as CallExpr | undefined;
+    if (call?.kind === "CallExpr" && call.callee === n) calls.push(call);
+    else boxed.add(name);
+  });
+  // A method call on the value, or an argument of a function or method of the program.
+  const accepts = (e: Expr): boolean => {
+    const parent = parents.get(e) as Expr | Stmt | undefined;
+    if (parent?.kind === "ExprStmt") return true;
+    if (parent?.kind === "MemberExpr") {
+      const call = parents.get(parent) as Expr | undefined;
+      return call?.kind === "CallExpr" && call.callee === parent && !!ctx.types.get(result(e)!.name)?.methods.has(parent.property);
+    }
+    return parent?.kind === "CallExpr" && parent.args.includes(e) && parent.callee.kind === "Identifier" &&
+      !!ctx.fns.get(parent.callee.name)?.params[parent.args.indexOf(e)]?.ty.trait;
+  };
+  const types = new Map<Expr, Ty>();
+  const result = (e: Expr): Ty | undefined => types.get(e);
+  const annotated: { fn: string; decl: LetDecl }[] = [];
+  for (const call of calls) {
+    const name = (call.callee as Expr & { kind: "Identifier" }).name;
+    const ret = ctx.fns.get(name)!.ret;
+    types.set(call, ret);
+    const decl = parents.get(call) as Stmt | undefined;
+    if (decl?.kind === "LetDecl" && decl.init === call && !decl.pattern && !decl.exported && !decl.using) {
+      const uses: Expr[] = [];
+      let unique = 0;
+      // The names of the function around the variable; of the whole program at the top level.
+      let scope: object | undefined = decl;
+      while (scope && (scope as Stmt).kind !== "FnDecl") scope = parents.get(scope);
+      forEachNode(scope ?? program.body, n => {
+        if (n.kind === "Identifier" && (n as { name?: string }).name === decl.name) uses.push(n as Expr);
+        if ("name" in n && (n as { name?: string }).name === decl.name && n.kind !== "Identifier" && n.kind !== "TypeRef") unique++;
+      });
+      for (const use of uses) types.set(use, ret);
+      const simple = decl.type?.kind === "TypeRef" && decl.type.name === ret.name;
+      if (unique === 1 && uses.every(accepts) && (!decl.type || simple)) {
+        if (decl.type) annotated.push({ fn: name, decl });
+        continue;
+      }
+    } else if (accepts(call)) continue;
+    boxed.add(name);
+  }
+  for (const [name] of candidates) {
+    if (boxed.has(name)) continue;
+    const sig = ctx.fns.get(name)!;
+    const { trait: _, ...hidden } = sig.ret;
+    sig.ret = { ...hidden, impl: true };
+  }
+  // const s: Shape = make(1): the variable has the hidden type too.
+  for (const { fn, decl } of annotated) if (!boxed.has(fn)) decl.type = undefined;
+}

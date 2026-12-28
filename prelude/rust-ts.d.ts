@@ -45,6 +45,13 @@ interface Neg<Output> { neg(): Output; }
  */
 interface Index<Key, Value> { get(index: Key): Value; set?(index: Key, value: Value): void; }
 
+/**
+ * An array whose length never changes: `[T; N]` in Rust, stored on the stack or in its owner.
+ * `const row: FixedArray<int, 4> = [1, 2, 3, 4];`. The size may be a type parameter:
+ * `function sum<N extends number>(xs: FixedArray<int, N>): int`.
+ */
+interface FixedArray<T, N extends number> extends Array<T> { readonly length: N; }
+
 // Kinds (P8-5c2). A type constructor given to an interface: Rust's generic associated types.
 /**
  * A type that waits for its argument, `this["T"]`:

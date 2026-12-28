@@ -95,6 +95,8 @@ let sqlAliases = new Set<string>();
 let ownKind = false;
 /** The type of a kind is being read. */
 let inKind = false;
+/** A bound is being read: `unknown` leaves an associated type open (codegen/projections.ts). */
+let inBound = false;
 /** The file imports pg: its unions of primitive types are SQL values. */
 let sqlEnabled = false;
 
@@ -118,6 +120,11 @@ function typeNode(n: O.TSType): TypeNode {
           n.typeName.left.left.name === "Express" ? "Express." + n.typeName.left.right.name + "." + n.typeName.right.name
         : undefined;
       if (!name) return unsupported(n.typeName);
+      // ReturnType<S["read"]>: an associated type (codegen/projections.ts).
+      const member = name === "ReturnType" && n.typeArguments?.params.length === 1 ? n.typeArguments.params[0] : undefined;
+      if (member?.type === "TSIndexedAccessType" && member.indexType.type === "TSLiteralType" && member.indexType.literal.type === "Literal" &&
+          typeof member.indexType.literal.value === "string")
+        return { kind: "TypeRef", name, method: member.indexType.literal.value, args: [typeNode(member.objectType)], pos };
       // `SqlValue[]` with `type SqlValue = string | int` (sqlUnion.ts).
       if (sqlAliases.has(name) && !n.typeArguments) return { kind: "TypeRef", name: SQL_VALUE, args: [], pos };
       return { kind: "TypeRef", name, args: n.typeArguments?.params.map(typeNode) ?? [], pos };
@@ -131,13 +138,18 @@ function typeNode(n: O.TSType): TypeNode {
       }) };
     case "TSNumberKeyword": case "TSStringKeyword": case "TSBooleanKeyword": case "TSVoidKeyword":
       return { kind: "TypeRef", name: n.type.slice(2, -7).toLowerCase(), args: [], pos };
-    case "TSAnyKeyword": case "TSUnknownKeyword": case "TSNullKeyword": case "TSUndefinedKeyword":
+    case "TSUnknownKeyword":
+      if (inBound) return { kind: "TypeRef", name: "unknown", args: [], pos };
+      // falls through
+    case "TSAnyKeyword": case "TSNullKeyword": case "TSUndefinedKeyword":
       return fail(n, "the type `" + n.type.slice(2, -7).toLowerCase() + "` is not allowed in rust-ts",
         "use a precise type or Option<T>");
     case "TSIntersectionType":
       return fail(n, "no `&` in rust-ts source", "write just the type: the compiler chooses the borrow");
     case "TSLiteralType":
       if (n.literal.type === "Literal" && typeof n.literal.value === "string") return { kind: "LiteralType", value: n.literal.value, pos };
+      if (n.literal.type === "Literal" && typeof n.literal.value === "number" && Number.isInteger(n.literal.value))
+        return { kind: "TypeRef", name: String(n.literal.value), args: [], pos };
       return fail(n, "only string literal types are supported, as the tag of a union member", 'e.g. kind: "circle"');
     case "TSUnionType":
       // `(string | int | undefined)[]`: the parameters of a computed SQL query (sqlUnion.ts).
@@ -242,6 +254,8 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
     if (names.has(name)) fail(p, "duplicate type parameter " + name);
     names.add(name);
     if (p.default || p.const || p.in || p.out) return unsupported(p);
+    // N extends number: a size (codegen/constGenerics.ts).
+    if (p.constraint?.type === "TSNumberKeyword") return { name, pos: p.start, const: true };
     const bounds = new Set<string>();
     const boundTypes: (TypeNode | undefined)[] = [];
     function addBound(bound: O.TSType): void {
@@ -250,7 +264,12 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
         fail(bound, "a type parameter bound must name a method interface");
       if (bounds.has(bound.typeName.name)) fail(bound, "duplicate bound " + bound.typeName.name);
       bounds.add(bound.typeName.name);
-      boundTypes.push(bound.typeArguments ? typeNode(bound) : undefined);
+      inBound = true;
+      try {
+        boundTypes.push(bound.typeArguments ? typeNode(bound) : undefined);
+      } finally {
+        inBound = false;
+      }
     }
     if (p.constraint) addBound(p.constraint);
     if (bounds.has("Kind") && !ownKind) {

@@ -3,6 +3,8 @@ import { fail, type Ctx, type FieldInfo, type FnSig, type MethodInfo } from "./c
 import { isKnown, renderType, resolveType, ty, UNKNOWN, type Ty } from "./types.js";
 import { boundText, boundTypes, checkBoundArgs, inferFromBounds } from "./boundArgs.js";
 import { applyBlankets } from "./blankets.js";
+import { resolveSize } from "./constGenerics.js";
+import { bindProjections, leaveProjections, projectionParams } from "./projections.js";
 import { callbackType } from "./expr.js";
 import { applyKind, isKindTy, kindPaths, OpaqueBounds } from "./kinds.js";
 
@@ -41,13 +43,17 @@ export function enterGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
 }
 
 export function leaveGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
-  for (const p of params ?? []) ctx.types.delete(p.name);
+  for (const p of params ?? []) {
+    ctx.types.delete(p.name);
+    leaveProjections(p, ctx);
+  }
 }
 
 export function genericList(params?: TypeParam[], declared = false, extra?: Map<string, Set<string>>): string {
   params = params?.filter(p => !p.kind);
   if (!params?.length) return "";
   return "<" + params.map(p => {
+    if (p.const) return declared ? `const ${p.name}: usize` : p.name;
     const bounds = [...(declared ? boundText(p) : []), ...(extra?.get(p.name) ?? [])];
     return bounds.length ? p.name + ": " + bounds.join(" + ") : p.name;
   }).join(", ") + ">";
@@ -63,12 +69,19 @@ export function boundSet(sig: FnSig, name: string, ctx: Ctx): Set<string> {
 }
 
 export function beginBounds(sig: FnSig, params: TypeParam[] | undefined, ctx: Ctx): void {
-  for (const p of params ?? []) ctx.types.get(p.name)!.bounds = p.kind ? new OpaqueBounds(p) : boundSet(sig, p.name, ctx);
+  for (const p of [...params ?? [], ...projectionParams(params)]) if (!p.const) ctx.types.get(p.name)!.bounds = p.kind ? new OpaqueBounds(p) : boundSet(sig, p.name, ctx);
 }
 
 // A caller passing Vec<U> to a callee requiring T: Clone also needs U: Clone.
 // Record edges so declaration order and recursive calls do not matter.
 export function linkBounds(sig: FnSig, params: TypeParam[] | undefined, args: Ty[], ctx: Ctx): void {
+  const open = projectionParams(params);
+  if (open.length) {
+    const bindings: Bindings = new Map(params!.map((p, i) => [p.name, args[i] ?? ty(p.name)]));
+    bindProjections(params, bindings, ctx);
+    args = [...params!, ...open].map(p => bindings.get(p.name) ?? ty(p.name));
+    params = [...params!, ...open];
+  }
   params?.forEach((p, i) => {
     function link(t: Ty): void {
       const target = ctx.types.get(t.name)?.bounds ?? ctx.derives.get(t.name);
@@ -108,7 +121,7 @@ export function substitute(t: Ty, bindings: Bindings): Ty {
   // Apply<F, T>: the type itself, once F is known (kinds.ts).
   if (t.name === "Apply" && t.args[0]?.path) return applyKind(bindings.get(t.args[0].name) ?? t.args[0], substitute(t.args[1]!, bindings));
   return bindings.get(t.name) ?? (t.args.length ? { ...t, args: t.args.map(a => substitute(a, bindings)),
-    ...(t.kindBody && { kindBody: substitute(t.kindBody, bindings) }) } : t);
+    ...(t.size && { size: substitute(t.size, bindings) }), ...(t.kindBody && { kindBody: substitute(t.kindBody, bindings) }) } : t);
 }
 
 function specialized<S extends FnSig>(sig: S, bindings: Bindings): S {
@@ -125,7 +138,9 @@ export const renameParams = <S extends FnSig>(sig: S, bindings: Bindings): S => 
 
 function receiverBindings(receiver: Ty, ctx: Ctx): Bindings {
   const params = ctx.types.get(receiver.name)?.typeParams ?? [];
-  return new Map(params.map((p, i) => [p.name, receiver.args[i] ?? ty(p.name)]));
+  const bindings: Bindings = new Map(params.map((p, i) => [p.name, receiver.args[i] ?? ty(p.name)]));
+  bindProjections(params, bindings, ctx);
+  return bindings;
 }
 
 export function fieldType(receiver: Ty, field: string, ctx: Ctx): Ty {
@@ -162,13 +177,14 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
   const explicit = call.typeArgs;
   if (explicit && explicit.length !== params.length)
     fail(`expected ${params.length} type argument(s), got ${explicit.length}`, call.pos);
-  explicit?.forEach((a, i) => bindings.set(params[i]!.name, resolveType(a, ctx.types)));
+  explicit?.forEach((a, i) => bindings.set(params[i]!.name, params[i]!.const ? resolveSize(a, ctx.types) : resolveType(a, ctx.types)));
   function match(pattern: Ty, actual: Ty): void {
     if (!isKnown(actual)) return;
     if (params!.some(p => p.name === pattern.name)) {
       if (!bindings.has(pattern.name)) bindings.set(pattern.name, actual);
     } else if (pattern.name === actual.name) {
       pattern.args.forEach((p, i) => match(p, actual.args[i] ?? UNKNOWN));
+      if (pattern.size && actual.size) match(pattern.size, actual.size);
     }
   }
   if (!explicit) {
@@ -176,6 +192,9 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
     sig.params.forEach((p, i) => {
       const value = call.args[i];
       if (value) match(p.input ?? p.ty, infer(value, ctx));
+      // sum([1, 2, 3]): the literal gives the size, and the size of its rows.
+      for (let t: Ty | undefined = p.ty, v: Expr | undefined = value; t?.size && v?.kind === "ArrayExpr"; t = t.args[0], v = v.items[0]?.value)
+        match(t.size, ty(String(v.items.length)));
     });
     inferFromBounds(params, bindings, ctx, match);
     // xs: Apply<F, A>, once F is known from its implementation.
@@ -195,6 +214,7 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
         match(fn.args.at(-1)!, callbackType(value, inputs.map(t => substitute(t, bindings)), ctx, true));
     });
   }
+  bindProjections(params, bindings, ctx);
   const args = params.map(p => {
     const actual = bindings.get(p.name) ?? UNKNOWN;
     if (validate && !isKnown(actual)) fail("cannot infer type parameter " + p.name, call.pos, "supply explicit type arguments");

@@ -3050,6 +3050,83 @@ En Rust, `F` devient un type associé générique : `trait Family { type F<T>; f
 
 Lance [kinds.ts](examples/kinds.ts) avec `rust-ts run examples/kinds.ts`. Il affiche la même sortie que sous Node.js.
 
+### Type associé d’un paramètre (`ReturnType<S["read"]>`)
+
+Une fonction générique peut accepter n’importe quelle source sans connaître le type de ses éléments. Écris `unknown` à la place du type associé dans la contrainte, puis nomme ce type avec `ReturnType<S["read"]>`.
+
+```typescript
+/** @associatedType Item */
+interface Source<Item> {
+  read(): Item;
+}
+
+function take<S extends Source<unknown>>(source: S, count: int): ReturnType<S["read"]>[] {
+  let items: ReturnType<S["read"]>[] = [];
+  for (let i = 0; i < count; i++) items.push(source.read() as ReturnType<S["read"]>);
+  return items;
+}
+```
+
+En Rust, la signature devient `fn take<S: Source>(source: &mut S, count: i32) -> Vec<S::Item>`. Si la fonction copie un élément, le compilateur ajoute `where S::Item: Clone`, aussi chez les fonctions qui l’appellent.
+
+- TypeScript donne le type `unknown` à `source.read()` : le `as ReturnType<S["read"]>` est nécessaire. Il ne produit aucun code Rust.
+- `unknown` n’est accepté que dans une contrainte, pour un paramètre marqué `@associatedType`.
+- `ReturnType` lit une méthode d’un paramètre de type. `ReturnType<typeof f>` n’est pas pris en charge.
+
+Lance [projections.ts](examples/projections.ts) avec `rust-ts run examples/projections.ts`.
+
+### Fonctions qui renvoient une interface (`impl Trait`)
+
+Tu n’as rien à écrire. Quand une fonction crée toujours la même classe, Rust reçoit `impl Shape` : la valeur n’est pas allouée sur le tas et ses méthodes sont appelées directement.
+
+```typescript
+function unit(large: boolean): Shape {
+  return large ? new Square(10.0) : new Square(1.0); // → impl Shape
+}
+
+function shape(width: double, height: double): Shape {
+  if (width === height) return new Square(width);
+  return new Rectangle(width, height); // deux classes → Box<dyn Shape>
+}
+```
+
+La fonction garde `Box<dyn Shape>` dès qu’un seul de ses résultats est rangé dans un tableau ou un champ, renvoyé par une autre fonction, ou placé dans une variable réaffectée. C’est aussi le cas des fonctions exportées, asynchrones, génériques ou avec des contrats.
+
+Lance [returnedShapes.ts](examples/returnedShapes.ts) avec `rust-ts run examples/returnedShapes.ts`.
+
+### Tableaux de taille fixe (`FixedArray`)
+
+`FixedArray<int, 4>` est un tableau dont la longueur ne change jamais. Il devient `[i32; 4]` en Rust, sans allocation sur le tas. La taille peut être un paramètre de type, `N extends number` : le compilateur vérifie alors que les tailles correspondent.
+
+```typescript
+function sum<N extends number>(values: FixedArray<int, N>): int {
+  let total = 0;
+  for (const value of values) total += value;
+  return total;
+}
+
+class Matrix<R extends number, C extends number> {
+  private cells: FixedArray<FixedArray<int, C>, R>;
+
+  constructor(cells: FixedArray<FixedArray<int, C>, R>) {
+    this.cells = cells;
+  }
+}
+
+const row: FixedArray<int, 4> = [1, 2, 3, 4];
+const zeros = new Array<int>(64).fill(0) as FixedArray<int, 64>;
+const matrix = new Matrix<2, 3>([[1, 2, 3], [4, 5, 6]]);
+console.log(sum(row), sum([10, 20]), zeros.length);
+```
+
+En Rust : `fn sum<const N: usize>(values: &[i32; N]) -> i32`, `struct Matrix<const R: usize, const C: usize>` et `let zeros = [0; 64];`.
+
+- Un `FixedArray` se lit comme un tableau ordinaire : boucles, `map`, `filter`, `slice`, spread. Là où un `int[]` est attendu, il est copié.
+- Un `int[]` ne devient pas un `FixedArray` : sa longueur n’est connue qu’à l’exécution. `push`, `pop` et les autres méthodes qui changent la longueur sont refusées.
+- `N` est une taille, pas une valeur. Dans la fonction, lis `values.length`.
+
+Lance [fixedArrays.ts](examples/fixedArrays.ts) avec `rust-ts run examples/fixedArrays.ts`.
+
 ## Types récursifs
 
 Un lien facultatif vers la même interface devient un `Option<Box<Node>>` en Rust. Omettre le champ termine la liste. Le compilateur reconnaît aussi les liens entre deux interfaces mutuellement récursives.

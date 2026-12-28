@@ -50,6 +50,8 @@ import { readPattern, unusedPattern } from "./patterns.js";
 import { discoverLending, emitLentLet, emitLentReturn, lentLet, lentLoop, lentReturnType, lentType } from "./lending.js";
 import { checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding } from "./kinds.js";
 import { refuseGenericObjects } from "./genericMethods.js";
+import { namesProjection, projectionClauses } from "./projections.js";
+import { discoverImplReturns } from "./implTrait.js";
 import { narrowedLoop } from "./loopNarrowing.js";
 import { declareRestStructs, isRestStruct } from "./restStructs.js";
 import { isOptionalCall } from "./optionalChain.js";
@@ -337,7 +339,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
           receiver: m.isStatic ? "none" : "ref", ...methodAsync(m, s, ctx) });
         leaveGenerics(m.typeParams, ctx);
       }
-      const uses = (t: Ty, name: string): boolean => t.name === name || t.args.some(a => uses(a, name));
+      const uses = (t: Ty, name: string): boolean => t.name === name || t.size?.name === name || t.args.some(a => uses(a, name));
       for (const p of info.typeParams ?? []) {
         if (info.isTrait && [...info.methods.values()].some(m =>
           uses(m.ret, p.name) || m.params.some(arg => uses(arg.ty, p.name)))) continue;
@@ -361,6 +363,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   discoverIterators(program, ctx);
   collectModuleConstants(program, ctx);
   discoverLending(program, ctx);
+  discoverImplReturns(program, ctx);
   analyzeOwnership(program, ctx);
   inferBorrows(program, ctx);
 }
@@ -475,7 +478,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   ctx.resultMode = false;
   ctx.genericHeaders.push(() => {
     const generics = borrow ? "<'a>" : genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
-    out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}fn ${name}${generics}(${params.join(", ")})${retCode} {`;
+    out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}fn ${name}${generics}(${params.join(", ")})${retCode}${projectionClauses(fn.typeParams, ctx.inferredBounds.get(sig))} {`;
   });
   out.line("}");
   out.comments(fn.after);
@@ -1934,7 +1937,7 @@ function emitStruct(
     return;
   }
   const borrowedField = ctx.borrowedFields.get(name);
-  out.line(`${vis}struct ${name}${borrowedField ? "<'a>" : genericList(info.typeParams)} {`);
+  out.line(`${vis}struct ${name}${borrowedField ? "<'a>" : genericList(info.typeParams, info.typeParams?.some(p => p.const) || [...info.fields.values()].some(f => namesProjection(f.ty)))} {`);
   out.indent();
   for (const [fname, f] of info.fields) {
     const fvis = exported && !privateFields.has(fname) ? "pub " : "";
