@@ -229,6 +229,7 @@ export class Ctx {
   lastCallInputs = new WeakSet<Expr>();
   readonly shadowedFunctions = new WeakSet<Expr>();
   readonly features = new Set<import("../cargo.js").CargoFeature>();
+  readonly blankets: import("./blankets.js").Blanket[] = [];
   readonly jsonTypes = new Set<string>();
   /** Interfaces serialized by res.json (derive Serialize). */
   readonly serializeTypes = new Set<string>();

@@ -422,6 +422,11 @@ class Lowering {
     if (comments) stmt.comments = comments;
     const doc = comments?.at(-1);
     if (doc?.text.startsWith("/**") && !doc.blankAfter) {
+      for (const tag of doc.text.matchAll(/(?:^|\n)\s*(?:\/\*\*|\*)?\s*@blanket\b(?:[ \t]+([\w$]+))?/g)) {
+        if (stmt.kind !== "FnDecl" || !tag[1]) fail(s, "@blanket requires a target trait and a generic function");
+        if (stmt.blanket) fail(s, "duplicate @blanket annotation");
+        stmt.blanket = tag[1];
+      }
       for (const tag of doc.text.matchAll(/(?:^|\n)\s*(?:\/\*\*|\*)?\s*@associatedType\b(?:[ \t]+([\w$]+))?/g)) {
         if (stmt.kind !== "InterfaceDecl" || !stmt.methods.length)
           fail(s, "@associatedType requires an interface of methods");

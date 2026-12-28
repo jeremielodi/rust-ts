@@ -1509,7 +1509,12 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
       const args = emitArgs(e.args, instance.sig, label, e.pos, ctx);
       return target.path + "(" + (variadicPath(name) ? "&[" + args + "]" : args) + ")";
     }
-    const call = `${target.path}${turbofish(instance.args, ctx)}(${emitArgs(e.args, instance.sig, label, e.pos, ctx)})` +
+    // A free @blanket call and a method call dispatch through the same trait.
+    const blanket = c.kind === "Identifier" && target.symbol.kind === "function" && ctx.localFunctions.get(c.name)?.blanket;
+    const path = blanket && c.kind === "Identifier"
+      ? `<${renderType(instance.args[0]!, ctx.uses)} as ${blanket}>::${rustName(c.name)}`
+      : target.path + turbofish(instance.args, ctx);
+    const call = `${path}(${emitArgs(e.args, instance.sig, label, e.pos, ctx)})` +
       (e.awaited ? ".await" : "");
     return target.symbol.kind === "function" ? callResult(call, e, target.sig, ctx) : call;
   }

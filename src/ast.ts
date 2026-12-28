@@ -408,6 +408,8 @@ export interface TypeParam {
 }
 
 export interface FnDecl extends Commented {
+  /** Target trait of a generic @blanket function. */
+  blanket?: string;
   async?: boolean;
   /** `async function* name(): AsyncGenerator<T>`: gives a stream of T (asyncStreams.ts). */
   generator?: boolean;

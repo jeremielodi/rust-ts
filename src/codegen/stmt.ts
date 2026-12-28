@@ -1,5 +1,6 @@
 import { checkContractPurity } from "./contractPurity.js";
 import { checkTraits } from "./traits.js";
+import { collectBlankets, emitBlanket } from "./blankets.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
 import { arithmeticImpls, discoverAllOperators, emitIndexImpls } from "./operators.js";
 import { checkDisposableClone, checkUsing, declaresDispose, DISPOSE, emitDropImpl } from "./dispose.js";
@@ -181,6 +182,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
     lines.push(...emitStandardTraits(decl, info, ctx), ...arithmeticImpls(info, ctx));
   }
   finishBounds(ctx);
+  for (const rule of ctx.blankets) items.push(emitBlanket(rule, ctx));
   for (const finish of ctx.finishStructs) finish();
   for (const { decl, lines } of enums) {
     const info = ctx.types.get(decl.name)?.enumInfo;
@@ -346,6 +348,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   }
   markRecursiveLinks(program, ctx);
   checkTraits(program, ctx);
+  collectBlankets(program, ctx);
   discoverAllOperators(program, ctx);
   discoverOperatorInterfaces(program, ctx);
   discoverIterators(program, ctx);
@@ -1974,7 +1977,8 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   out.indent();
   ctx.currentClass = info;
   emitConstructor(s, info, out, ctx);
-  const traits = [...info.traits].map(name => ctx.types.get(name)!);
+  // Blanket implementations are emitted once, never again on each class.
+  const traits = s.implements.map(ref => ctx.types.get(ref.name)!);
   for (const m of s.methods) {
     if (m.name === DISPOSE || isIteratorNext(info, m.name)) continue;
     if (traits.some(t => t.methods.has(m.name))) continue;

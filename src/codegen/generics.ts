@@ -2,6 +2,7 @@ import type { Expr, TypeNode, TypeParam } from "../ast.js";
 import { fail, type Ctx, type FieldInfo, type FnSig, type MethodInfo } from "./context.js";
 import { isKnown, renderType, resolveType, ty, UNKNOWN, type Ty } from "./types.js";
 import { boundText, boundTypes, checkBoundArgs, inferFromBounds } from "./boundArgs.js";
+import { applyBlankets } from "./blankets.js";
 
 // Type parameters are visible only while processing their declaration.
 // A constrained parameter exposes the trait's methods, without boxing the value.
@@ -31,6 +32,7 @@ export function enterGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
       }
     }
     info.methods = methods;
+    applyBlankets(info, ctx);
     if (resolved?.size) info.implementedTypes = resolved;
   }
 }

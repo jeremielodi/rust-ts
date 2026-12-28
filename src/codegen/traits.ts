@@ -2,6 +2,7 @@ import type { Program } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { isCopy, renderType, ty, type Ty } from "./types.js";
 import { implementedType, methodSig } from "./generics.js";
+import { unifyBlankets } from "./blankets.js";
 
 export function checkTraits(program: Program, ctx: Ctx): void {
   for (const s of program.body) {
@@ -52,7 +53,7 @@ export function checkTraits(program: Program, ctx: Ctx): void {
 // One dispatch slot needs the same Rust signature for every implementation.
 // Propagate stronger requirements back into the ownership fixed point.
 export function unifyTraits(ctx: Ctx): boolean {
-  let changed = false;
+  let changed = unifyBlankets(ctx);
   for (const cls of ctx.types.values()) {
     if (ctx.importedTypes.has(cls.name)) continue;
     for (const name of cls.traits) {

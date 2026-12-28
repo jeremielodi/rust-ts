@@ -2733,6 +2733,32 @@ Avec `extends`, une classe peut redéfinir une méthode avec `override`. Avec `i
 
 L’héritage à plusieurs niveaux, les appels à `super.methode()` et les méthodes ayant leurs propres paramètres de type restent hors périmètre. Voir [defaultMethods.ts](examples/defaultMethods.ts) pour les appels via le type de base.
 
+## Implémentations génériques automatiques
+
+Une fonction annotée `@blanket Print` fournit une méthode de `Print` à toutes les classes qui implémentent la contrainte de son premier argument. Dans cet exemple, chaque classe qui implémente `Show` obtient aussi `Print` dans le code Rust.
+
+```ts
+interface Show { show(): string; }
+interface Print { print(): void; }
+
+/** @blanket Print */
+function print<T extends Show>(value: T): void {
+  console.log(value.show());
+}
+
+class Status implements Show {
+  show(): string { return "ready"; }
+}
+
+print(new Status());
+```
+
+Le compilateur génère une seule fois `impl<T: Show> Print for T`. Le premier argument devient le récepteur Rust (`&self` ou `&mut self`). Les autres arguments et le résultat doivent correspondre à la méthode de même nom. Pour un trait à plusieurs méthodes, annote une fonction par méthode obligatoire avec la même contrainte.
+
+Sous Node.js, le commentaire ne modifie aucun prototype. Utilise `print(value)` pour exécuter le même fichier dans les deux environnements. Les appels `value.print()` qui reposent uniquement sur cette annotation et les contraintes déduites sont propres au compilateur rust-ts.
+
+Cette version accepte une seule contrainte, deux traits sans paramètres génériques, une cible locale et des fonctions synchrones à arguments obligatoires. Elle refuse les cycles et les implémentations qui se chevauchent. Voir [blankets.ts](examples/blankets.ts).
+
 ## Traits standards Rust
 
 Le compilateur reconnaît ces méthodes publiques sur les classes.
