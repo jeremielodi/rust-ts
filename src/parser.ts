@@ -64,8 +64,9 @@ function declaresKind(body: O.Program["body"]): boolean {
 }
 
 type FunctionLike = O.Function | O.TSMethodSignature | O.ArrowFunctionExpression;
-const binary = new Set(["+", "-", "*", "/", "%", "==", "!=", "===", "!==", "<", ">", "<=", ">=", "&&", "||", "??", "in"]);
-const assignments = new Set(["=", "+=", "-=", "*=", "/=", "%="]);
+const binary = new Set(["+", "-", "*", "/", "%", "==", "!=", "===", "!==", "<", ">", "<=", ">=", "&&", "||", "??", "in",
+  "&", "|", "^", "<<", ">>", ">>>"]);
+const assignments = new Set(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]);
 /** Error classes a program can throw and test with instanceof. */
 export const ERROR_CLASSES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"]);
 
@@ -1105,7 +1106,7 @@ class Lowering {
         if (!binary.has(n.operator) || n.left.type === "PrivateIdentifier") return unsupported(n);
         return { kind: "BinaryExpr", op: n.operator, left: this.expr(n.left), right: this.expr(n.right), pos };
       case "UnaryExpression":
-        if (!["!", "+", "-", "delete", "typeof"].includes(n.operator)) return unsupported(n);
+        if (!["!", "~", "+", "-", "delete", "typeof"].includes(n.operator)) return unsupported(n);
         return { kind: "UnaryExpr", op: n.operator, operand: this.expr(n.argument), pos };
       case "AssignmentExpression":
         if (!assignments.has(n.operator)) return unsupported(n);

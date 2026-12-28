@@ -33,6 +33,17 @@ async function counterexample(source: string, fn: string, kind: string): Promise
   return Object.fromEntries(o.counterexample);
 }
 
+it("verifies integer complement and width-masked shifts", async () => {
+  const result = await statuses(`
+    function bits(x: u8): u8 {
+      ensures(r => (r ^ x) === 255);
+      ensures(r => (r << 8) === r);
+      return ~x;
+    }
+  `, "bits");
+  expect(Object.values(result)).toEqual(["proved", "proved"]);
+});
+
 it("checks ternary obligations only on the selected path", async () => {
   const result = await statuses(`
     function safe(x: int): int {

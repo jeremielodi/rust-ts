@@ -288,7 +288,7 @@ class FunctionVerifier {
       case "CastExpr": return sortOf(e.target);
       case "CallExpr": return e.callee.kind === "Identifier" ? this.fns.get(e.callee.name)?.ret : undefined;
       case "UnaryExpr": return e.op === "!" ? "bool" : this.hint(e.operand, env);
-      case "BinaryExpr": return ["+", "-", "*", "/", "%"].includes(e.op)
+      case "BinaryExpr": return ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op)
         ? this.hint(e.left, env) ?? this.hint(e.right, env) : "bool";
       case "ConditionalExpr": return this.hint(e.then, env) ?? this.hint(e.else, env);
     }
@@ -329,6 +329,8 @@ class FunctionVerifier {
         const x = this.value(e.operand, env, pc, expected);
         if (x.sort === "bool") throw new Unsupported(e.pos, "expected an integer");
         if (e.op === "+") return x;
+        if (e.op === "~") return { sort: x.sort, z: x.z.not() };
+        if (e.op !== "-") throw new Unsupported(e.pos, "unsupported unary operator " + e.op);
         const { bits, signed, min } = layout(x.sort);
         if (!signed) throw new Unsupported(e.pos, "cannot negate an unsigned integer");
         this.obligation("overflow", show(e), e.pos, pc, x.z.neq(Z3.BitVec.val(min, bits)));
@@ -379,7 +381,15 @@ class FunctionVerifier {
     const { sort, z: a } = left;
     const b = right.z;
     const { bits, signed, min, max } = layout(sort);
+    if (["&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && right.sort !== sort)
+      throw new Unsupported(e.pos, "bitwise verification requires matching integer types");
     switch (e.op) {
+      case "&": return { sort, z: a.and(b) };
+      case "|": return { sort, z: a.or(b) };
+      case "^": return { sort, z: a.xor(b) };
+      case "<<": return { sort, z: a.shl(b.and(bits - 1)) };
+      case ">>": return { sort, z: signed ? a.shr(b.and(bits - 1)) : a.lshr(b.and(bits - 1)) };
+      case ">>>": return { sort, z: a.lshr(b.and(bits - 1)) };
       case "<": return { sort: "bool", z: signed ? a.slt(b) : a.ult(b) };
       case "<=": return { sort: "bool", z: signed ? a.sle(b) : a.ule(b) };
       case ">": return { sort: "bool", z: signed ? a.sgt(b) : a.ugt(b) };

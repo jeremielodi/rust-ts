@@ -352,6 +352,97 @@ type usize = number;
 type f32 = number;
 type f64 = number;
 
+/** Native integer operations. The compiler checks the receiver's signedness and width. */
+interface Number {
+  wrappingAdd(other: number): number;
+  wrappingSub(other: number): number;
+  wrappingMul(other: number): number;
+  wrappingDiv(other: number): number;
+  wrappingRem(other: number): number;
+  wrappingDivEuclid(other: number): number;
+  wrappingRemEuclid(other: number): number;
+  wrappingPow(count: number): number;
+  wrappingShl(count: number): number;
+  wrappingShr(count: number): number;
+  wrappingNeg(): number;
+  wrappingAbs(): number;
+  checkedAdd(other: number): Option<number>;
+  checkedSub(other: number): Option<number>;
+  checkedMul(other: number): Option<number>;
+  checkedDiv(other: number): Option<number>;
+  checkedRem(other: number): Option<number>;
+  checkedDivEuclid(other: number): Option<number>;
+  checkedRemEuclid(other: number): Option<number>;
+  checkedPow(count: number): Option<number>;
+  checkedShl(count: number): Option<number>;
+  checkedShr(count: number): Option<number>;
+  checkedNeg(): Option<number>;
+  checkedAbs(): Option<number>;
+  saturatingAdd(other: number): number;
+  saturatingSub(other: number): number;
+  saturatingMul(other: number): number;
+  saturatingDiv(other: number): number;
+  saturatingPow(count: number): number;
+  saturatingNeg(): number;
+  saturatingAbs(): number;
+  overflowingAdd(other: number): [number, boolean];
+  overflowingSub(other: number): [number, boolean];
+  overflowingMul(other: number): [number, boolean];
+  overflowingDiv(other: number): [number, boolean];
+  overflowingRem(other: number): [number, boolean];
+  overflowingDivEuclid(other: number): [number, boolean];
+  overflowingRemEuclid(other: number): [number, boolean];
+  overflowingPow(count: number): [number, boolean];
+  overflowingShl(count: number): [number, boolean];
+  overflowingShr(count: number): [number, boolean];
+  overflowingNeg(): [number, boolean];
+  overflowingAbs(): [number, boolean];
+  pow(count: number): number;
+  rotateLeft(count: number): number;
+  rotateRight(count: number): number;
+  countOnes(): u32;
+  countZeros(): u32;
+  leadingZeros(): u32;
+  trailingZeros(): u32;
+  leadingOnes(): u32;
+  trailingOnes(): u32;
+  reverseBits(): number;
+  isPowerOfTwo(): boolean;
+  nextPowerOfTwo(): number;
+  checkedNextPowerOfTwo(): Option<number>;
+  swapBytes(): number;
+  toLe(): number;
+  toBe(): number;
+  toLeBytes(): u8[];
+  toBeBytes(): u8[];
+  toNeBytes(): u8[];
+}
+
+interface RustIntegerType {
+  readonly MIN: number;
+  readonly MAX: number;
+  readonly BITS: u32;
+  fromLeBytes(bytes: u8[]): number;
+  fromBeBytes(bytes: u8[]): number;
+  fromNeBytes(bytes: u8[]): number;
+}
+declare const i8: RustIntegerType;
+declare const i16: RustIntegerType;
+declare const i32: RustIntegerType;
+declare const i64: RustIntegerType;
+declare const i128: RustIntegerType;
+declare const isize: RustIntegerType;
+declare const u8: RustIntegerType;
+declare const u16: RustIntegerType;
+declare const u32: RustIntegerType;
+declare const u64: RustIntegerType;
+declare const u128: RustIntegerType;
+declare const usize: RustIntegerType;
+declare const int: RustIntegerType;
+declare const long: RustIntegerType;
+declare const short: RustIntegerType;
+declare const byte: RustIntegerType;
+
 /** Checked integer conversion. Out-of-range values produce Err. */
 declare function tryInto<T extends number>(value: number): Result<T, string>;
 /** Strict integer parsing, defaulting to a signed 32-bit result. */

@@ -1906,6 +1906,31 @@ function lineTotal(line: Line): double {
 
 Les champs de type `number` correspondent à des entiers Rust `i32`. Pour une remise de 15 %, utilise `0.15` et des opérandes de type `double` comme dans [arithmetic.ts](examples/arithmetic.ts). Quand tu combines `??` avec `&&` ou `||`, ajoute des parenthèses comme en TypeScript.
 
+### Entiers et dépassements
+
+Les méthodes de [integers.ts](examples/integers.ts) utilisent la largeur du type déclaré. Exécute cet exemple avec `rust-ts run examples/integers.ts`. Ces méthodes sont propres à la compilation native. Node.js efface les annotations de largeur et ne peut pas distinguer un `u8` d’un `u128` à partir d’un `number`.
+
+```ts
+const high: u8 = 250;
+const wrapped = high.wrappingAdd(10);            // 4
+const capped = high.saturatingAdd(10);           // 255
+const checked = high.checkedAdd(10);             // None
+const [value, overflow] = high.overflowingAdd(10); // 4, true
+```
+
+Ces quatre familles suivent les règles de Rust en debug comme en release. Les variantes `checked` renvoient une `Option`, y compris pour une division par zéro. Les autres variantes de division et de reste échouent si le diviseur vaut zéro. Le prélude liste les opérations disponibles pour chaque famille. Le compilateur vérifie le signe, la largeur et le nombre d’arguments.
+
+Les opérateurs `&`, `|`, `^`, `~`, `<<`, `>>` et `>>>` conservent la largeur de l’entier. La distance des décalages est réduite modulo cette largeur. Sur un entier signé, `>>` propage le signe et `>>>` insère des zéros en conservant le type de gauche. Pour détecter une distance excessive, utilise `checkedShl` ou `checkedShr`. Les rotations, comptages de bits et inversions s’écrivent par exemple `x.rotateLeft(8)`, `x.countOnes()`, `x.leadingZeros()`, `x.reverseBits()` et `x.swapBytes()`.
+
+```ts
+const word = u32.fromBeBytes([18, 52, 86, 120]);
+const bytes = word.toLeBytes(); // FixedArray<u8, 4>
+const original = u32.fromLeBytes(bytes);
+const limit = u128.MAX;
+```
+
+Les suffixes `Le`, `Be` et `Ne` désignent respectivement le petit-boutisme, le grand-boutisme et l’ordre natif. Les constructeurs prennent un littéral de tableau ou un tableau fixe de la taille exacte. Pour `isize` et `usize`, Rust vérifie la taille sur la cible de compilation. Les constantes `MIN`, `MAX` et `BITS` sont disponibles sur chaque type entier.
+
 ### Conversions numériques
 
 Les entiers signés et non signés existent en 8, 16, 32, 64 et 128 bits. `usize` et `isize` prennent la largeur des pointeurs. Le type `int` reste un `i32` et `byte` un `u8`.

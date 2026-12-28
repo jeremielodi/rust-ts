@@ -41,6 +41,7 @@ import { emitPromiseCall, future, promiseSig } from "./promises.js";
 import { emitTimerCall, timerSig } from "./timers.js";
 import { dateArithmeticType, dateSig, emitDateBinary, emitDateCall, emitDateNew, isDateNew, refuseDateText } from "./dates.js";
 import { emitNumberTest, floatArithmetic, isLiteralArithmetic, numberTestSig } from "./numbers.js";
+import { emitIntegerMethod, emitShift, integerConstant, integerMethod, shiftCode, shifts } from "./integers.js";
 import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js";
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
 import { emitValueOr, isValueOr, valueOrType } from "./valueOr.js";
@@ -74,6 +75,7 @@ import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, i
 const PREC: Record<string, number> = {
   "*": 12, "/": 12, "%": 12,
   "+": 11, "-": 11,
+  "<<": 10, ">>": 10, ">>>": 10, "&": 9, "^": 8, "|": 7,
   "==": 6, "!=": 6, "===": 6, "!==": 6, "<": 6, ">": 6, "<=": 6, ">=": 6,
   "&&": 5, "||": 4,
   // `e.name == "TypeError"`
@@ -91,6 +93,7 @@ function precOf(e: Expr, ctx: Ctx): number {
   // (e as Error) is the caught error itself.
   if (e.kind === "CastExpr") return resolveType(e.target, ctx.types).name === ERROR.name ? ATOM : 0;
   if (e.kind === "ConditionalExpr") return 0;
+  if (e.kind === "BinaryExpr" && e.op === ">>>") return 0;
   if (e.kind === "BinaryExpr" && e.op === "??") return cheapDefault(e.right) ? ATOM : 0;
   if (e.kind === "BinaryExpr" && isValueOr(e, ctx)) return 0;
   if (e.kind === "BinaryExpr") return isStringConcat(e, ctx) ? ATOM : PREC[e.op] ?? ATOM;
@@ -223,6 +226,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (COMPARISON.has(e.op) || e.op === "&&" || e.op === "||" || e.op === "instanceof") return BOOL;
       if (isStringConcat(e, ctx)) return STRING;
       const l = inferType(e.left, ctx);
+      if (shifts.has(e.op)) return l;
       const r = inferType(e.right, ctx);
       const overloaded = arithmeticType(l, e.op, ctx);
       if (overloaded) return overloaded;
@@ -294,6 +298,8 @@ function processArgv(e: MemberExpr, ctx: Ctx): boolean {
 }
 
 function memberType(e: MemberExpr, ctx: Ctx): Ty {
+  const constant = integerConstant(e, ctx);
+  if (constant) return constant.type;
   // process.env.PORT (processEnv.ts)
   const env = envType(e, ctx) ?? recordReadType(e, ctx);
   if (env) return env;
@@ -655,7 +661,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "BinaryExpr":
       // 24 * 3600 * 1000 where a double is expected → 24.0 * 3600.0 * 1000.0 (numbers.ts).
       if (expected && isFloat(expected) && isLiteralArithmetic(e)) return floatArithmetic(e, x => emitLiteral(x, expected));
-      return emitBinary(e, ctx);
+      return emitBinary(e, ctx, expected);
     case "CastExpr": {
       if (isRowsAccess(e.value, x => inferType(x, ctx))) return emitRows(e.value, resolveType(e.target, ctx.types), ctx);
       if (e.value.kind === "CallExpr" && e.value.callee.kind === "Identifier" && e.value.callee.name === "auth:verify")
@@ -674,6 +680,10 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return wrap(e.value, ctx, UNARY) + " as " + renderType(to);
     }
     case "UnaryExpr": {
+      if (e.op === "~") {
+        if (!isInt(inferType(e.operand, ctx))) fail("~ requires an integer", e.pos);
+        return "!" + wrap(e.operand, ctx, UNARY, expected);
+      }
       if (e.op === "+") return emitExpr(e.operand, ctx, expected);
       // delete r[key] (records.ts).
       if (e.op === "delete") return emitDelete(e, ctx)!;
@@ -891,7 +901,7 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
   return `match ${source} { Some(value) => ${present}, None => ${other} }`;
 }
 
-function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
+function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): string {
   if (e.op === "??") return emitPatternDefault(e, ctx) ?? emitCoalesce(e.left, e.right, ctx);
   const chosen = emitValueOr(e, ctx) ?? emitIn(e, ctx);
   if (chosen) return chosen;
@@ -919,6 +929,13 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx): string {
   const p = PREC[e.op] ?? ATOM;
   const lt = inferType(e.left, ctx);
   const rt = inferType(e.right, ctx);
+  if (shifts.has(op) || ["&", "|", "^"].includes(op)) {
+    if (!isInt(lt) || !isInt(rt)) fail(op + " requires integer operands", e.pos);
+    if (shifts.has(op)) {
+      const width = expected && isInt(expected) && isLiteralArithmetic(e.left) ? expected : lt;
+      return emitShift(e.left, op, e.right, width, ctx);
+    }
+  }
   // `client !== ws`: the same connection (ws compares references).
   if (isWs(lt) || isWs(rt)) {
     if (!isWs(lt) || !isWs(rt) || !["==", "!="].includes(op)) fail(`operator ${e.op} compares two WebSocket connections here`, e.pos);
@@ -985,6 +1002,8 @@ function isRecursiveLink(e: Expr, ctx: Ctx): boolean {
 }
 
 function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
+  const constant = integerConstant(e, ctx);
+  if (constant) return constant.code;
   if (isSharedValue(e, ctx)) return emitSharedValue(e, ctx);
   if (e.property === "length" && isRowsAccess(e.object, x => inferType(x, ctx)))
     return `(${wrap(e.object.object, ctx, ATOM)}.rows.len() as i32)`;
@@ -1151,6 +1170,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const from = arrayFrom(e, ctx);
   if (from) return { params: [], ret: ty("Vec", iterSource(from, ctx)?.item ?? UNKNOWN) };
   const recvTy = inferType(c.object, ctx);
+  const integer = integerMethod(c, recvTy, ctx);
+  if (integer) return { params: [], ret: integer.ret };
   if (recvTy.name === HASH.name) return hashSig(e, c.property);
   if (recvTy.name === RESPONSE.name && c.property === "text") return { async: true, params: [], ret: STRING };
   // The type of response.json() comes from the declaration that receives it.
@@ -1622,6 +1643,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
 
   checkChaining(c, ctx);
   const objTy = c.object.kind === "ThisExpr" ? (ctx.currentClass ? ty(ctx.currentClass.name) : UNKNOWN) : inferType(c.object, ctx);
+  const integer = emitIntegerMethod(e, c, objTy, ctx);
+  if (integer) return integer;
   if (c.object.kind === "ThisExpr" && ctx.ctorLocals) fail("calling a method in the constructor is not supported", c.pos);
   const consumes = ["Option", "Result"].includes(objTy.name) && consumingMethods.has(c.property) || wrapperConsumes(objTy, c.property);
   // Iterator chains, and array chains fused into one iterator (lazyChains.ts).
@@ -2124,6 +2147,17 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
     if (root) checkChild(e.value);
   }
   const target = (deref && e.op === "=" ? "*" : "") + (link ? emitMember(t, ctx, true) : emitExpr(t, ctx));
+  const op = e.op.slice(0, -1);
+  if (shifts.has(op) || ["&", "|", "^"].includes(op)) {
+    if (!isInt(targetTy) || !isInt(inferType(e.value, ctx))) fail(e.op + " requires integer operands", e.pos);
+    if (shifts.has(op)) {
+      const distance = emitExpr(e.value, ctx);
+      if (t.kind === "Identifier") return target + " = " + shiftCode(target, targetTy, op, distance);
+      const slot = ctx.freshName("shift_target");
+      return `{ let ${slot} = &mut ${target}; *${slot} = ${shiftCode("(*" + slot + ")", targetTy, op, distance)}; }`;
+    }
+    checkFieldValue(e.value, targetTy, e.op, ctx);
+  }
   const variantField = t.kind === "MemberExpr" ? narrowedFieldInfo(t, ctx) : undefined;
   if (variantField && t.kind === "MemberExpr" && e.op === "=") return target + " = " + emitFieldValue(e.value, variantField, t.property, ctx);
   if (t.kind === "MemberExpr" && e.op === "=") {

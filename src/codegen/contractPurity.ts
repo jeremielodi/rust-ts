@@ -1,6 +1,7 @@
 import type { Expr, FnDecl, Stmt } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { inferType } from "./expr.js";
+import { integerMethod } from "./integers.js";
 
 // A contract may call a local helper only if its entire body and all its callees
 // are read-only. An active edge closes a recursion cycle, without skipping siblings.
@@ -30,6 +31,7 @@ export function checkContractPurity(condition: Expr, ctx: Ctx): void {
         if (e.awaited || !e.args.every(read)) return false;
         const c = e.callee;
         if (c.kind === "MemberExpr") {
+          if (direct && integerMethod(c, inferType(c.object, ctx), ctx)) return read(c.object);
           if (c.object.kind === "Identifier" && c.object.name === "Math" && ctx.unbound("Math"))
             return math.has(c.property);
           return direct && ["isSome", "isNone"].includes(c.property) &&
