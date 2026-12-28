@@ -83,9 +83,9 @@ app.put("/orders", (req, res) => {
   });
 
   it("refuses what it cannot translate", () => {
-    expect(errorOf('app.use(express.static("public", { maxAge: 1000 }));').message).toMatch(/express\.static options are not supported yet/);
+    expect(errorOf('app.use(express.static("public", { maxAge: "bad" }));').message).toMatch(/expected maxAge/);
     expect(errorOf("app.use(express.static(42));").message).toMatch(/express\.static expects the path of a directory/);
-    expect(errorOf('app.get("/", (req, res) => {\n  res.sendFile("index.html", { maxAge: 10 });\n});').message).toMatch(/the options of res\.sendFile are not supported yet, except root/);
+    expect(errorOf('app.get("/", (req, res) => {\n  res.sendFile("index.html", { dotfiles: "bad" });\n});').message).toMatch(/unsupported file option/);
     expect(errorOf('app.get("/", (req, res) => {\n  res.sendFile(resolve("a"), () => {});\n});').message).toMatch(/res\.sendFile callbacks are not supported yet/);
     expect(errorOf('app.get("/", (req, res) => {\n  res.sendFile(7);\n});').message).toMatch(/res\.sendFile expects the path of a file/);
     expect(errorOf('app.post("*", (req, res) => {\n  res.json({});\n});').message).toMatch(/app\.post\("\*", \.\.\.\) is not supported yet/);
@@ -177,6 +177,14 @@ describe.skipIf(!hasRustc())("Express static files: Node and native", () => {
       expect(a, `${method} ${path} ${JSON.stringify(headers ?? {})}`).toEqual(b);
     }
   }
+
+  it("compares cache options, hidden paths and strict mounts", async () => {
+    await compare([
+      ["GET", "/strict/style.css"], ["HEAD", "/strict/style.css"], ["GET", "/strict/.draft.html"],
+      ["GET", "/strict/.well-known/security.txt"], ["GET", "/strict/missing"], ["POST", "/strict/style.css"],
+      ["GET", "/draft"], ["GET", "/draft", { Range: "bytes=2-7" }],
+    ]);
+  });
 
   it("serves files, index.html, directories and dotfiles like serve-static", async () => {
     await compare([

@@ -340,7 +340,7 @@ fn multer_failed(res: &mut ExpressResponse) {
     res.set_header("x-content-type-options", "nosniff");
     res.set_header("content-type", "text/html; charset=utf-8");
     res.status = 500;
-    res.body = Some(b"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>Internal Server Error</pre>\n</body>\n</html>\n".to_vec());
+    res.body = Some(b"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>Internal Server Error</pre>\n</body>\n</html>\n".to_vec().into());
 }
 
 /// type-is(req, ["multipart"]) with media-typer 0.3: a valid media type multipart/*.

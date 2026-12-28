@@ -36,6 +36,7 @@ export function checkCatchAll(method: string, path: string, pos: number, routes:
  * whatever the method (express_decode_path, in expressSend.ts).
  */
 export function catchAllLayer(path: string, ctx: Ctx): string {
+  if (path === CATCH_ALL) ctx.features.add("staticFiles");
   return path === CATCH_ALL ? `.layer(${imported("from_fn", "axum::middleware::from_fn", ctx)}(express_decode_path))` : "";
 }
 

@@ -1007,7 +1007,7 @@ pub struct ExpressResponse {
     status: i32,
     /// The headers set by the handler, lowercase, in the order they were first set.
     headers: Vec<(String, String)>,
-    body: Option<Vec<u8>>,
+    body: Option<axum::body::Body>,
     error: Option<axum::http::StatusCode>,
 }
 
@@ -1091,7 +1091,7 @@ impl ExpressResponse {
             eprintln!("Error [ERR_STREAM_WRITE_AFTER_END]: write after end");
             return;
         }
-        self.body = Some(bytes.to_vec());
+        self.body = Some(bytes.to_vec().into());
     }
 
     pub fn reply(&mut self, content_type: &str, body: Vec<u8>) {
@@ -1100,7 +1100,7 @@ impl ExpressResponse {
             return;
         }
         self.set_header("content-type", content_type);
-        self.body = Some(body);
+        self.body = Some(body.into());
     }
 }
 
@@ -1138,7 +1138,7 @@ impl axum::response::IntoResponse for ExpressResponse {
         };
         // Express strips the body and its type from 204 and 304 replies.
         let empty = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
-        let mut response = axum::response::Response::new(axum::body::Body::from(if empty { Vec::new() } else { body }));
+        let mut response = axum::response::Response::new(if empty { axum::body::Body::empty() } else { body });
         *response.status_mut() = status;
         let headers = response.headers_mut();
         headers.insert("x-powered-by", HeaderValue::from_static("Express"));

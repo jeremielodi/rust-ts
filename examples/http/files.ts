@@ -18,6 +18,14 @@ app.use(express.static("examples/http/public"));
 // The same files under /assets, from an absolute path.
 app.use("/assets", express.static(resolve("examples/http/public")));
 
+app.use("/strict", express.static("examples/http/public", {
+  maxAge: "1d", etag: false, dotfiles: "deny", fallthrough: false
+}));
+
+app.get("/draft", (req, res) => {
+  res.sendFile(".draft.html", { root: "examples/http/public", dotfiles: "allow", maxAge: 2500 });
+});
+
 // A download: the file with its own headers.
 app.get("/download", (req, res) => {
   res.set("Content-Disposition", 'attachment; filename="letters.txt"');

@@ -17,7 +17,7 @@
 import { MIME_TYPES } from "./mimeTypes.js";
 
 export function sendRuntime(rust: string): string {
-  if (!/\b(ExpressStatic|send_file|express_decode_path)\b/.test(rust)) return "";
+  if (!/\b(ExpressStatic|send_file(?:_options)?|express_decode_path)\b/.test(rust)) return "";
   const table = MIME_TYPES.trim().split("\n").map(line => {
     const [ext, type] = line.split(" ");
     return `    ("${ext}", "${type}"),`;
@@ -36,6 +36,7 @@ const RUNTIME = String.raw`
 #[derive(Clone)]
 #[allow(dead_code)]
 pub struct ExpressStatic {
+    options: FileOptions,
     root: std::path::PathBuf,
     mount: &'static str,
     /// The GET routes declared before express.static: Express answers them first.
@@ -46,7 +47,26 @@ pub struct ExpressStatic {
 impl ExpressStatic {
     /// The root is resolved once, from the current directory, as serve-static does.
     pub fn new(root: &str, mount: &'static str, before: &'static [&'static str]) -> Self {
-        Self { root: express_resolve(root), mount, before }
+        Self { root: express_resolve(root), mount, before, options: FileOptions::default() }
+    }
+
+    pub fn options(mut self, options: FileOptions) -> Self {
+        self.options = options;
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct FileOptions {
+    pub max_age: u64,
+    pub etag: bool,
+    pub dotfiles: &'static str,
+    pub fallthrough: bool,
+}
+
+impl Default for FileOptions {
+    fn default() -> Self {
+        Self { max_age: 0, etag: true, dotfiles: "", fallthrough: true }
     }
 }
 
@@ -66,20 +86,30 @@ pub async fn express_static(
         || (original.len() >= mount
             && original.as_bytes()[..mount].eq_ignore_ascii_case(files.mount.as_bytes())
             && matches!(original.as_bytes().get(mount), None | Some(b'/')));
-    if (!head && request.method() != axum::http::Method::GET) || !under || files.before.iter().any(|route| express_matches(route, original)) {
+    if !under || files.before.iter().any(|route| express_matches(route, original)) {
         return next.run(request).await;
+    }
+    if !head && request.method() != axum::http::Method::GET {
+        if files.options.fallthrough { return next.run(request).await; }
+        let mut res = ExpressResponse::new();
+        res.status = 405;
+        res.set_header("allow", "GET, HEAD");
+        res.set_header("content-length", "0");
+        res.body = Some(axum::body::Body::empty());
+        return res.into_response();
     }
     // The path below the mount path: empty at the mount path itself, which then redirects.
     let path = if files.mount == "/" { original } else { &original[mount..] };
     let trailing = path.ends_with('/');
     let Some(target) = express_decode_uri_component(path) else {
+        if !files.options.fallthrough { return ExpressResponse::error(400).into_response(); }
         return next.run(request).await;
     };
     let mut res = ExpressResponse::new();
-    match express_send(&mut res, request.headers(), head, &target, trailing, Some(&files.root)).await {
+    match express_send(&mut res, request.headers(), head, &target, trailing, Some(&files.root), files.options).await {
         Ok(()) => res.into_response(),
         Err(ExpressMissing::Directory) if !trailing => express_redirect_slash(request.uri()).into_response(),
-        Err(ExpressMissing::Status(status, error)) if status >= 500 => {
+        Err(ExpressMissing::Status(status, error)) if status >= 500 || !files.options.fallthrough => {
             eprintln!("{error}");
             res.fail(status, "", &[]);
             res.into_response()
@@ -105,6 +135,10 @@ pub async fn express_decode_path(request: axum::extract::Request, next: axum::mi
 impl ExpressResponse {
     /// res.sendFile(path) and res.sendFile(name, { root }): the file, as send answers it.
     pub async fn send_file(&mut self, incoming: &ExpressIncoming, path: &str, root: Option<&str>) {
+        self.send_file_options(incoming, path, root, FileOptions::default()).await;
+    }
+
+    pub async fn send_file_options(&mut self, incoming: &ExpressIncoming, path: &str, root: Option<&str>, options: FileOptions) {
         // Express's isAbsolute, the same on every system.
         let bytes = path.as_bytes();
         let absolute = bytes.first() == Some(&b'/')
@@ -116,7 +150,7 @@ impl ExpressResponse {
         }
         let root = root.map(express_resolve);
         let head = incoming.method == axum::http::Method::HEAD;
-        match express_send(self, &incoming.headers, head, path, path.ends_with('/'), root.as_deref()).await {
+        match express_send(self, &incoming.headers, head, path, path.ends_with('/'), root.as_deref(), options).await {
             Ok(()) => {}
             // A directory: Express goes on to the next route, and none is left.
             Err(ExpressMissing::Directory) => {
@@ -144,7 +178,7 @@ impl ExpressResponse {
         let reason = axum::http::StatusCode::from_u16(status).ok().and_then(|code| code.canonical_reason()).unwrap_or("");
         self.status = i32::from(status);
         self.error = None;
-        self.body = Some(express_html_document("Error", &express_escape_html(if message.is_empty() { reason } else { message })).into_bytes());
+        self.body = Some(express_html_document("Error", &express_escape_html(if message.is_empty() { reason } else { message })).into_bytes().into());
     }
 }
 
@@ -167,6 +201,7 @@ async fn express_send(
     target: &str,
     trailing: bool,
     root: Option<&std::path::Path>,
+    options: FileOptions,
 ) -> Result<(), ExpressMissing> {
     if target.contains('\0') {
         return Err(express_http_error(400));
@@ -187,7 +222,10 @@ async fn express_send(
         return Err(express_http_error(403));
     }
     // A dotfile at the end of the path is ignored (a dot directory before it is not).
-    if !target.ends_with(separator) && parts.last().is_some_and(|part| part.len() > 1 && part.starts_with('.')) {
+    if matches!(options.dotfiles, "ignore" | "deny") && parts.iter().any(|p| p.starts_with('.')) {
+        return Err(express_http_error(if options.dotfiles == "deny" { 403 } else { 404 }));
+    }
+    if options.dotfiles.is_empty() && !target.ends_with(separator) && parts.last().is_some_and(|part| part.len() > 1 && part.starts_with('.')) {
         return Err(express_http_error(404));
     }
     let path = match root {
@@ -205,14 +243,14 @@ async fn express_send(
     if trailing {
         let index = path.join("index.html");
         return match express_stat(&index).await {
-            Ok(meta) if !meta.is_dir() => express_send_found(res, headers, head, &index, &meta).await,
+            Ok(meta) if !meta.is_dir() => express_send_found(res, headers, head, &index, &meta, options).await,
             Ok(_) => Err(express_http_error(404)),
             Err(missing) => Err(missing),
         };
     }
     match express_stat(&path).await {
         Ok(meta) if meta.is_dir() => Err(ExpressMissing::Directory),
-        Ok(meta) => express_send_found(res, headers, head, &path, &meta).await,
+        Ok(meta) => express_send_found(res, headers, head, &path, &meta, options).await,
         Err(missing) => Err(missing),
     }
 }
@@ -225,6 +263,7 @@ async fn express_send_found(
     head: bool,
     path: &std::path::Path,
     meta: &std::fs::Metadata,
+    options: FileOptions,
 ) -> Result<(), ExpressMissing> {
     if res.body.is_some() {
         eprintln!("Error: Can't set headers after they are sent.");
@@ -239,13 +278,13 @@ async fn express_send_found(
         .map_or(0, |time| (time.as_secs() as f64 * 1000.0 + f64::from(time.subsec_nanos()) / 1e6).round() as u64);
     let defaults = [
         ("accept-ranges", "bytes".to_owned()),
-        ("cache-control", "public, max-age=0".to_owned()),
+        ("cache-control", format!("public, max-age={}", options.max_age)),
         ("last-modified", express_http_date((modified / 1000) as i64)),
         ("etag", format!("W/\"{size:x}-{modified:x}\"")),
         ("content-type", express_mime_type(path)),
     ];
     for (name, value) in defaults {
-        if res.header(name).is_none() {
+        if (name != "etag" || options.etag) && res.header(name).is_none() {
             res.set_header(name, &value);
         }
     }
@@ -272,7 +311,7 @@ async fn express_send_found(
                 !matches!(name.as_str(), "content-encoding" | "content-language" | "content-length" | "content-range" | "content-type")
             });
             res.status = 304;
-            res.body = Some(Vec::new());
+            res.body = Some(axum::body::Body::empty());
             return Ok(());
         }
     }
@@ -299,7 +338,7 @@ async fn express_send_found(
     }
     res.set_header("content-length", &len.to_string());
     if head {
-        res.body = Some(Vec::new());
+        res.body = Some(axum::body::Body::empty());
         return Ok(());
     }
     match express_read(path, offset, len).await {
@@ -344,19 +383,15 @@ fn express_log(status: u16) {
     }
 }
 
-/// The bytes offset..offset + len of a file, read on a blocking thread.
+/// Stream only the selected bytes, with backpressure from the HTTP body.
 #[allow(dead_code)]
-async fn express_read(path: &std::path::Path, offset: u64, len: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::{Read, Seek};
-    let path = path.to_path_buf();
-    let read = move || {
-        let mut file = std::fs::File::open(path)?;
-        file.seek(std::io::SeekFrom::Start(offset))?;
-        let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-        file.take(len).read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    tokio::task::spawn_blocking(read).await.unwrap_or_else(|error| Err(std::io::Error::other(error)))
+async fn express_read(path: &std::path::Path, offset: u64, len: u64) -> std::io::Result<axum::body::Body> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path).await?;
+    if offset != 0 {
+        file.seek(std::io::SeekFrom::Start(offset)).await?;
+    }
+    Ok(axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file.take(len), 65536)))
 }
 
 /// path.resolve(path): absolute from the current directory, without "." and "..".
@@ -451,7 +486,7 @@ fn express_redirect_slash(uri: &axum::http::Uri) -> ExpressResponse {
     res.set_header("content-security-policy", "default-src 'none'");
     res.set_header("x-content-type-options", "nosniff");
     res.set_header("location", &location);
-    res.body = Some(express_html_document("Redirecting", &format!("Redirecting to {}", express_escape_html(&location))).into_bytes());
+    res.body = Some(express_html_document("Redirecting", &format!("Redirecting to {}", express_escape_html(&location))).into_bytes().into());
     res
 }
 
