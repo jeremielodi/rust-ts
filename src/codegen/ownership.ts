@@ -1,3 +1,4 @@
+import { movesArguments } from "./arrayMethods.js";
 import { isLikeMatch, matchSubjectType, shapeBindings } from "./likePatterns.js";
 import { unifyTraits } from "./traits.js";
 import { ownGeneratorParams } from "./asyncStreams.js";
@@ -322,7 +323,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const consumesArg = e.kind === "CallExpr" && (
             (e.callee.kind === "Identifier" && e.callee.name === "drop" && ctx.unbound("drop")) ||
             (e.callee.kind === "Identifier" && ctx.unbound(e.callee.name) && ["Some", "Ok", "Err"].includes(e.callee.name)) ||
-            (e.callee.kind === "MemberExpr" && e.callee.property === "push" && inferType(e.callee.object, ctx).name === "Vec") ||
+            (e.callee.kind === "MemberExpr" && movesArguments(e.callee.property) && inferType(e.callee.object, ctx).name === "Vec") ||
             consumesCollectionArgs(e, ctx)
           );
           const held: object[] = [];

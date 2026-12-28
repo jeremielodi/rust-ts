@@ -59,6 +59,7 @@ import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { emitSharedCall, emitSharedNew, emitSharedValue, isSharedNew, isSharedType, isSharedValue, sharedMemberType, sharedMethodSig, sharedNewType, sharedPrintError } from "./shared.js";
 import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
 import { checkLikeArms, isLikeMatch, likeSubject, matchSubjectType, shapeBindings, shapeCode } from "./likePatterns.js";
+import { arrayMethodSig, emitArrayMember, emitFilledArray, emitLength, filledType } from "./arrayMethods.js";
 import { checkListArms, checkStructuredArms, guardCode, isStructuredMatch, patternLeaf } from "./matchPatterns.js";
 import { emitLazyCall, emitLazyCollect, emitLazyLength, lazyCallType } from "./lazyChains.js";
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
@@ -1170,6 +1171,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (bufferStatic(c, ctx)) return { params: [], ret: c.property === "byteLength" ? I32 : BYTES };
   const from = arrayFrom(e, ctx);
   if (from) return { params: [], ret: ty("Vec", iterSource(from, ctx)?.item ?? UNKNOWN) };
+  const filledTy = filledType(e, ctx);
+  if (filledTy) return { params: [], ret: filledTy };
   const recvTy = inferType(c.object, ctx);
   const integer = integerMethod(c, recvTy, ctx);
   if (integer) return { params: [], ret: integer.ret };
@@ -1189,6 +1192,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
   if (isSyncType(recvTy)) return syncMethodSig(e, c, recvTy, ctx);
   if (isSharedType(recvTy)) return sharedMethodSig(e, c, recvTy, ctx);
+  const member = arrayMethodSig(c, recvTy);
+  if (member) return member;
   if (recvTy.name === "Vec") {
     if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
     if (c.property === "includes") return { params: [], ret: BOOL };
@@ -1642,6 +1647,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     return awaitMethod(`${info.name}::${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, m, info, c.property);
   }
 
+  const filledArray = emitFilledArray(e, ctx, expected);
+  if (filledArray) return filledArray;
   checkChaining(c, ctx);
   const objTy = c.object.kind === "ThisExpr" ? (ctx.currentClass ? ty(ctx.currentClass.name) : UNKNOWN) : inferType(c.object, ctx);
   const integer = emitIntegerMethod(e, c, objTy, ctx);
@@ -1725,6 +1732,9 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     fail("cannot modify a constant: " + root.name, c.pos, "declare it with let");
 
   if (isCollection(objTy)) return emitCollectionCall(e, c, recv, objTy, ctx, ctx.discarded === e);
+
+  const member = emitArrayMember(e, c, recv, objTy, ctx);
+  if (member !== undefined) return member;
 
   // Method of a standard type: name converted to snake_case (toString → to_string).
   if (objTy.name === "Vec" && c.property === "push") return emitPush(e, recv, objTy, ctx);
@@ -2130,6 +2140,8 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
     const root = rootVar(t, ctx);
     if (root && !root.mutable) fail(`cannot modify a field of \`${root.name}\`: it is a constant`, t.pos, `declare it with \`let ${root.name}\``);
   }
+  const length = emitLength(e, ctx);
+  if (length) return length;
   const targetTy = inferType(t, ctx);
   if (e.postfix && !isNumeric(targetTy)) fail("++ and -- require a numeric value", e.pos);
   const narrowed = t.kind === "MemberExpr" ? narrowedField(t, ctx) : undefined;

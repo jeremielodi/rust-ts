@@ -456,5 +456,5 @@ export function fail(message: string, pos: number, hint?: string): never {
   throw new CompileError(message, pos, hint);
 }
 
-export const mutators = new Set(["push", "pop", "set", "clear", "add", "delete", "shift", "unshift", "splice", "sort", "reverse"]);
+export const mutators = new Set(["push", "pop", "set", "clear", "add", "delete", "shift", "unshift", "splice", "sort", "reverse", "fill"]);
 export const consumingMethods = new Set(["try", "unwrap", "unwrapOr", "expect"]);

@@ -3170,6 +3170,29 @@ La fonction garde `Box<dyn Shape>` dès qu’un seul de ses résultats est rang�
 
 Lance [returnedShapes.ts](examples/returnedShapes.ts) avec `rust-ts run examples/returnedShapes.ts`.
 
+### Chercher et modifier dans un tableau
+
+Ces méthodes donnent les mêmes résultats que sous Node.js :
+
+| TypeScript | Rust |
+| --- | --- |
+| `xs.indexOf(v)`, `xs.lastIndexOf(v)` | `xs.iter().position(...).map_or(-1, ...)` |
+| `xs.at(-1)` | `xs.last().copied()` (type `int \| undefined`) |
+| `xs.shift()`, `xs.unshift(v)` | `xs.remove(0)`, `xs.insert(0, v)` |
+| `xs.splice(i, n, ...)` | `xs.drain(...)` ou `xs.splice(...)` |
+| `xs.reverse()`, `xs.fill(v)` | `xs.reverse()`, `xs.fill(v)` |
+| `xs.length = 0` | `xs.clear()` |
+| `new Array<int>(n).fill(0)` | `vec![0; n]` |
+| `s.indexOf(t)`, `s.lastIndexOf(t)`, `s.at(i)` | recherche dans le texte, avec les index UTF-16 de JavaScript |
+
+- `indexOf` compare des valeurs simples, ou des classes qui ont une méthode `equals`. Pour des objets, utilise `findIndex(x => ...)`.
+- `xs.length = n` ne peut que raccourcir le tableau. JavaScript ajouterait des trous : le programme Rust s’arrête avec un message.
+- `reverse` et `fill` modifient le tableau. Pour en obtenir un nouveau, écris `[...xs].reverse()`.
+- `shift` et `unshift` déplacent tous les éléments. Évite-les dans une longue boucle.
+- Une méthode que rust-ts ne connaît pas encore, comme `flat` ou `charCodeAt`, est refusée avec un message.
+
+Lance [arrayMethods.ts](examples/arrayMethods.ts) avec `rust-ts run examples/arrayMethods.ts`.
+
 ### Tableaux de taille fixe (`FixedArray`)
 
 `FixedArray<int, 4>` est un tableau dont la longueur ne change jamais. Il devient `[i32; 4]` en Rust, sans allocation sur le tas. La taille peut être un paramètre de type, `N extends number` : le compilateur vérifie alors que les tailles correspondent.

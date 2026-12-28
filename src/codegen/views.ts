@@ -46,7 +46,7 @@ export function mutableSlice(recv: string, bounds: string[]): string {
 /** `xs.subarray(a, b)` as a value (a copy), and the fixed length of a view; undefined otherwise. */
 export function emitSubarrayCall(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx: Ctx): string | undefined {
   if (c.property === "subarray") return emitSlice(e, recv, item, ctx);
-  if (varOf(c.object, ctx)?.sliceView && mutators.has(c.property) && c.property !== "sort")
+  if (varOf(c.object, ctx)?.sliceView && mutators.has(c.property) && !["sort", "reverse", "fill"].includes(c.property))
     fail("a subarray has a fixed length", c.pos);
   return undefined;
 }
