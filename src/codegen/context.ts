@@ -31,6 +31,8 @@ export type Receiver = "none" | "ref" | "mut"; // associated function, &self, &m
 export interface MethodInfo extends FnSig {
   /** The trait supplies an implementation unless the class overrides it. */
   hasDefault?: boolean;
+  /** The method returns a borrow of its receiver (lending.ts). */
+  lends?: import("./lending.js").Lending;
   receiver: Receiver;
 }
 

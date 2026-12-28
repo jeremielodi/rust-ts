@@ -435,6 +435,12 @@ class Lowering {
         if (param.associated) fail(s, "duplicate @associatedType " + param.name);
         param.associated = true;
       }
+      for (const tag of doc.text.matchAll(/(?:^|\n)\s*(?:\/\*\*|\*)?\s*@lends\b(?:[ \t]+([\w$]+))?/g)) {
+        const param = stmt.kind === "InterfaceDecl" ? stmt.typeParams?.find(p => p.name === tag[1]) : undefined;
+        if (!param?.associated) fail(s, "@lends must name an @associatedType of the interface", "/** @associatedType Item\n *  @lends Item */");
+        if (param.lends) fail(s, "duplicate @lends " + param.name);
+        param.lends = true;
+      }
     }
     return stmt;
   }

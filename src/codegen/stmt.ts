@@ -47,6 +47,7 @@ import { emitRateLimitStart, emitRateLimitStatics } from "./expressRateLimit.js"
 import { emitUploadStatics, uploadParams } from "./expressMulter.js";
 import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMethods.js";
 import { readPattern, unusedPattern } from "./patterns.js";
+import { discoverLending, emitLentLet, emitLentReturn, lentLet, lentLoop, lentReturnType, lentType } from "./lending.js";
 import { declareRestStructs, isRestStruct } from "./restStructs.js";
 import { isOptionalCall } from "./optionalChain.js";
 import { isQueryInterface } from "../destructuring.js";
@@ -353,6 +354,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   discoverOperatorInterfaces(program, ctx);
   discoverIterators(program, ctx);
   collectModuleConstants(program, ctx);
+  discoverLending(program, ctx);
   analyzeOwnership(program, ctx);
   inferBorrows(program, ctx);
 }
@@ -509,12 +511,14 @@ function emitLetElse(s: LetDecl, ret: Ty, out: Out, ctx: Ctx): boolean {
   out.comments(guard.comments);
   // `if (!name)` also drops the empty string, 0 and NaN (truthiness.ts).
   const filter = letElseFilter(guard.test, t.args[0]!, name);
-  const init = declared ? emitOwned(s.init, ctx, t) : emitExpr(s.init, ctx, t);
+  // const row = source.next(): the value lent by the source (lending.ts).
+  const lent = filter ? undefined : lentLet(s, ctx);
+  const init = lent?.code ?? (declared ? emitOwned(s.init, ctx, t) : emitExpr(s.init, ctx, t));
   out.line(`let Some(${s.mutable && ctx.mutated.has(s) ? "mut " : ""}${name}) = ${filter ? receiver(init) + filter : init} else {`);
   emitBlockBody(guard.then, ret, out, ctx);
   out.line("};");
   out.comments(guard.after);
-  ctx.declare(s.name, { rustName: name, ty: t.args[0]!, mutable: s.mutable });
+  ctx.declare(s.name, { rustName: name, ty: t.args[0]!, mutable: s.mutable, ...lent?.info });
   ctx.absorbed.add(guard);
   return true;
 }
@@ -1078,7 +1082,7 @@ function alwaysReturns(stmts: Stmt[], ctx: Ctx): boolean {
 const okValue = (code: string, ctx: Ctx) => ctx.resultMode ? `Ok(${code})` : code;
 
 function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
-  const borrowed = emitBorrowedReturn(value, ret, ctx);
+  const borrowed = emitBorrowedReturn(value, ret, ctx) ?? emitLentReturn(value, ctx);
   if (borrowed) return borrowed;
   if (ret.name === "Fn" && value.kind === "ArrowExpr") return "move " + emitOwned(value, ctx, ret);
   if (ret.name === "()") fail("this function returns nothing (`void`)", pos, "remove the value, or declare a return type");
@@ -1496,7 +1500,7 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
       }
       if (s.test && inferType(s.test, ctx).name !== "bool" && !isTruthyCondition(s.test, ctx)) fail("the loop condition must be a boolean", s.test.pos);
       header = s.test && !(s.test.kind === "Literal" && s.test.value === true)
-        ? "while " + emitCondition(s.test, ctx) : "loop";
+        ? "while " + emitCondition(s.test, ctx) : !s.init && !s.update && lentLoop(s.body, ctx) || "loop";
       if (s.update) update = emitExprStmt(s.update, ctx);
     }
   }
@@ -1802,7 +1806,7 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   }
   if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
   // Views and borrowed results, without a copy (borrows.ts, views.ts).
-  const view = emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx);
+  const view = emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
@@ -1948,7 +1952,7 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
     out.indent();
     const projected = s.typeParams?.map(p => {
       if (!p.associated) return ty(p.name);
-      out.line("type " + p.name + (p.bounds ? ": " + boundText(p).join(" + ") : "") + ";");
+      out.line("type " + p.name + (p.lends ? "<'a> where Self: 'a" : "") + (p.bounds ? ": " + boundText(p).join(" + ") : "") + ";");
       return ty("Self::" + p.name);
     });
     const receiver = projected && ty(s.name, ...projected);
@@ -2012,7 +2016,9 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
     });
     out.indent();
     impl.associated?.forEach((name, i) => {
-      if (name) out.line(`type ${name} = ${renderType(impl.args[i]!, ctx.uses)};`);
+      const lent = impl.lent?.[i];
+      if (name && lent) out.line(`type ${name}<'a> = ${lentType(impl.args[i]!, lent, ctx.uses)}${s.typeParams ? " where Self: 'a" : ""};`);
+      else if (name) out.line(`type ${name} = ${renderType(impl.args[i]!, ctx.uses)};`);
     });
     for (const m of s.methods) {
       if (trait.methods.has(m.name)) emitMethod(m, info, false, out, ctx);
@@ -2051,7 +2057,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   const self = dispose || isIteratorNext(info, m.name) || mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
   const params = m.params.map((p, i) => declareParam(p.name, mi.params[i]!, ctx));
   const vis = exported && !m.isPrivate ? "pub " : "";
-  const retCode = mi.ret.name === "()" ? "" : ` -> ${renderType(mi.ret, ctx.uses)}`;
+  const retCode = mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${renderType(mi.ret, ctx.uses)}`;
   out.comments(m.comments, { doc: true });
   const display = m.name === "toString" && info.standard?.display &&
     ![...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name));

@@ -2960,6 +2960,55 @@ Le trait devient `trait Source { type Item; fn read(&mut self) -> Self::Item; }`
 
 Le compilateur refuse un argument dont l’implémentation ne correspond pas, par exemple `Repeat<String> implements Source<String>, not Source<i32>`. Il refuse aussi une contrainte sans arguments sur une interface générique. Lance [associatedTypes.ts](examples/associatedTypes.ts) et [associatedBounds.ts](examples/associatedBounds.ts) avec `rust-ts run`. Le second affiche la même sortie que sous Node.js.
 
+### Valeurs prêtées (`@lends`)
+
+Avec `@associatedType` seul, `next()` renvoie une copie de chaque ligne. Ajoute `@lends Item` pour prêter la valeur : le type associé devient générique (`type Item<'a>`, un GAT en Rust) et la méthode renvoie une référence vers les données de l’objet.
+
+```typescript
+/**
+ * @associatedType Item
+ * @lends Item
+ */
+interface Reader<Item> {
+  next(): Item | undefined;
+}
+
+class Rows implements Reader<string[]> {
+  private rows: string[][];
+  private position: int = 0;
+
+  constructor(rows: string[][]) {
+    this.rows = rows;
+  }
+
+  next(): string[] | undefined {
+    if (this.position >= this.rows.length) return undefined;
+    this.position += 1;
+    return this.rows[this.position - 1];
+  }
+}
+
+function widest<R extends Reader<string[]>>(reader: R): int {
+  let best = 0;
+  let row = reader.next();
+  while (row !== undefined) {
+    best = Math.max(best, row.length);
+    row = reader.next();
+  }
+  return best;
+}
+```
+
+`Rows` déclare `type Item<'a> = &'a Vec<String>;` et la boucle devient `while let Some(row) = reader.next()`, sans aucune copie. Si une classe renvoie une fenêtre avec `subarray`, le type prêté est une tranche (`&'a [T]`).
+
+Une valeur prêtée reste valable jusqu’au prochain appel sur l’objet. Si tu la ranges ailleurs, par exemple avec `kept.push(row)`, elle est copiée à cet endroit. Si tu la relis après l’appel suivant, le compilateur refuse : ``` `a` is lent by `s`, which is used again before the last read of `a` ```. Il refuse aussi :
+
+- une méthode qui renvoie une valeur qu’elle vient de créer, car elle n’a rien à prêter ;
+- l’interface comme type d’une valeur : écris une contrainte, `R extends Reader<string[]>` ;
+- `ensures` sur une méthode qui prête sa valeur.
+
+Lance [lending.ts](examples/lending.ts) avec `rust-ts run examples/lending.ts`. Il affiche la même sortie que sous Node.js.
+
 ## Types récursifs
 
 Un lien facultatif vers la même interface devient un `Option<Box<Node>>` en Rust. Omettre le champ termine la liste. Le compilateur reconnaît aussi les liens entre deux interfaces mutuellement récursives.

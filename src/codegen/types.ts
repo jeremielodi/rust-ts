@@ -1,8 +1,9 @@
 // Types: internal representation, rust-ts → Rust translation, rendering as Rust text.
 
-import type { TypeNode } from "../ast.js";
+import type { TypeNode, TypeParam } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { checkTypeBounds } from "./boundArgs.js";
+import { lentType } from "./lending.js";
 import { isSyncName, renderSyncType, resolveSyncType } from "./syncTypes.js";
 import { isSharedName, renderSharedType, resolveSharedType } from "./sharedTypes.js";
 import { isStreamName, resolveStreamType } from "./streamTypes.js";
@@ -16,6 +17,8 @@ export interface Ty {
   trait?: boolean;
   /** Positional TypeScript arguments that become named Rust associated types. */
   associated?: (string | undefined)[];
+  /** The associated types that borrow, aligned with args (lending.ts). */
+  lent?: (TypeParam | undefined)[];
   /** User enum: `Copy`, `Eq`, `Hash`, printable through a generated `Display`. */
   enum?: boolean;
 }
@@ -226,6 +229,7 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
       result.trait = true;
       if (info.typeParams?.some(p => p.associated))
         result.associated = info.typeParams.map(p => p.associated ? p.name : undefined);
+      if (info.typeParams?.some(p => p.lends)) result.lent = info.typeParams.map(p => p.lends ? p : undefined);
     }
     return result;
   }
@@ -280,8 +284,12 @@ export function collectionName(name: "HashMap" | "HashSet"): string {
 export function traitPath(t: Ty, uses?: Set<string>, implementation = false): string {
   const args = t.args.filter((_, i) => !t.associated?.[i]).map(a => renderType(a, uses));
   if (!implementation) t.associated?.forEach((name, i) => {
-    if (name) args.push(name + " = " + renderType(t.args[i]!, uses));
+    const lent = t.lent?.[i];
+    if (name) args.push(lent ? `${name}<'a> = ${lentType(t.args[i]!, lent, uses)}` : name + " = " + renderType(t.args[i]!, uses));
   });
+  // A borrowed item is known for any lifetime: `for<'a> Lending<Item<'a> = &'a T>`.
+  // In a generic class, rustc requires a value that borrows nothing itself, as every rust-ts class.
+  if (!implementation && t.lent) return `for<'a> ${t.name}<${args.join(", ")}>${t.lent.some(p => p?.held) ? " + 'static" : ""}`;
   return args.length ? t.name + "<" + args.join(", ") + ">" : t.name;
 }
 

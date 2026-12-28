@@ -82,10 +82,11 @@ export function writes(name: string, stmts: Stmt[], ctx: Ctx): boolean {
 export function binding(n: OptionNarrowing, owned: boolean): { source: string; info: VarInfo } {
   const name = n.v.rustName;
   const byRef = n.v.mode === "ref" || n.v.mode === "mut";
+  const view = n.v.sliceView && { sliceView: true };
   if (isCopy(n.inner)) return { source: name, info: { rustName: name, ty: n.inner, mutable: false } };
   if (owned) return { source: name, info: { rustName: name, ty: n.inner, mutable: false, ...(byRef && { mode: "ref" as const }) } };
   const source = isString(n.inner) ? `${name}.as_deref()` : byRef ? name : `&${name}`;
-  return { source, info: { rustName: name, ty: n.inner, mutable: false, mode: "ref" } };
+  return { source, info: { rustName: name, ty: n.inner, mutable: false, mode: "ref", ...view } };
 }
 
 /** `if (x !== undefined) { ... }`: the pattern of `if let` and the variable of the branch. */

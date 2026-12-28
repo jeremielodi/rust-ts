@@ -401,6 +401,12 @@ export interface Program {
 export interface TypeParam {
   name: string;
   associated?: boolean;
+  /** `@lends Item`: the implementations return a borrow of themselves (codegen/lending.ts). */
+  lends?: boolean;
+  /** An implementation lends a subarray: arrays are lent as slices. */
+  slices?: boolean;
+  /** A generic class holds a lending value: rustc needs `'static` on the bounds (codegen/lending.ts). */
+  held?: boolean;
   bounds?: string[];
   /** The full reference of each bound that has type arguments (`Source<int>`), aligned with bounds. */
   boundTypes?: (TypeNode | undefined)[];

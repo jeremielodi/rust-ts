@@ -58,6 +58,7 @@ import { emitLazyCall, emitLazyCollect, emitLazyLength, lazyCallType } from "./l
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
 import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSpread.js";
+import { lentCallCode, readLent } from "./lending.js";
 import { emitPatternDefault, patternDefaultType } from "./patterns.js";
 import { typeofRewrite } from "./typeofCheck.js";
 import { emitSqlValue } from "./sqlValues.js";
@@ -995,6 +996,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   }
   const narrowed = narrowedField(e, ctx);
   if (narrowed) return narrowed.rustName;
+  readLent(e.object, ctx);
   const access = tagAccess(e, ctx);
   const subject = e.object.kind === "Identifier" ? e.object.name : "x";
   if (access) {
@@ -1243,6 +1245,8 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
       if (actual.trait && mode !== "ref" && mode !== "mut")
         return code + (p.mode === "mut" ? ".as_mut()" : ".as_ref()");
     }
+    // A view of an array where the function takes `&Vec<T>`.
+    if (a.kind === "Identifier" && varOf(a, ctx)?.sliceView && p.mode === "ref") return `&${code}.to_vec()`;
     if (mode === "ref" || mode === "mut" || a.kind === "ThisExpr") return code;
     return (p.mode === "mut" ? "&mut " : "&") + code;
   }).join(", ");
@@ -1656,7 +1660,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     const declaration = info.methods.get(c.property)!;
     const instance = instantiate(m, m.typeParams, e, ctx, inferType, true, expected, declaration);
     const args = emitArgs(e.args, instance.sig, `\`${c.property}\``, e.pos, ctx);
-    return awaitMethod(`${recv}.${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, declaration, info, c.property);
+    const call = awaitMethod(`${recv}.${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, declaration, info, c.property);
+    return lentCallCode(e, call, declaration.lends, instance.sig.ret, ctx, t => requireBound(t, "Clone", ctx));
   }
 
   const root = rootVar(c.object, ctx);
