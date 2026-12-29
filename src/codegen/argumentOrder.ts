@@ -12,7 +12,7 @@ import { isKnown, type Ty } from "./types.js";
 export const blockCalls = new WeakSet<Expr>();
 
 /** The places that evaluating `e` modifies. */
-function modified(e: Expr, ctx: Ctx): string[][] {
+export function modified(e: Expr, ctx: Ctx): string[][] {
   const found: string[][] = [];
   const add = (target: Expr) => { const p = path(target); if (p) found.push(p); };
   forEachNode(e, n => {

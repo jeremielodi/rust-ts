@@ -15,13 +15,15 @@ import { fail, type Ctx, type FnSig } from "./context.js";
 import { ATOM, emitExpr, emitOwned, inferType, rustStringLiteral, UNARY, wrap } from "./expr.js";
 import { requireBound } from "./generics.js";
 import { containsTrait, I32, isCopy, isDisplay, isInt, isKnown, isNumeric, isString, renderType, resolveType, STRING, ty, UNIT, type Ty } from "./types.js";
+import { COPIES, emitCopy, emitFillRange } from "./arrayCopies.js";
+import { emitTextSearch } from "./textSearch.js";
 import { emitTextMethod } from "./textMethods.js";
 import { varOf } from "./unions.js";
 
 const ARRAY = new Set(["indexOf", "lastIndexOf", "at", "shift", "unshift", "splice", "reverse", "toReversed", "fill"]);
 const TEXT = new Set(["indexOf", "lastIndexOf", "at"]);
-const UNKNOWN_ARRAY = new Set(["toSorted", "toSpliced", "with", "copyWithin", "flat", "flatMap", "findLast", "findLastIndex", "reduceRight", "entries", "keys", "toString", "toLocaleString"]);
-const UNKNOWN_TEXT = new Set(["charCodeAt", "codePointAt", "localeCompare", "normalize", "substring", "substr", "search", "concat"]);
+const UNKNOWN_ARRAY = new Set(["copyWithin", "entries", "keys", "toString", "toLocaleString"]);
+const UNKNOWN_TEXT = new Set(["localeCompare", "normalize", "substr", "search"]);
 
 const isPlace = (e: Expr): boolean => ["Identifier", "ThisExpr", "MemberExpr", "IndexExpr"].includes(e.kind);
 
@@ -68,7 +70,7 @@ export function arrayMethodSig(c: MemberExpr, t: Ty): FnSig | undefined {
 }
 
 /** The arguments that the call moves into the array. */
-export const movesArguments = (property: string): boolean => ["push", "unshift", "splice", "fill"].includes(property);
+export const movesArguments = (property: string): boolean => ["push", "unshift", "splice", "fill", "with", "toSpliced"].includes(property);
 
 function integer(e: Expr, what: string, ctx: Ctx): string {
   if (!isInt(inferType(e, ctx))) fail(what + " must be an integer", e.pos);
@@ -85,7 +87,6 @@ function search(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx: Ctx): s
   const [value, from] = e.args;
   const last = c.property === "lastIndexOf";
   if (!value || e.args.length > 2) return fail(`${c.property} takes a value`, e.pos);
-  if (from && last) fail("the start index of lastIndexOf is not supported yet", from.pos, "search in a slice: xs.slice(0, end).lastIndexOf(value)");
   const t = inferType(value, ctx);
   if (renderType(t) !== renderType(item) && !(value.kind === "Literal" && isInt(t) && isNumeric(item)))
     fail("value incompatible with the array elements", value.pos);
@@ -103,6 +104,11 @@ function search(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx: Ctx): s
     const key = ctx.freshName("key");
     lets.push(`let ${key} = &${wrap(value, ctx, UNARY, item)};`);
     test = `${name} == ${key}`;
+  }
+  if (from && last) {
+    lets.push(`let (values, start) = (&${recv}, ${integer(from, "the start index", ctx)} as i64);`,
+      "let end = if start < 0 { (values.len() as i64 + start + 1).max(0) as usize } else { values.len().min(start as usize + 1) };");
+    return block([...lets, `values[..end].iter().rposition(|${name}| ${test}).map_or(-1, |i| i as i32)`]);
   }
   if (from) {
     lets.push(`let (values, start) = (&${recv}, ${integer(from, "the start index", ctx)} as i64);`,
@@ -158,6 +164,7 @@ function member(e: CallExpr, c: MemberExpr, recv: string, t: Ty, ctx: Ctx): stri
   if (isString(t)) return textMethod(e, c, recv, ctx);
   if (t.name !== "Vec") return undefined;
   if (UNKNOWN_ARRAY.has(c.property)) fail(`the array method ${c.property} is not supported yet`, c.pos);
+  if (COPIES.has(c.property)) return emitCopy(e, c, recv, t.args[0]!, ctx);
   if (!ARRAY.has(c.property)) return undefined;
   const item = t.args[0]!;
   if (!isKnown(item)) fail("the array needs an element type", c.pos);
@@ -183,8 +190,11 @@ function member(e: CallExpr, c: MemberExpr, recv: string, t: Ty, ctx: Ctx): stri
       return `${recv}.iter().rev()${isCopy(item) ? ".copied()" : ".cloned()"}.collect::<Vec<_>>()`;
     default: {
       // reverse and fill change the array, and return it.
-      if (c.property === "fill" && e.args.length !== 1) fail("fill takes one value", e.pos, "the bounds of fill are not supported yet: xs.subarray(from, to).fill(value)");
       if (c.property === "fill") requireBound(item, "Clone", ctx);
+      if (c.property === "fill" && e.args.length !== 1) {
+        if (!discarded) fail("fill with bounds modifies the array: its result is the same array", e.pos, "call it in a statement, then read the array");
+        return emitFillRange(e, recv, item, ctx);
+      }
       const change = c.property === "fill" ? `fill(${emitOwned(e.args[0]!, ctx, item)})` : "reverse()";
       if (discarded) return `${recv}.${change}`;
       if (isPlace(c.object)) fail(`${c.property} modifies the array: its result is the same array`, e.pos, `[...xs].${c.property}(...) gives a new one`);
@@ -203,6 +213,8 @@ function onPlace(recv: string, code: (recv: string) => string): string {
 function textMethod(e: CallExpr, c: MemberExpr, recv: string, ctx: Ctx): string | undefined {
   if (UNKNOWN_TEXT.has(c.property)) fail(`the string method ${c.property} is not supported yet`, c.pos, c.property.startsWith("subst") ? "use slice" : undefined);
   if (!TEXT.has(c.property)) return emitTextMethod(e, c, recv, ctx);
+  const found = emitTextSearch(e, c, ctx);
+  if (found) return found;
   const [arg] = e.args;
   if (c.property === "at") {
     if (!arg || e.args.length !== 1) return fail("at takes an index", e.pos);
@@ -213,7 +225,7 @@ function textMethod(e: CallExpr, c: MemberExpr, recv: string, ctx: Ctx): string 
 }`;
   }
   if (!arg || !isString(inferType(arg, ctx))) return fail(`${c.property} expects a string`, e.pos);
-  if (e.args.length > 1) fail(`the position argument of ${c.property} is not supported yet`, e.args[1]!.pos, "slice the string first");
+  if (e.args.length > 2) fail(`${c.property} takes a text and a position`, e.pos);
   const needle = arg.kind === "Literal" ? rustStringLiteral(String(arg.value))
     : arg.kind === "Identifier" && varOf(arg, ctx)?.mode === "ref" ? emitExpr(arg, ctx) : `${wrap(arg, ctx, ATOM)}.as_str()`;
   // The index counts UTF-16 units, as JavaScript does.

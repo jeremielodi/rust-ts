@@ -61,6 +61,7 @@ import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMetho
 import { readPattern, unusedPattern } from "./patterns.js";
 import { discoverLending, emitLentLet, emitLentReturn, lentLet, lentLoop, lentReturnType, lentType } from "./lending.js";
 import { checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding } from "./kinds.js";
+import { indexedIterator } from "./arrayCopies.js";
 import { closedMethod, discoverClosedTraits, markClosedTrait, writeClosedTraits } from "./closedTraits.js";
 import { refuseGenericObjects } from "./genericMethods.js";
 import { namesProjection, projectionClauses } from "./projections.js";
@@ -1738,6 +1739,7 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
       fail(`cannot modify the elements of a constant ${what}`, s.pos, `declare the ${what} with let`);
     return true;
   };
+  if (source.kind === "indices" || source.kind === "indexed") return indexedHeader(s, source, recv, ctx);
   if (source.kind === "entries") return entriesHeader(s, source, recv, mutableSource, ctx);
   if (source.kind === "channel") return receiverHeader(s, source, recv, ctx);
   const method = source.kind === "vec" || source.kind === "set" ? "iter" : source.kind;
@@ -1784,6 +1786,33 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
     : item.name === "String" ? ".map(String::as_str)" : "";
   ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable, mode: local ? undefined : byMut ? "mut" : "ref" });
   return `for ${pattern} in ${recv}.${byMut ? method + "_mut" : method}()${adapter}`;
+}
+
+/** `for (const [i, x] of xs.entries())` → `for (i, x) in (0_i32..).zip(xs.iter())`, `for (const i of xs.keys())` → `for i in 0..xs.len() as i32`. */
+function indexedHeader(s: ForOfStmt, source: IterSource, recv: string, ctx: Ctx): string {
+  const reads = (name: string): boolean => {
+    let used = false;
+    forEachExpr([s.body], e => { if (e.kind === "Identifier" && e.name === name) used = true; });
+    return used;
+  };
+  const bind = (b: { name: string }, decl: object, t: Ty): string => {
+    const changed = s.mutable && ctx.mutated.has(decl);
+    if (changed && !isCopy(t)) fail(`\`${b.name}\` is modified, but it is read from the array`, s.pos, `copy it first: let x = ${b.name}; then modify x`);
+    ctx.declare(b.name, { rustName: rustName(b.name), ty: t, mutable: s.mutable, mode: isCopy(t) ? undefined : "ref" });
+    return !reads(b.name) ? "_" : (changed ? "mut " : "") + rustName(b.name);
+  };
+  if (source.kind === "indices") {
+    if (s.pattern) fail("keys() gives the indices of an array", s.pos, "for (const i of xs.keys())");
+    return `for ${bind(s, s, I32)} in ${indexedIterator("indices", recv, I32)}`;
+  }
+  const item = source.item.args[1]!;
+  const p = s.pattern;
+  if (p?.kind !== "ArrayPattern" || p.elems.length > 2) return fail("iterate entries() with a [index, value] pattern", s.pos, "for (const [i, x] of xs.entries())");
+  const [i, x] = p.elems;
+  const names = [i ? bind(i, i, I32) : "_", x ? bind(x, x, item) : "_"];
+  if (names[1] === "_") return `for ${names[0]} in ${indexedIterator("indices", recv, I32)}`;
+  const view = isString(item) ? ".map(String::as_str)" : isBoxed(item) ? ".map(Box::as_ref)" : "";
+  return `for (${names.join(", ")}) in ${indexedIterator("indexed", recv, item).slice(0, -1)}${view})`;
 }
 
 /** `for (const [k, v] of m)` → `for (&k, v) in m.iter()` (Copy parts copied, the others borrowed). */

@@ -58,7 +58,7 @@ describe("string methods that build a text", () => {
   });
 
   it.each([
-    ["a function without a regular expression", 'console.log("a".replace("a", () => "b"));', "needs a regular expression"],
+    ["a function with too many parameters", 'console.log("a".replace("a", (a, b, c, d) => "b"));', "takes the match, its position and the text"],
     ["a number", 'console.log("a".replace("a", 1));', "expects two strings"],
     ["a missing replacement", 'console.log("a".replace("a"));', "takes the text to find and its replacement"],
     ["a length that is a text", 'console.log("a".padStart("3"));', "takes a length"],

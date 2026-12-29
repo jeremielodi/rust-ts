@@ -1,6 +1,7 @@
 import { DATA_VIEW, dataViewSource } from "./binaryData.js";
 import { movesArguments } from "./arrayMethods.js";
 import { isLikeMatch, matchSubjectType, shapeBindings } from "./likePatterns.js";
+import { textCallbackTypes } from "./textMethods.js";
 import { convertsForCallback } from "./closedTraits.js";
 import { unifyTraits } from "./traits.js";
 import { ownGeneratorParams } from "./asyncStreams.js";
@@ -363,8 +364,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               callbackDepth++;
               armDepth++;
               const method = e.callee.property;
-              const types = method === "reduce" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
-                : method === "sort" ? [item, item] : regexCallbackTypes(e, ctx) ?? [item, I32];
+              const types = method === "reduce" || method === "reduceRight" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
+                : method === "sort" || method === "toSorted" ? [item, item] : regexCallbackTypes(e, ctx) ?? textCallbackTypes(e, ctx) ?? [item, I32];
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
               if (a.body.kind === "Block") stmt(a.body);
               else visit(a.body, "owned");

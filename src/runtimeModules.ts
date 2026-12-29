@@ -17,6 +17,7 @@ import { promiseRuntime } from "./codegen/promises.js";
 import { timersRuntime } from "./codegen/timers.js";
 import { dateRuntime } from "./codegen/dates.js";
 import { regexRuntime } from "./codegen/regex.js";
+import { searchRuntime } from "./codegen/textSearch.js";
 import { textRuntime } from "./codegen/textMethods.js";
 import { envRuntime } from "./codegen/processEnv.js";
 import { numberParseRuntime } from "./codegen/numberParse.js";
@@ -65,6 +66,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
     dateRuntime(rust, features.has("json") || features.has("http") || features.has("serde"), features.has("postgres")) },
   { name: "regex", about: "regular expressions on the regex crate, as JavaScript matches them", code: (_, __, rust) => regexRuntime(rust) },
   { name: "text", about: "replace, padStart and padEnd as in JavaScript", code: (_, __, rust) => textRuntime(rust) },
+  { name: "search", about: "text positions in UTF-16 units: charCodeAt, substring, indexOf(text, start)...", code: (_, __, rust) => searchRuntime(rust) },
   { name: "record", about: "Record<string, T>, with the key order of JavaScript", code: (features, _, rust) => recordRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },
   { name: "number", about: "Number(), parseFloat and Number.parseInt as in JavaScript", code: (_, __, rust) => numberParseRuntime(rust) },
   { name: "env", about: "process.env and the .env files of dotenv", code: (_, __, rust) => envRuntime(rust) },

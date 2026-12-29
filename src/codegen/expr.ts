@@ -31,6 +31,9 @@ import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
 } from "./collections.js";
 import { heldInterface } from "./unsizedParams.js";
+import { copyType, indexedIterator } from "./arrayCopies.js";
+import { emitTextSearch, textSearchSig } from "./textSearch.js";
+import { orderFormat } from "./formatOrder.js";
 import { closedVariant } from "./closedTraits.js";
 import { checkImplementation } from "./traits.js";
 import { iterSource, patternTypes } from "./iteration.js";
@@ -53,7 +56,7 @@ import { hasOptionalField, optionalJsonObject, shownOptional } from "./optionalO
 import { emitPromiseCall, future, promiseSig } from "./promises.js";
 import { emitTimerCall, timerSig } from "./timers.js";
 import { dateArithmeticType, dateSig, emitDateBinary, emitDateCall, emitDateNew, isDateNew, refuseDateText } from "./dates.js";
-import { emitNumberTest, floatArithmetic, isLiteralArithmetic, numberTestSig } from "./numbers.js";
+import { floatConstant, emitNumberTest, floatArithmetic, isLiteralArithmetic, numberTestSig } from "./numbers.js";
 import { emitIntegerMethod, emitShift, integerConstant, integerMethod, shiftCode, shifts } from "./integers.js";
 import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js";
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
@@ -166,6 +169,13 @@ function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
   if (!source) fail("`Array.from` expects an array, a Set, a Map or keys()/values()/entries()", pos);
   if (containsTrait(source.item)) fail("cannot copy a trait object", pos);
   if (source.kind === "vec") return emitOwned(source.collection, ctx);
+  if (source.kind === "indices" || source.kind === "indexed") {
+    const values = indexedIterator(source.kind, wrap(source.collection, ctx, ATOM), source.item.args[1] ?? source.item);
+    const item = source.item.args[1];
+    if (item) requireBound(item, "Clone", ctx);
+    if (!item) return `(${values}).collect::<Vec<_>>()`;
+    return values + (isCopy(item) ? "" : ".map(|(i, x)| (i, x.clone()))") + ".collect::<Vec<_>>()";
+  }
   if (source.kind === "lazy") return emitLazyCollect(source.collection, ctx); // Array.from(xs.values().map(f)) (lazyChains.ts)
   const collected = iteratorCollect(source, ctx); // [...it] of a class iterator (classIterators.ts)
   if (collected) return collected;
@@ -219,6 +229,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (e.name === "os:EOL" || (e.moduleDir && ctx.unbound(e.name))) return STRING;
       const fn = ctx.fns.get(e.name);
       if (fn) return ty("Fn", ...fn.params.map(p => p.ty), fn.ret);
+      if (floatConstant(e, ctx)) return F64;
       return e.name === "None" ? ty("Option", UNKNOWN) : UNKNOWN;
     }
     case "ThisExpr":
@@ -297,7 +308,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return constructorInstance(e, ctx).sig.ret;
     }
     case "MemberExpr":
-      if (mathConstant(e, ctx)) return F64; // Math.PI (math.ts)
+      if (mathConstant(e, ctx) || floatConstant(e, ctx)) return F64; // Math.PI (math.ts)
       return memberType(e, ctx);
     case "CallExpr":
       return requestReadType(e) ?? callSig(e, ctx)?.ret ?? UNKNOWN;
@@ -593,7 +604,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
   const decided = typeofRewrite(e, ctx);
   if (decided) return emitExpr(decided, ctx, expected);
   switch (e.kind) {
-    case "TemplateExpr": return numberText(e, ctx) ?? `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
+    case "TemplateExpr": return numberText(e, ctx) ?? orderFormat(concatParts(e, ctx), ctx, parts => `format!(${buildFormat(parts, ctx)})`);
     case "ObjectExpr": return emitIteratorResult(e, expected, ctx) ?? emitObject(e, ctx, expected);
     case "ObjectSpreadExpr": return emitObjectSpread(e, ctx, expected);
     case "ArrowExpr": return emitClosure(e, ctx, expected);
@@ -668,6 +679,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         fail(`the errors of \`${e.name}\` reach a try/catch: it cannot be used as a value`, e.pos, `call it directly: ${e.name}(...)`);
       if (ctx.fns.get(e.name)?.foreignC) fail("call the C function directly inside unsafe", e.pos);
       if (ctx.fns.has(e.name)) return ctx.functionPath(e.name);
+      const constant = floatConstant(e, ctx);
+      if (constant) return constant;
       if (e.name === "None") return "None";
       if (e.name === "Some" || e.name === "Ok" || e.name === "Err") fail(`\`${e.name}\` must be called with a value`, e.pos, `${e.name}(value)`);
       if (ctx.types.has(e.name)) fail(`\`${e.name}\` is a type, not a value`, e.pos, `to create an instance: new ${e.name}(...)`);
@@ -753,6 +766,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "AssignExpr":
       return fail("an assignment cannot be used as a value", e.pos, "write it as a separate statement");
     case "MemberExpr":
+      { const constant = floatConstant(e, ctx); if (constant) return constant; }
       // Math.PI → std::f64::consts::PI (math.ts)
       if (mathConstant(e, ctx)) return mathConstant(e, ctx)!;
       // const users: User[] = result.rows;
@@ -996,7 +1010,7 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): 
   const test = tagTest(e, ctx);
   if (test) return `${test.negated ? "!" : ""}matches!(${emitExpr(test.access.object, ctx)}, ${plainPattern(test.access.name, test.variant)})`;
   if (isStringConcat(e, ctx)) {
-    if (e.op === "+") return `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
+    if (e.op === "+") return orderFormat(concatParts(e, ctx), ctx, parts => `format!(${buildFormat(parts, ctx)})`);
   }
   // b - a, a < b with dates: their times (dates.ts).
   const dated = emitDateBinary(e, ctx);
@@ -1313,18 +1327,20 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
   if (isSyncType(recvTy)) return syncMethodSig(e, c, recvTy, ctx);
   if (isSharedType(recvTy)) return sharedMethodSig(e, c, recvTy, ctx);
-  const member = arrayMethodSig(c, recvTy) ?? textMethodSig(e, c, recvTy, ctx);
+  const member = textSearchSig(e, c, recvTy, ctx) ?? arrayMethodSig(c, recvTy) ?? textMethodSig(e, c, recvTy, ctx);
   if (member) return member;
+  const copied = copyType(e, c, recvTy, ctx);
+  if (copied) return { params: [], ret: copied };
   if (recvTy.name === "Vec") {
     if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
     if (c.property === "includes") return { params: [], ret: BOOL };
     if (c.property === "join") return { params: [], ret: STRING };
     if (["filter", "slice", "subarray", "sort", "concat"].includes(c.property)) return { params: [], ret: { ...recvTy, size: undefined } };
     if (["some", "every"].includes(c.property)) return { params: [], ret: BOOL };
-    if (c.property === "find") return { params: [], ret: ty("Option", innerOf(recvTy)) };
-    if (c.property === "findIndex") return { params: [], ret: I32 };
+    if (c.property === "find" || c.property === "findLast") return { params: [], ret: ty("Option", innerOf(recvTy)) };
+    if (c.property === "findIndex" || c.property === "findLastIndex") return { params: [], ret: I32 };
     if (c.property === "forEach") return { params: [], ret: UNIT };
-    if (c.property === "reduce") return { params: [], ret: e.args[1] ? inferType(e.args[1], ctx) : innerOf(recvTy) };
+    if (c.property === "reduce" || c.property === "reduceRight") return { params: [], ret: e.args[1] ? inferType(e.args[1], ctx) : innerOf(recvTy) };
     if (c.property === "map" && e.args[0]) {
       const result = e.args[0].kind === "ArrowExpr" ? callbackType(e.args[0], [innerOf(recvTy), I32], ctx)
         : closureSig(inferType(e.args[0], ctx))?.ret ?? UNKNOWN;
@@ -1830,7 +1846,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         parts.push(...pieces);
       }
     });
-    return `${mac}(${buildFormat(parts, ctx)})`;
+    return orderFormat(parts, ctx, ordered => `${mac}(${buildFormat(ordered, ctx)})`);
   }
 
   const math = mathFunction(e, ctx);
@@ -1912,7 +1928,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   const view = objTy.name === "Vec" ? emitSubarrayCall(e, c, recv, innerOf(objTy), ctx) : undefined;
   if (view) return view;
   if (objTy.name === "Vec" && e.restSlice) return emitRestSlice(e, recv, innerOf(objTy), ctx);
-  if (objTy.name === "Vec" && ["map", "filter", "includes", "join", "some", "every", "find", "findIndex", "forEach", "sort", "slice", "reduce"].includes(c.property))
+  if (objTy.name === "Vec" && ["map", "filter", "includes", "join", "some", "every", "find", "findIndex", "forEach", "sort", "slice", "reduce", "findLast", "findLastIndex", "reduceRight"].includes(c.property))
     return emitArrayMethod(e, c, recv, innerOf(objTy), ctx, expected, fused, iterator, !!slice || !!varOf(c.object, ctx)?.sliceView);
 
   if (isString(objTy)) {
@@ -1920,11 +1936,13 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
       return emitStringOperation(e, c.property, recv, ctx);
     const mapped = Object.hasOwn(STRING_METHODS, c.property) ? STRING_METHODS[c.property] : undefined;
     if (mapped && e.args.length === 0) return mapped(recv);
+    const placed = emitTextSearch(e, c, ctx); // s.startsWith(t, 2), s.charCodeAt(0) (textSearch.ts)
+    if (placed) return placed;
     // s.startsWith("Bearer ") → s.starts_with("Bearer ")
     if (Object.hasOwn(STRING_TESTS, c.property)) {
       const [text] = e.args;
       if (e.args.length !== 1 || !text || !isString(inferType(text, ctx)))
-        fail(`${c.property} expects one string`, e.pos, e.args.length > 1 ? "the position argument is not supported yet: slice the string first" : undefined);
+        fail(`${c.property} expects one string`, e.pos);
       const arg = text.kind === "Literal" ? rustStringLiteral(String(text.value)) : asStr(text, wrap(text, ctx, UNARY), ctx);
       return `${recv}.${STRING_TESTS[c.property]}(${arg})`;
     }
@@ -2052,7 +2070,7 @@ export function emitStringOperation(e: CallExpr, method: string, recv: string, c
 
 // ---------- array callbacks ----------
 
-function closureSig(t: Ty): FnSig | undefined {
+export function closureSig(t: Ty): FnSig | undefined {
   if (t.name !== "Fn") return;
   return { ret: t.args.at(-1)!, params: t.args.slice(0, -1).map((ty, i) =>
     ({ name: "arg" + i, ty, mode: isCopy(ty) ? undefined : "ref", ...(ty.closed && { exact: true }) })) };
@@ -2136,7 +2154,7 @@ function emitArrayMethod(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx
   if (method === "slice") return emitSlice(e, recv, item, ctx, false, c.object);
   const standard = ctx.types.get(item.name)?.standard;
   if (method === "sort" && !arg && standard?.order) return emitSort(e, c, recv, "sort()", ctx);
-  if (e.args.length > (method === "includes" || method === "reduce" ? 2 : 1) || (!arg && method !== "join"))
+  if (e.args.length > (["includes", "reduce", "reduceRight"].includes(method) ? 2 : 1) || (!arg && method !== "join"))
     fail("wrong number of arguments for " + method, c.pos);
   if (method === "join") {
     if (arg && !isString(inferType(arg, ctx))) fail("the join separator must be a string", arg.pos);
@@ -2238,7 +2256,9 @@ function emitSort(e: CallExpr, c: MemberExpr, recv: string, operation: string, c
 }
 
 function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string, item: Ty, ctx: Ctx): string {
-  const method = c.property;
+  // findLast, findLastIndex and reduceRight read the array from its end.
+  const last = ["findLast", "findLastIndex", "reduceRight"].includes(c.property);
+  const method = last ? c.property.replace(/Last|Right/, "") : c.property;
   const reduce = method === "reduce", sort = method === "sort", each = method === "forEach";
   const seed = e.args[1];
   const acc = seed ? inferType(seed, ctx) : item;
@@ -2304,19 +2324,21 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
     const cmp = `|${pattern}| (${block}).partial_cmp(&${zero}).unwrap_or(std::cmp::Ordering::Equal)`;
     return emitSort(e, c, recv, `sort_by(${cmp})`, ctx);
   }
-  const iter = recv + ".iter()" + (indexed ? ".enumerate()" : "");
+  const steps = ".iter()" + (indexed ? ".enumerate()" : "") + (last ? ".rev()" : "");
+  const iter = recv + steps;
   if (reduce) {
     if (seed) return `${iter}.fold(${emitOwned(seed, ctx, acc)}, ${callback})`;
     const values = ctx.freshName("__values");
     requireBound(item, "Clone", ctx);
-    const first = values + '.first().expect("reduce of empty array without initial value")' + (isCopy(item) ? "" : ".clone()");
-    return `{ let ${values} = &${recv}; ${values}.iter()${indexed ? ".enumerate()" : ""}.skip(1).fold(${isCopy(item) ? "*" : ""}${first}, ${callback}) }`;
+    const first = values + `.${last ? "last" : "first"}()` + '.expect("reduce of empty array without initial value")' + (isCopy(item) ? "" : ".clone()");
+    return `{ let ${values} = &${recv}; ${values}${steps}.skip(1).fold(${isCopy(item) ? "*" : ""}${first}, ${callback}) }`;
   }
   if (method === "find") {
     if (containsTrait(item)) fail("find cannot copy trait objects", c.pos);
     requireBound(item, "Clone", ctx);
     return `${iter}.find(${callback})` + (indexed ? ".map(|(_, v)| v)" : "") + (isCopy(item) ? ".copied()" : ".cloned()");
   }
+  if (method === "findIndex" && last) return `${recv}.iter()${indexed ? ".enumerate()" : ""}.rposition(${callback}).map_or(-1, |i| i as i32)`;
   if (method === "findIndex") return `${iter}.position(${callback}).map_or(-1, |i| i as i32)`;
   return `${iter}.${each ? "for_each" : method === "some" ? "any" : "all"}(${callback})`;
 }

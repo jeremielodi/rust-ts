@@ -7,11 +7,11 @@
 //   s.repeat(n)               →  s.repeat(usize::try_from(n)...)
 //
 // A regular expression as the first argument of replace is handled by regex.ts.
-import type { CallExpr, MemberExpr } from "../ast.js";
+import type { ArrowExpr, CallExpr, Expr, MemberExpr } from "../ast.js";
 import { fail, type Ctx, type FnSig } from "./context.js";
-import { emitExpr, inferType, UNARY, wrap } from "./expr.js";
+import { emitClosure, emitExpr, inferType, UNARY, wrap } from "./expr.js";
 import { regexText } from "./regex.js";
-import { isInt, isKnown, isString, renderType, STRING, type Ty } from "./types.js";
+import { I32, isInt, isKnown, isString, renderType, STRING, ty, type Ty } from "./types.js";
 
 const BUILDERS = new Set(["replace", "replaceAll", "padStart", "padEnd", "repeat", "trimStart", "trimEnd"]);
 
@@ -37,7 +37,7 @@ export function emitTextMethod(e: CallExpr, c: MemberExpr, recv: string, ctx: Ct
 function replace(e: CallExpr, c: MemberExpr, recv: string, ctx: Ctx): string {
   const [from, to] = e.args;
   if (!from || !to || e.args.length !== 2) return fail(`${c.property} takes the text to find and its replacement`, e.pos, `s.${c.property}("a", "b")`);
-  if (to.kind === "ArrowExpr") fail(`${c.property} with a function needs a regular expression`, to.pos, "s.replace(/a/g, match => ...)");
+  if (to.kind === "ArrowExpr") return replaceWith(c, from, to, ctx);
   for (const arg of [from, to]) {
     const t = inferType(arg, ctx);
     if (!isString(t)) fail(`${c.property} expects two strings${isKnown(t) ? `, not \`${renderType(t)}\`` : ""}`, arg.pos);
@@ -47,6 +47,31 @@ function replace(e: CallExpr, c: MemberExpr, recv: string, ctx: Ctx): string {
   if (to.kind === "Literal" && !String(to.value).includes("$"))
     return `${recv}.${all ? "replace" : "replacen"}(${regexText(from, ctx)}, ${regexText(to, ctx)}${all ? "" : ", 1"})`;
   return `crate::rust_ts_replace${all ? "_all" : ""}(${regexText(c.object, ctx)}, ${regexText(from, ctx)}, ${regexText(to, ctx)})`;
+}
+
+/** s.replace("a", (match, offset, text) => ...): the function gives the text of each match. */
+function replaceWith(c: MemberExpr, from: Expr, change: ArrowExpr, ctx: Ctx): string {
+  if (!isString(inferType(from, ctx))) fail(`${c.property} expects a string`, from.pos);
+  if (change.params.length > 3) fail(`the function of ${c.property} takes the match, its position and the text`, change.pos);
+  const closure = emitClosure(change, ctx, ty("Fn", STRING, I32, STRING, STRING));
+  const matches = `text.match_indices(from)${c.property === "replace" ? ".take(1)" : ""}`;
+  return `{
+    let (text, from, change) = (${regexText(c.object, ctx)}, ${regexText(from, ctx)}, &mut ${closure.split("\n").join("\n    ")});
+    let (mut out, mut end) = (String::new(), 0);
+    for (at, found) in ${matches} {
+        out.push_str(&text[end..at]);
+        out.push_str(&change(found, ${change.params[1] ? "text[..at].encode_utf16().count() as i32" : "0"}, text));
+        end = at + found.len();
+    }
+    out + &text[end..]
+}`;
+}
+
+/** The parameters of the function given to replace, when the pattern is a text. */
+export function textCallbackTypes(e: CallExpr, ctx: Ctx): Ty[] | undefined {
+  const c = e.callee;
+  if (c.kind !== "MemberExpr" || (c.property !== "replace" && c.property !== "replaceAll") || !isString(inferType(c.object, ctx))) return undefined;
+  return [STRING, I32, STRING];
 }
 
 function pad(e: CallExpr, c: MemberExpr, ctx: Ctx): string {

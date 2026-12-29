@@ -3584,9 +3584,30 @@ Ces méthodes donnent les mêmes résultats que sous Node.js :
 - `xs.length = n` ne peut que raccourcir le tableau. JavaScript ajouterait des trous : le programme Rust s’arrête avec un message.
 - `reverse` et `fill` modifient le tableau. Pour en obtenir un nouveau, écris `[...xs].reverse()`.
 - `shift` et `unshift` déplacent tous les éléments. Évite-les dans une longue boucle.
-- Une méthode que rust-ts ne connaît pas encore, comme `flat` ou `charCodeAt`, est refusée avec un message.
+- Une méthode que rust-ts ne connaît pas encore, comme `localeCompare` ou `normalize`, est refusée avec un message.
 
 Lance [arrayMethods.ts](examples/arrayMethods.ts) avec `rust-ts run examples/arrayMethods.ts`.
+
+### Copier un tableau, parcourir ses indices, chercher à une position
+
+| TypeScript | Rust |
+| --- | --- |
+| `xs.flat()`, `xs.flatMap(f)` | `xs.concat()`, `xs.iter().map(f).flatten().collect()` |
+| `xs.toSorted(f)`, `xs.toSpliced(i, n)`, `xs.with(i, v)` | une copie, puis le changement |
+| `xs.findLast(f)`, `xs.findLastIndex(f)`, `xs.reduceRight(f)` | `xs.iter().rev()...` |
+| `xs.fill(v, debut, fin)`, `xs.lastIndexOf(v, debut)` | les bornes de JavaScript |
+| `for (const [i, x] of xs.entries())` | `for (i, x) in (0_i32..).zip(xs.iter())` |
+| `for (const i of xs.keys())` | `for i in 0..xs.len() as i32` |
+| `s.charCodeAt(i)`, `s.codePointAt(i)`, `s.substring(a, b)`, `s.concat(t)` | index UTF-16, comme JavaScript |
+| `s.indexOf(t, i)`, `s.includes(t, i)`, `s.startsWith(t, i)`, `s.endsWith(t, i)` | recherche à partir d’une position |
+| `s.replace("a", m => ...)`, `s.replaceAll("a", m => ...)` | la fonction reçoit le texte trouvé, sa position et le texte entier |
+| `NaN`, `Infinity`, `Number.MAX_SAFE_INTEGER` | `f64::NAN`, `f64::INFINITY`, un `double` |
+
+- `s.charCodeAt(i)` donne un `int`. JavaScript renvoie NaN en dehors du texte : le programme Rust s’arrête avec un message. `codePointAt` donne `int | undefined`.
+- `flat` retire un seul niveau : écris `xs.flat().flat()` pour deux.
+- `toSorted`, `toSpliced`, `with` et `findLast` demandent `"lib": ["ES2023"]` dans ton `tsconfig.json`.
+
+Lance [copiedArrays.ts](examples/copiedArrays.ts) avec `rust-ts run examples/copiedArrays.ts`.
 
 ### Réserver de la place dans un tableau
 

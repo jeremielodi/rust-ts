@@ -6,13 +6,13 @@ import type { Binding, BindingPattern, Expr } from "../ast.js";
 import { fail, rustName, type Ctx, type VarInfo } from "./context.js";
 import { inferType } from "./expr.js";
 import { fieldType } from "./generics.js";
-import { isCopy, isKnown, renderType, ty, UNKNOWN, type Ty } from "./types.js";
+import { I32, isCopy, isKnown, renderType, ty, UNKNOWN, type Ty } from "./types.js";
 import { receiverSource } from "./sync.js";
 import { iteratorSource } from "./classIterators.js";
 
 export interface IterSource {
-  /** vec/set: the elements; keys/values: of a Map; entries: `[k, v]` pairs of a Map. */
-  kind: "vec" | "set" | "keys" | "values" | "entries" | "channel" | "lazy" | "stream" | "iterator";
+  /** indices/indexed: keys() and entries() of an array. vec/set: the elements; keys/values: of a Map; entries: `[k, v]` pairs of a Map. */
+  kind: "vec" | "set" | "keys" | "values" | "entries" | "channel" | "lazy" | "stream" | "iterator" | "indices" | "indexed";
   /** The collection itself (`m` for `m.keys()`). */
   collection: Expr;
   /** Element type (`Tuple(K, V)` for entries). */
@@ -34,6 +34,8 @@ export function iterSource(e: Expr, ctx: Ctx): IterSource | undefined {
       if (kind === "entries") fail("`entries()` of a Set is not supported", e.pos, "iterate the Set: for (const x of s)");
       return { kind: "set", collection, type: t, item: k };
     }
+    if (t.name === "Vec" && kind !== "values") return kind === "keys" ? { kind: "indices", collection, type: t, item: I32 }
+      : { kind: "indexed", collection, type: t, item: ty("Tuple", I32, k) };
     return undefined;
   }
   const t = inferType(e, ctx);
@@ -51,7 +53,7 @@ export function iterSource(e: Expr, ctx: Ctx): IterSource | undefined {
 
 /** Iterating a Map or a Set makes the program use insertion-ordered collections (JS order). */
 export function markIterated(source: IterSource | undefined, ctx: Ctx): void {
-  if (source && source.kind !== "vec" && source.kind !== "channel" && source.kind !== "lazy" && source.kind !== "stream" && source.kind !== "iterator") ctx.iterated.add(source.type.name);
+  if (source && source.kind !== "vec" && source.kind !== "channel" && source.kind !== "lazy" && source.kind !== "stream" && source.kind !== "iterator" && source.type.name !== "Vec") ctx.iterated.add(source.type.name);
 }
 
 /** Bindings of a pattern with their types: tuple elements, array items, struct fields. */

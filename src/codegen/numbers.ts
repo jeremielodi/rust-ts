@@ -37,6 +37,18 @@ export function floatArithmetic(e: Expr, literal: (e: Literal) => string): strin
   return `${side(e.left, false)} ${e.op} ${side(e.right, true)}`;
 }
 
+/** The globals `NaN` and `Infinity`, and Number.NaN, Number.POSITIVE_INFINITY..., unless the program declares its own. */
+export function floatConstant(e: Expr, ctx: Ctx): string | undefined {
+  if (e.kind === "Identifier") return ctx.unbound(e.name) && Object.hasOwn(CONSTANTS, e.name) ? CONSTANTS[e.name] : undefined;
+  if (e.kind !== "MemberExpr" || e.object.kind !== "Identifier" || e.object.name !== "Number" || !ctx.unbound("Number")) return undefined;
+  return Object.hasOwn(NUMBER_CONSTANTS, e.property) ? NUMBER_CONSTANTS[e.property] : undefined;
+}
+const CONSTANTS: Record<string, string> = { NaN: "f64::NAN", Infinity: "f64::INFINITY" };
+const NUMBER_CONSTANTS: Record<string, string> = {
+  NaN: "f64::NAN", POSITIVE_INFINITY: "f64::INFINITY", NEGATIVE_INFINITY: "f64::NEG_INFINITY",
+  EPSILON: "f64::EPSILON", MAX_VALUE: "f64::MAX", MAX_SAFE_INTEGER: "9007199254740991.0", MIN_SAFE_INTEGER: "-9007199254740991.0",
+};
+
 const TESTS = new Map([["isNaN", "is_nan"], ["isFinite", "is_finite"]]);
 
 /** `Number.isNaN(x)`, `isNaN(x)`, `Number.isFinite(x)`, `isFinite(x)`, unless the program declares its own. */

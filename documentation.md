@@ -687,14 +687,15 @@ a bxy
 | Purpose | Methods |
 |---|---|
 | Transform | `map`, `filter`, `reduce`, `slice`, `concat`, `join`, `toReversed`, `[...a, ...b]` |
-| Search | `find`, `findIndex`, `some`, `every`, `includes`, `indexOf`, `lastIndexOf`, `at` |
+| Search | `find`, `findIndex`, `some`, `every`, `includes`, `indexOf`, `lastIndexOf`, `at`, `findLast`, `findLastIndex` |
 | Change in place | `push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`, `fill`, `length = n` |
-| Create | `[...]`, `Array.from(x)`, `new Array<int>(n).fill(0)` |
+| Create | `[...]`, `Array.from(x)`, `new Array<int>(n).fill(0)`, `flat`, `flatMap`, `toSorted`, `toSpliced`, `with`, `toReversed` |
+| Loop | `for (const [i, x] of xs.entries())`, `for (const i of xs.keys())`, `reduceRight` |
 
 - **An index out of range stops the program.** Use `at(i)`, `xs[i]?.field` or a default in a pattern (`const [a = 0] = xs`) when the element may be missing.
 - `indexOf` and `includes` compare simple values, or classes with an `equals` method. For objects, use `findIndex`.
 - `length = n` can only shorten an array.
-- An unsupported method, such as `flat`, `flatMap` on an array or `toSorted`, is refused with a message.
+- An unsupported method, such as `copyWithin`, is refused with a message. See [copiedArrays.ts](examples/copiedArrays.ts) for the methods that give a new array.
 
 ### Lazy chains
 
@@ -3626,7 +3627,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Area | Missing |
 |---|---|
 | Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`) |
-| Arrays and strings | `flat`, `flatMap` on arrays, `findLast`, `reduceRight`, `toSorted`, `toSpliced`, `with`, `entries`, `charCodeAt`, `localeCompare`, `normalize`, `substring`, `forEach` on a `Map` |
+| Arrays and strings | `localeCompare`, `normalize`, `copyWithin`, the length that `push` returns, `forEach` on a `Map` |
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled`, `await using` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, derive macros of other crates, `macro_rules!` |
