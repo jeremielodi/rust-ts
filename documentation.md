@@ -3575,7 +3575,7 @@ Exports are synchronous functions of numbers and booleans, in a single file with
 
 ## 19. Performance and migration
 
-The generated Rust uses slices, moves values at their last use, fuses iterator chains and avoids intermediate arrays. The project aims to stay within 5% of hand-written Rust. `npm run bench` checks it on seven programs (integers, doubles, arrays, text, `Map`, objects and JSON): each one is compared with the same program written by hand, and with Node.js. On the machine of [bench/RESULTS.md](bench/RESULTS.md), all of them are within 2%. HTTP servers and asynchronous code are not measured yet, so measure your own workload with a release build, and compare the outputs before the timings.
+The generated Rust uses slices, moves values at their last use, fuses iterator chains and avoids intermediate arrays. The project aims to stay within 5% of hand-written Rust. `npm run bench` checks it on seven programs (integers, doubles, arrays, text, `Map`, objects and JSON): each one is compared with the same program written by hand, and with Node.js. On the machine of [bench/RESULTS.md](bench/RESULTS.md), all of them are within 2%. `npm run bench:http` loads an Express server in the same way, against one written by hand with Axum: the five routes serve 95% to 98% of its requests per second ([results](bench/http/RESULTS.md)). Databases, WebSockets and uploads are not measured, so measure your own workload with a release build, and compare the outputs before the timings.
 
 Some forms give faster Rust:
 

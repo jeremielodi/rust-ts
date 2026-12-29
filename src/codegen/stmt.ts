@@ -1037,8 +1037,10 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
 /** `app.listen(port, () => ...)`: binds the port, runs the callback, then serves forever. */
 function emitListen(call: CallExpr, out: Out, ctx: Ctx): void {
   const [port, ready] = call.args;
-  checkFieldValue(port!, I32, "port", ctx);
-  const code = emitExpr(port!, ctx, I32);
+  // const port = Number(process.env.PORT) || 3000: a double, which express_serve checks.
+  const t = inferType(port!, ctx).name === "f64" && port!.kind !== "Literal" ? ty("f64") : I32;
+  checkFieldValue(port!, t, "port", ctx);
+  const code = emitExpr(port!, ctx, t);
   const callback = ready ? emitClosure(ready as ArrowExpr, ctx, ty("Fn", UNIT)) : "|| {}";
   const app = rustName(ctx.express!.app);
   const ws = ctx.express!.ws;

@@ -1,0 +1,1 @@
+A short note, read from the disk by each request.

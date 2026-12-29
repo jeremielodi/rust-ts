@@ -540,7 +540,10 @@ Levers, in order of impact:
    - [x] `npm run bench`: compile both with the release profile, check that they print the same result, and report the ratio. Fail if the rust-ts version is more than 5% slower.
    - [ ] Re-run the benchmark at the end of every step, and track results in `bench/RESULTS.md`.
    - First measures (2026-12-29): arrays 1.80, text 2.06, nbody 1.16 and maps 1.07 were above the limit. After the fixes of `fastForms.ts` and `parallelArrays.ts`, all seven are between 0.98 and 1.02.
-   - [ ] Measure an HTTP handler, asynchronous code and shared state (`Rc`, `Mutex`).
+   - [x] `npm run bench:http` (2026-12-29): five Express routes against a server written by hand with Axum, between 0.95 and 0.98 of its requests per second. It led to faster JSON numbers (100 objects: 0.87 before) and to `app.listen(port)` with a `double` port.
+   - [ ] HTTP costs that remain: the `Mutex` of a shared variable is taken at the start of the handler, before the body is decoded; `find` copies the object it returns; header values are built as `String`s.
+   - [ ] Measure PostgreSQL, WebSockets, uploads, `Promise.all` and shared objects (`Rc`).
+   - [ ] `console.log` and template strings of a `double` with 16 or 17 digits, exactly between two short forms, may end with another digit than Node.js (`212738658851383.125` gives `...383.13` and not `...383.12`). JSON replies are right.
    - [ ] Paired array loops are limited to one statement, a counter from 0 and elements of `Copy` number types.
    - [x] `rust-ts build app.ts` overwrote an `app.rs` written by hand beside it. It now refuses to replace a file without the header of rust-ts (`src/outputFiles.ts`, 2026-12-29).
    - [ ] Optional: compare against Rattle on Linux/WSL (Rattle is x86-64 Linux only).

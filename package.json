@@ -20,7 +20,8 @@
     "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "bench": "node bench/run.mjs"
+    "bench": "node bench/run.mjs",
+    "bench:http": "node bench/http/run.mjs"
   },
   "dependencies": {
     "oxc-parser": "0.163.0",

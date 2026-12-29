@@ -391,7 +391,7 @@ Le dossier [bench/](bench) contient sept programmes, écrits en TypeScript et r�
 | [objects](bench/objects.ts) | classes et arbres | 245 ms | 243 ms | 1,01 | 396 ms |
 | [text](bench/text.ts) | construction, découpage et remplacement de texte | 271 ms | 268 ms | 1,01 | 286 ms |
 
-Un rapport de 1 signifie la même vitesse que le Rust écrit à la main. Ces mesures viennent d'une seule machine et varient de quelques pour cent d'un lancement à l'autre. Les serveurs HTTP et le code asynchrone ne sont pas encore mesurés.
+Un rapport de 1 signifie la même vitesse que le Rust écrit à la main. Ces mesures viennent d'une seule machine et varient de quelques pour cent d'un lancement à l'autre.
 
 Pour refaire les mesures (environ une minute, sans autre programme lourd en même temps) :
 
@@ -402,6 +402,20 @@ npm run bench -- --save
 ```
 
 La commande échoue si un programme dépasse de plus de 5 % le temps du Rust écrit à la main. `--save` réécrit [bench/RESULTS.md](bench/RESULTS.md).
+
+#### Serveur HTTP
+
+`npm run bench:http` compare [un petit serveur Express](bench/http/server.ts) compilé par rust-ts, [le même écrit à la main avec Axum](bench/http/rust/server.rs) et Express sous Node.js, en requêtes par seconde :
+
+| Route | rust-ts | Axum | Rapport | Node.js |
+|---|---:|---:|---:|---:|
+| texte | 57 628 | 62 142 | 0,96 | 10 882 |
+| un objet JSON | 36 922 | 38 164 | 0,96 | 8 620 |
+| 100 objets JSON | 34 024 | 34 364 | 0,98 | 5 778 |
+| corps JSON reçu | 37 150 | 38 920 | 0,95 | 6 668 |
+| fichier lu avec `await` | 11 896 | 11 786 | 0,98 | 4 718 |
+
+Ici, un rapport de 0,96 signifie 4 % de requêtes en moins que le serveur Axum. Node.js exécute le JavaScript sur un seul cœur, alors que les deux autres les utilisent tous. Le générateur de charge tourne sur la même machine : ces nombres servent à comparer les serveurs entre eux. La commande échoue au-delà de 10 % d'écart, car la mesure varie davantage que pour les programmes. PostgreSQL, les WebSockets et l'envoi de fichiers ne sont pas mesurés.
 
 ### Compilation rapide et cache
 

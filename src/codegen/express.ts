@@ -1079,7 +1079,7 @@ impl ExpressResponse {
     }
 
     pub fn json<T: serde::Serialize + ?Sized>(&mut self, value: &T) {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(128);
         let mut serializer = serde_json::Serializer::with_formatter(&mut out, ExpressJsonFormatter);
         value.serialize(&mut serializer).expect("JSON value");
         let content_type = express_charset(self.header("content-type").unwrap_or("application/json"));
@@ -1108,6 +1108,11 @@ impl ExpressResponse {
 /// The Content-Type of res.send: its charset parameter becomes utf-8, the parameters
 /// sorted by name as the content-type package formats them.
 fn express_charset(content_type: &str) -> String {
+    match content_type {
+        "text/html" => return "text/html; charset=utf-8".to_owned(),
+        "application/json" => return "application/json; charset=utf-8".to_owned(),
+        _ => {}
+    }
     let mut parts = content_type.split(';');
     let media = parts.next().unwrap_or("").trim().to_ascii_lowercase();
     let mut params: Vec<(String, String)> = parts
@@ -1162,6 +1167,13 @@ pub struct ExpressJsonFormatter;
 impl serde_json::ser::Formatter for ExpressJsonFormatter {
     fn write_f64<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()> {
         let abs = value.abs();
+        // The usual numbers: an integer without a decimal part, or the shortest decimal form.
+        if value.fract() == 0.0 && abs < 1e15 {
+            return self.write_i64(writer, value as i64);
+        }
+        if (1e-4..1e15).contains(&abs) {
+            return serde_json::ser::CompactFormatter.write_f64(writer, value);
+        }
         let text = if value == 0.0 {
             "0".to_owned()
         } else if abs >= 1e21 || abs < 1e-6 {
@@ -1250,7 +1262,7 @@ pub struct ExpressBody(serde_json::Value);
 #[allow(dead_code)]
 impl ExpressBody {
     pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
-        serde_json::from_value(self.0.clone()).ok()
+        T::deserialize(&self.0).ok()
     }
 }
 
@@ -1378,16 +1390,18 @@ pub async fn express_morgan(request: axum::extract::Request, next: axum::middlew
 }
 
 #[allow(dead_code)]
-pub fn express_listen(app: axum::Router, port: i32, ready: impl FnOnce()) {
+pub fn express_listen(app: axum::Router, port: impl Into<f64>, ready: impl FnOnce()) {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("Tokio runtime");
     runtime.block_on(express_serve(app, port, ready));
 }
 
-pub async fn express_serve(app: axum::Router, port: i32, ready: impl FnOnce()) {
-    let Ok(port) = u16::try_from(port) else {
+pub async fn express_serve(app: axum::Router, port: impl Into<f64>, ready: impl FnOnce()) {
+    let port: f64 = port.into();
+    if port.fract() != 0.0 || !(0.0..65536.0).contains(&port) {
         eprintln!("RangeError [ERR_SOCKET_BAD_PORT]: options.port should be >= 0 and < 65536. Received {port}.");
         std::process::exit(1);
-    };
+    }
+    let port = port as u16;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.unwrap_or_else(|error| {
         eprintln!("error: cannot listen on port {port}: {error}");
         std::process::exit(1)
