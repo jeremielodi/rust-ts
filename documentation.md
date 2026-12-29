@@ -2185,7 +2185,7 @@ Output:
 
 *Node.js: same output.*
 
-A generator runs only when the loop asks for a value. `yield*`, the value of a `yield` and generic generators are not supported.
+A generator runs only when the loop asks for a value. `yield*` yields the values of another generator, asynchronous or not, or of a collection, and a generator may have type parameters. The value of a `yield` and the final value of `return v` are not supported.
 
 ## 12. Standard APIs and Node.js compatibility
 
@@ -3656,7 +3656,7 @@ The [roadmap](next_steps.md) follows each of these points.
 | Async, streams | [11](#11-async-programming) | [promises.ts](examples/promises.ts), [asyncStreams.ts](examples/asyncStreams.ts) |
 | Threads, channels | [15](#15-native-rust-integration) | [threads.ts](examples/threads.ts), [channels.ts](examples/channels.ts) |
 | Resources | [16](#16-resource-management) | [dispose.ts](examples/dispose.ts) |
-| Operators, iterators, generators | [17](#17-advanced-abstractions) | [operators.ts](examples/operators.ts), [classIterators.ts](examples/classIterators.ts), [generators.ts](examples/generators.ts) |
+| Operators, iterators, generators | [17](#17-advanced-abstractions) | [operators.ts](examples/operators.ts), [classIterators.ts](examples/classIterators.ts), [generators.ts](examples/generators.ts), [iterables.ts](examples/iterables.ts) |
 | Traits | [17](#17-advanced-abstractions) | [defaultMethods.ts](examples/defaultMethods.ts), [anyStore.ts](examples/anyStore.ts), [blankets.ts](examples/blankets.ts), [associatedBounds.ts](examples/associatedBounds.ts), [projections.ts](examples/projections.ts), [lending.ts](examples/lending.ts), [kinds.ts](examples/kinds.ts) |
 | Derives, compile-time functions | [12](#12-standard-apis-and-nodejs-compatibility) | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts), [compileTime.ts](examples/compileTime.ts) |
 | Contracts, WebAssembly | [18](#18-contracts-tests-and-webassembly) | [contracts.ts](examples/contracts.ts), [wasm.ts](examples/wasm.ts) |

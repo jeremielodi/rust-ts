@@ -7,7 +7,7 @@ import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { emitOperatorCall, operatorCallPrecedence } from "./operatorInterfaces.js";
-import { emitIteratorResult, iteratorCollect } from "./classIterators.js";
+import { emitIteratorResult, isIterator, isIteratorNext, iteratorCollect } from "./classIterators.js";
 import { borrowedUnionArg } from "./primitiveUnions.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
@@ -233,7 +233,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return e.name === "None" ? ty("Option", UNKNOWN) : UNKNOWN;
     }
     case "ThisExpr":
-      return ctx.currentClass ? ty(ctx.currentClass.name) : UNKNOWN;
+      return ctx.currentClass ? ty(ctx.currentClass.name, ...(ctx.currentClass.typeParams ?? []).filter(p => !p.associated).map(p => ty(p.name))) : UNKNOWN;
     case "MatchExpr":
       return matchResultType(e, ctx);
     case "ConditionalExpr": {
@@ -1163,7 +1163,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     pgResultMember(e.property, e.pos);
     return emitRowCount(e, e.object.kind === "Identifier" ? ctx.lookup(e.object.name) : undefined, obj);
   }
-  checkAccess(ctx, objTy.name, e.property, e.pos);
+  if (!e.delegated) checkAccess(ctx, objTy.name, e.property, e.pos);
   if (objTy.typedBytes || objTy === DATA_VIEW) {
     if (e.property === "byteLength") return obj + ".len() as i32";
     if (e.property === "byteOffset") {
@@ -1426,7 +1426,7 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
     // count(/a/g, s): a reference to the static of the literal (regex.ts).
     const regex = !p.genericRef && p.mode === "ref" ? regexBorrow(a, ctx) : undefined;
     if (regex) return regex;
-    if (p.mode === "mut" && root && !root.mutable)
+    if (p.mode === "mut" && root && !root.mutable && !isIterator(p.ty, ctx))
       fail("cannot modify a constant: " + root.name, a.pos, "declare it with let");
     if (root && a.kind === "Identifier") {
       borrowed.set(root.name, p.mode);
@@ -1955,7 +1955,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
 
   const info = ctx.types.get(objTy.name);
   if (info) {
-    checkAccess(ctx, objTy.name, c.property, c.pos);
+    if (!c.delegated) checkAccess(ctx, objTy.name, c.property, c.pos);
     const m = methodSig(objTy, c.property, ctx);
     if (m) linkBounds(info.methods.get(c.property)!, info.typeParams, objTy.args, ctx);
     if (!m) {
@@ -1964,7 +1964,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     }
     if (m.receiver === "none") fail(`\`${c.property}\` is static`, c.pos, `call it on the type: ${info.name}.${c.property}()`);
     const root = rootVar(c.object, ctx);
-    if (m.receiver === "mut" && root && !root.mutable) {
+    // `const it = new Countdown(3)`: next() of an iterator is not a change of the constant.
+    if (m.receiver === "mut" && root && !root.mutable && !isIteratorNext(info, c.property)) {
       fail(`\`${c.property}()\` modifies \`${root.name}\`, which is a constant`, c.pos, `declare it with \`let ${root.name}\` instead of \`const\``);
     }
     const declaration = info.methods.get(c.property)!;

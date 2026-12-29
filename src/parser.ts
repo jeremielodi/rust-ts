@@ -19,7 +19,7 @@ import { exportLocals, sourcedReexport } from "./reexports.js";
 import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
 import { patternLinker } from "./patternConstants.js";
 import { armName, isStructuredArm, listArms, structuredArms, type ArmLowering } from "./matchArms.js";
-import { generatorReturnType, yieldStatement } from "./asyncGenerators.js";
+import { generatorReturnType, shortGenerator, yieldStatement } from "./asyncGenerators.js";
 
 export function parse(source: string, file = "input.ts", deferPatterns = false): Program {
   const result = parseSync(file, source, {
@@ -286,6 +286,12 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
   return { typeParams };
 }
 
+/** `[Symbol.iterator](): Iterator<T>`: the values are known, the iterator comes from the body. */
+function iteratorType(t: O.TSTypeAnnotation): boolean {
+  const a = t.typeAnnotation;
+  return a.type === "TSTypeReference" && a.typeName.type === "Identifier" && ["Iterator", "IterableIterator", "Generator"].includes(a.typeName.name);
+}
+
 function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsync = false,
   patterns?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
   if (n.typeParameters && n.type === "ArrowFunctionExpression")
@@ -326,7 +332,7 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
       ...(p.optional ? { optional: true } : {}),
       ...(param.type === "AssignmentPattern" && { defaultValue: lower!(param.right) }) };
   });
-  return { params, returnType: returnType(annotation(n.returnType)) };
+  return { params, returnType: returnType(annotation(shortGenerator(n.returnType))) };
 }
 
 class Lowering {
@@ -805,7 +811,12 @@ class Lowering {
           fail(m, "an abstract trait requires public synchronous instance methods without method type parameters");
         if (isAsync && m.kind === "constructor") fail(m, "a constructor cannot be async");
         // The return type of [Symbol.iterator]() (`this`, or the iterator) is the class itself.
-        const sig = signature(iterator ? { ...fn, returnType: null } : fn, e => this.expr(e), isAsync);
+        // `*walk(): Generator<T>`: a generator method (codegen/iterables.ts).
+        const generator = "generator" in fn && fn.generator && !isAsync;
+        if (generator && (m.static || abstract || !("body" in fn) || !fn.body)) fail(m, "a generator method must be an instance method of a class");
+        const own = iterator && (!fn.returnType || fn.returnType.typeAnnotation.type === "TSThisType" || !generator && !iteratorType(fn.returnType));
+        const sig = signature({ ...fn, ...(own && { returnType: null }), ...(generator && { generator: false }) } as typeof fn, e => this.expr(e), isAsync);
+        if (generator) sig.returnType = generatorReturnType(fn as O.Function, sig.returnType);
         if (iterator && (m.static || isAsync || fn.typeParameters || sig.params.length || isPrivate))
           fail(m, "[Symbol.iterator]() must be a public synchronous instance method without parameters: [Symbol.iterator]() { return this; }");
         if (dispose && (m.static || isAsync || fn.typeParameters || sig.params.length || sig.returnType || isPrivate))
@@ -825,7 +836,7 @@ class Lowering {
             fail(m, "a derived constructor must start with super() without arguments");
           body = { ...body, body: body.body.slice(1) };
         }
-        const method: MethodDecl = { name, ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && { async: true }),
+        const method: MethodDecl = { name, ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && { async: true }), ...(generator && { generator: true }),
           body: body ? this.block(body, true) : undefined, comments, pos };
         if (m.type === "MethodDefinition" && !method.body) fail(m, "method body expected");
         if (m.kind === "constructor") {
@@ -1110,6 +1121,10 @@ class Lowering {
         const object = this.expr(n.object.type === "TSNonNullExpression" && !n.computed ? n.object.expression : n.object);
         // u?.name: a link of an optional chain (optionalChain.ts).
         const optional = n.optional ? { optional: true } : {};
+        // xs[Symbol.iterator] (codegen/iterables.ts).
+        if (n.computed && n.property.type === "MemberExpression" && !n.property.computed && n.property.object.type === "Identifier" &&
+            n.property.object.name === "Symbol" && n.property.property.type === "Identifier" && n.property.property.name === "iterator")
+          return { kind: "MemberExpr", object, property: "[Symbol.iterator]", pos };
         if (n.computed) return { kind: "IndexExpr", object, index: this.expr(n.property), pos, ...optional };
         return { kind: "MemberExpr", object, property: n.property.name, pos: n.property.start, ...(nonNull && { nonNull }), ...optional };
       }

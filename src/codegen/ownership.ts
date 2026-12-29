@@ -19,7 +19,8 @@ import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
-import { iteratorMode } from "./classIterators.js";
+import { isIterator, iteratorMode } from "./classIterators.js";
+import { readsIterator } from "./lazyChains.js";
 import { mergeTypeofExit } from "./primitiveUnions.js";
 import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
@@ -298,7 +299,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const source = iterSource(from, ctx);
             markIterated(source, ctx);
             if (source?.kind === "iterator") {
-              visit(from, "mut");
+              visit(from, iteratorMode(from, ctx));
               break;
             }
           }
@@ -333,10 +334,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               if (method) failing = ["method", method];
             }
             // res.status(...), res.json(...) in a middleware: the reply of the request, a &mut ExpressResponse.
-            const mut = fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
+            const mut = (isIterator(recvTy, ctx) && readsIterator(recvTy, property, ctx)) || (fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
               (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property) ||
               (recvTy.name === "RustTsArena" && (property === "alloc" || property === "reset")) ||
-              (recvTy === DATA_VIEW && property.startsWith("set"));
+              (recvTy === DATA_VIEW && property.startsWith("set")));
             // Joining a thread consumes its handle.
             const consumes = consumingMethods.has(property) || wrapperConsumes(recvTy, property) || syncConsumes(recvTy, property) || (property === "join" && recvTy.name === "JoinHandle") ||
               (property === "release" && recvTy.name === PG_CLIENT.name);
@@ -466,6 +467,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             : [[s.name, item, s]];
           // for await takes the stream: its values are read once (asyncStreams.ts).
           // A class iterator advances as it is read: it is borrowed mutably (classIterators.ts).
+          // yield* of an async generator (asyncGenerators.ts).
+          if (s.kind === "ForOfStmt" && s.delegate && source?.kind === "stream") s.await = true;
           if (s.kind === "ForOfStmt") visit(s.iterable, s.await ? "owned" : iteratorMode(s.iterable, ctx));
           depth++;
           branches([() => {

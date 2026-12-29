@@ -26,7 +26,6 @@ describe("async streams: parsing", () => {
   it("refuses what is not supported yet, with a hint", () => {
     expect(() => parse("function* g() {\n  yield 1;\n}\n")).toThrow("a generator requires an explicit Generator<T> return type");
     expect(() => parse("async function* g() {\n  yield 1;\n}\n")).toThrow("an async generator requires an explicit AsyncGenerator<T> return type");
-    expect(() => parse("async function* g(): AsyncGenerator<int> {\n  yield* h();\n}\n")).toThrow("yield* is not supported yet");
     expect(() => parse("class A {\n  async *g(): AsyncGenerator<int> {\n    yield 1;\n  }\n}\n")).toThrow("async generators are function declarations for now");
     expect(() => parse("async function* g(): AsyncGenerator<int> {\n  const x = yield 1;\n}\n")).toThrow("yield is a statement in rust-ts: it gives no value back");
   });
@@ -94,8 +93,7 @@ describe("async streams: refusals", () => {
       .toBe("a pattern in for await is not supported yet");
   });
 
-  it("refuses generic generators, main as a generator, and errors that leave a generator", () => {
-    expect(compileError("async function* g<T>(x: T): AsyncGenerator<T> {\n  yield x;\n}\n").message).toBe("a generator has no type parameters yet");
+  it("refuses main as a generator, and errors that leave a generator", () => {
     expect(compileError("async function* main(): AsyncGenerator<int> {\n  yield 1;\n}\n").message).toBe("`main` cannot be a generator");
     const leaving = compileError("function boom(): int {\n  throw new Error(\"x\");\n}\n\nasync function* g(): AsyncGenerator<int> {\n  yield boom();\n}\n\n" +
       "async function main(): Promise<void> {\n  try {\n    for await (const x of g()) console.log(x);\n  } catch (e) {\n    console.log(\"caught\");\n  }\n}\n");
@@ -149,16 +147,46 @@ export async function main(): Promise<void> {
 }
 `;
 
+// yield* of an asynchronous generator, a generic one, and iterators held in fields.
+const DELEGATED = `
+async function* ticks(n: int): AsyncGenerator<int> { for (let i = 0; i < n; i++) yield i; }
+async function* both(): AsyncGenerator<int> { yield* ticks(2); yield* [8, 9]; }
+async function* same<T>(x: T, n: int): AsyncGenerator<T> { for (let i = 0; i < n; i++) yield x; }
+class Box<T> {
+  private items: T[];
+  constructor(items: T[]) { this.items = items; }
+  *[Symbol.iterator](): Generator<T> { for (const x of this.items) { yield x; yield x; } }
+}
+class Reader {
+  source: Generator<int>;
+  constructor(source: Generator<int>) { this.source = source; }
+  two(): int[] { let out: int[] = []; for (const x of this.source) { out.push(x); if (out.length === 2) break; } return out; }
+  one(): int { return this.source.next().value ?? -1; }
+}
+function* count(): Generator<int> { let i = 0; while (true) { yield i; i++; } }
+export async function main(): Promise<void> {
+  for await (const x of both()) console.log(x);
+  for await (const s of same("hi", 2)) console.log(s);
+  console.log([...new Box(["a", "b"])].join(""));
+  for (const n of new Box([1.5])) console.log(n);
+  let r = new Reader(count());
+  console.log(r.one(), r.one(), r.two().join(), r.one());
+}
+`;
+
 describe.skipIf(!hasRustc())("async streams: Node and native", () => {
   const dir = mkdtempSync(join(tmpdir(), "rust-ts-streams-"));
   const exe = (name: string) => join(dir, process.platform === "win32" ? `${name}.exe` : name);
   const order = join(dir, "order.ts");
+  const delegated = join(dir, "delegated.ts");
 
   beforeAll(async () => {
     writeFileSync(order, ORDER);
+    writeFileSync(delegated, DELEGATED);
     const builds = await Promise.all([
       run(process.execPath, ["--import", "tsx", "src/index.ts", "build", "examples/asyncStreams.ts", "--dev", "-o", exe("example")]),
       run(process.execPath, ["--import", "tsx", "src/index.ts", "build", order, "--dev", "-o", exe("order")]),
+      run(process.execPath, ["--import", "tsx", "src/index.ts", "build", delegated, "--dev", "-o", exe("delegated")]),
     ]);
     for (const build of builds) expect(build.stderr).not.toMatch(/warning/);
   }, 900000);
@@ -171,6 +199,12 @@ describe.skipIf(!hasRustc())("async streams: Node and native", () => {
     expect(native.stdout).toBe(node.stdout);
     expect(native.stdout).toContain("created\nmade 0\ngot tick! 0\nmade 1\ngot tick! 1\nticks done\n");
     expect(native.stdout).toContain("early tick! 0\nmade 1\nnothing\n0\n1\nskipped Error: big\ntick\n");
+  });
+
+  it("delegates to other generators as Node.js does", async () => {
+    const node = await run(process.execPath, ["--import", "tsx", "examples/async/run.mjs", delegated]);
+    expect((await run(exe("delegated"), [])).stdout).toBe(node.stdout);
+    expect(node.stdout).toContain("0 1 2,3 -1\n");
   });
 
   it("prints what Node.js prints for the example, and fetches no page after the break", async () => {

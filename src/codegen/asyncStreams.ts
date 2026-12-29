@@ -18,6 +18,8 @@ import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { checkFieldValue, emitOwned, inferType, usesName } from "./expr.js";
 import { declareParam, emitBody, Out } from "./stmt.js";
 import { emitMachine, generatorRuntime } from "./generators.js";
+import { beginBounds, boundSet, genericList } from "./generics.js";
+import { checkGeneratorReceiver } from "./iterables.js";
 import { STREAM } from "./streamTypes.js";
 import { UNIT, isCopy, renderType } from "./types.js";
 
@@ -36,10 +38,10 @@ export function ownGeneratorParams(fn: FnDecl, sig: FnSig | undefined): void {
 /** `async function* name(...): AsyncGenerator<T>` → a function that returns a RustTsStream<T>. */
 export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefined): string[] {
   if (fn.name === "main") fail("`main` cannot be a generator", fn.pos);
-  if (fn.typeParams?.length) fail("a generator has no type parameters yet", fn.pos);
   const sig = ctx.fns.get(fn.name) ?? { params: [], ret: UNIT };
   if (ctx.errors.results.has(sig))
     fail(`the errors of the ${sig.ret.name === STREAM ? "async " : ""}generator \`${fn.name}\` reach a try/catch`, fn.pos, "catch them inside the generator");
+  checkGeneratorReceiver(fn, ctx);
   const out = new Out();
   out.comments(comments, { doc: true });
   const vis = fn.exported ? "pub " : "";
@@ -54,7 +56,15 @@ export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefi
   const header = out.lines.length;
   out.line(`${vis}fn ${rustName(fn.name)}(${params.join(", ")}) -> ${renderType(sig.ret, ctx.uses)} {`);
   out.indent();
-  if (sync && emitMachine(fn, sig, ctx, out)) {
+  if (fn.typeParams?.length) {
+    // The body is a boxed future: it owns its values and may move to another thread.
+    beginBounds(sig, fn.typeParams, ctx);
+    for (const p of fn.typeParams) for (const bound of ["Send", "Sync", "'static"]) boundSet(sig, p.name, ctx).add(bound);
+    ctx.genericHeaders.push(() => {
+      out.lines[header] = out.lines[header]!.replace(/(fn (?:r#)?\w+)\(/, `$1${genericList(fn.typeParams, true, ctx.inferredBounds.get(sig))}(`);
+    });
+  }
+  if (sync && !fn.typeParams?.length && emitMachine(fn, sig, ctx, out)) {
     out.lines[header] = out.lines[header]!.replace(/\bmut /g, "");
     out.dedent();
     out.line("}");
@@ -113,7 +123,7 @@ export function streamLoop(s: ForOfStmt, ctx: Ctx): { before: string; header: st
 /** The runtime module: the stream of an async generator. */
 export function streamRuntime(rust: string): string | undefined {
   const sync = /\bRustTsGenerator\b/.test(rust);
-  if (!/\bRustTsStream\b|RustTsGenerator::coroutine/.test(rust)) return sync ? generatorRuntime(false) : undefined;
+  if (!/\bRustTsStream\b|RustTsGenerator::coroutine/.test(rust)) return sync ? generatorRuntime(false, rust) : undefined;
   return `use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -188,5 +198,5 @@ impl Future for Handover {
             Poll::Pending
         }
     }
-}` + (sync ? generatorRuntime(true) : "");
+}` + (sync ? generatorRuntime(true, rust) : "");
 }

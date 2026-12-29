@@ -15,6 +15,7 @@
 
 import type { ArrowExpr, Block, CallExpr, Expr, ForOfStmt, MemberExpr, Stmt } from "../ast.js";
 import { applyComments } from "./comments.js";
+import { isIterator, iteratorSource, readIterator } from "./classIterators.js";
 import { fail, rustName, type Ctx } from "./context.js";
 import { ATOM, arrayArrow, callbackScope, callbackType, emitAssign, emitExpr, emitOwned, inferType, usesName, wrap } from "./expr.js";
 import { requireBound } from "./generics.js";
@@ -38,7 +39,7 @@ interface Chain {
   lazy: boolean;
   /** The collection that is iterated. */
   base: Expr;
-  source: "vec" | "keys" | "values" | "set";
+  source: "vec" | "keys" | "values" | "set" | "own";
   item: Ty;
   stages: CallExpr[];
 }
@@ -59,6 +60,17 @@ function lazySource(e: Expr, ctx: Ctx): Omit<Chain, "stages" | "lazy"> | undefin
   return undefined;
 }
 
+/** A method of an iterator class or a generator that reads its next values: next(), or an iterator helper. */
+export function readsIterator(t: Ty, name: string, ctx: Ctx): boolean {
+  return name === "next" || ((STAGES.has(name) || TERMINALS.has(name)) && !ctx.types.get(t.name)?.methods.has(name));
+}
+
+/** A generator, or an object of an iterator class, as the source of a chain: it.take(2).map(f). */
+function ownSource(e: Expr, t: Ty, ctx: Ctx): Omit<Chain, "stages" | "lazy"> | undefined {
+  const item = isIterator(t, ctx) ? iteratorSource(t, e, ctx)?.item : undefined;
+  return item && { base: e, source: "own", item };
+}
+
 /** The chain whose last stage is `e` (or whose source is `e`). */
 function chainOf(e: Expr, ctx: Ctx): Chain | undefined {
   const stages: CallExpr[] = [];
@@ -69,9 +81,11 @@ function chainOf(e: Expr, ctx: Ctx): Chain | undefined {
   }
   const lazy = lazySource(cur, ctx);
   if (lazy) return { ...lazy, lazy: true, stages };
+  const own = ownSource(cur, inferType(cur, ctx), ctx);
+  if (own) return { ...own, lazy: true, stages };
   if (!stages.length || stages.some(s => !EAGER_STAGES.has(method(s)))) return undefined;
   const t = inferType(cur, ctx);
-  return t.name === "Vec" ? { lazy: false, base: cur, source: "vec", item: inner(t), stages } : undefined;
+  return t.name === "Vec" && stages.length ? { lazy: false, base: cur, source: "vec", item: inner(t), stages } : undefined;
 }
 
 // ---------- types ----------
@@ -84,6 +98,9 @@ export function lazyCallType(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx): 
     if (source.source !== "vec") ctx.iterated.add(inferType(source.base, ctx).name);
     return ty(ITERATOR, source.item);
   }
+  const own = isIterator(recvTy, ctx) && readsIterator(recvTy, c.property, ctx) ? ownSource(c.object, recvTy, ctx) : undefined;
+  if (own && c.property === "next") return recvTy.name === "RustTsGenerator" ? ty("Option", own.item) : undefined;
+  if (own) recvTy = ty(ITERATOR, own.item);
   if (recvTy.name !== ITERATOR) return undefined;
   const item = inner(recvTy), arg = e.args[0];
   switch (c.property) {
@@ -246,13 +263,14 @@ function owning(chain: string, el: Element, pos: number, ctx: Ctx): string {
 
 /** The source and the stages of a chain, as Rust code, with the element it gives. */
 function emitStages(chain: Chain, ctx: Ctx, expected?: Ty): { code: string; el: Element } {
-  const recv = wrap(chain.base, ctx, ATOM);
+  const own = chain.source === "own";
+  const recv = own ? "" : wrap(chain.base, ctx, ATOM);
   const copy = isCopy(chain.item);
   // An array built here is given away: its elements are owned.
   const temporary = chain.source === "vec" && (chain.base.kind === "ArrayExpr" || chain.base.kind === "CallExpr");
   const iter = temporary ? "into_iter" : chain.source === "vec" || chain.source === "set" ? "iter" : chain.source;
-  let code = `${recv}.${iter}()${copy && !temporary ? ".copied()" : ""}`;
-  let el: Element = { item: chain.item, owned: copy || temporary };
+  let code = own ? readIterator(chain.base, ctx, true) : `${recv}.${iter}()${copy && !temporary ? ".copied()" : ""}`;
+  let el: Element = { item: chain.item, owned: copy || temporary || own };
   chain.stages.forEach((s, n) => {
     const m = method(s), arg = s.args[0];
     if (m === "take" || m === "drop") {
@@ -338,7 +356,7 @@ export function emitLazyCall(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx, e
     if (inferType(c.object, ctx).name !== "Vec") return undefined;
     return fail("an iterator cannot be stored or passed around yet", e.pos, USE_HINT);
   }
-  if (recvTy.name === ITERATOR) {
+  if (recvTy.name === ITERATOR || (m !== "next" && isIterator(recvTy, ctx) && readsIterator(recvTy, m, ctx))) {
     if (STAGES.has(m)) return fail("an iterator cannot be stored or passed around yet", e.pos, USE_HINT);
     const chain = chainOf(c.object, ctx);
     if (!chain?.lazy) return fail("an iterator cannot be stored or passed around yet", c.object.pos, USE_HINT);
@@ -389,7 +407,7 @@ export function emitLazyCollect(e: Expr, ctx: Ctx): string {
 export function lazyForOf(s: ForOfStmt, ctx: Ctx): string | undefined {
   const chain = chainOf(s.iterable, ctx);
   // `for (const v of m.values())` without stages stays a loop of stmt.ts (it may change the values in place).
-  if (!chain || (!chain.stages.length && chain.source !== "vec")) return undefined;
+  if (!chain || (!chain.stages.length && (chain.source !== "vec"))) return undefined;
   if (chain.lazy) {
     if (s.pattern) fail("a pattern over an iterator chain is not supported yet", s.pos, "for (const x of ...) { const [a, b] = x; ... }");
     checkLazy(chain, [s.body], ctx);

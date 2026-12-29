@@ -34,6 +34,7 @@ import { hashRuntime } from "./codegen/nodeBuiltins.js";
 import { pgExtraRuntime } from "./codegen/pgJson.js";
 import { sqlValuesRuntime } from "./codegen/sqlValues.js";
 import { wsRuntime } from "./codegen/ws.js";
+import { iterationRuntime } from "./codegen/iterables.js";
 import { streamRuntime } from "./codegen/asyncStreams.js";
 import { socketPgRuntime } from "./codegen/socketPostgres.js";
 import { errorRuntime, usesErrors } from "./codegen/errors.js";
@@ -73,6 +74,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: (features, _, rust) =>
     features.has("postgres") ? pgRuntime + pgExtraRuntime(rust) + sqlValuesRuntime(rust) : undefined },
   { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
+  { name: "iteration", about: "loops that close their iterator when they stop early", code: (_, __, rust) => iterationRuntime(rust) },
   { name: "stream", about: "async generators: lazy streams of values, as in JavaScript", code: (_, __, rust) => streamRuntime(rust) },
 ];
 

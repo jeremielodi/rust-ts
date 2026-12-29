@@ -4041,10 +4041,26 @@ for (const i of new Countdown(3)) console.log(i); // Rust : for i in Countdown::
 ```
 
 - `next(): IteratorResult<T>` devient `impl Iterator` avec `fn next(&mut self) -> Option<T>`. `{ value: x, done: false }` devient `Some(x)` et `{ value: undefined, done: true }` devient `None`.
-- `[Symbol.iterator]() { return this; }` n'a pas d'équivalent en Rust : la structure est son propre itérateur. Une classe itérable qui renvoie un autre itérateur n'est pas encore prise en charge.
+- `[Symbol.iterator]() { return this; }` n'a pas d'équivalent en Rust : la structure est son propre itérateur.
 - `for...of`, `[...it]` et `Array.from(it)` lisent l'itérateur en place (`it.by_ref()`). Comme en JavaScript, une boucle quittée par `break` laisse les valeurs suivantes pour le lecteur suivant. Une fonction qui lit un itérateur le reçoit en `&mut`.
 - Les contraintes dont `next()` a besoin, comme `T: Clone` pour une classe générique, vont sur l'`impl`.
-- Appeler `it.next()` directement et lire `.value` ou `.done` n'est pas encore pris en charge.
+- `const r = it.next()` se lit avec `r.done` et `r.value`, ou avec `const { value, done } = it.next()`. En Rust, `r` est un `Option<T>`. Afficher `r` entier est refusé.
+- Les méthodes `map`, `filter`, `take`, `drop`, `flatMap`, `toArray`, `reduce`, `forEach`, `some`, `every` et `find` s'appliquent à un générateur ou à un itérateur de classe, sans tableau intermédiaire.
+- Si la classe a une méthode `return()`, une boucle quittée par `break`, `return` ou une erreur l'appelle, comme en JavaScript.
+
+Une collection donne son itérateur avec `[Symbol.iterator]()` ([examples/iterables.ts](examples/iterables.ts)) :
+
+```ts
+class Playlist implements Iterable<string> {
+  private songs: string[] = [];
+  [Symbol.iterator]() { return this.songs[Symbol.iterator](); } // la boucle lit songs sans copie
+  *numbered(): Generator<string> {                              // méthode génératrice
+    for (let i = 0; i < this.songs.length; i++) yield `${i + 1}. ${this.songs[i]}`;
+  }
+}
+```
+
+`[Symbol.iterator]()` peut aussi renvoyer `new MonIterateur(...)` ou l'appel d'un générateur. Une méthode génératrice travaille sur une copie de l'objet, prise au moment de l'appel : elle ne voit pas les changements faits ensuite, et elle ne peut pas modifier `this`.
 
 ## Générateurs synchrones
 
@@ -4061,7 +4077,9 @@ for (const value of odds(8)) console.log(value);
 
 L'appel crée un itérateur. La première lecture démarre le corps et chaque `yield` le suspend. Un `return;` termine la séquence. Le type de retour explicite peut aussi être `IterableIterator<T>`. Utilise `for...of` pour lire les valeurs une à une, ou `Array.from(it)` et `[...it]` pour collecter les valeurs restantes.
 
-Pour les boucles `for` et `while` avec paramètres numériques ou booléens et variables locales initialisées par des littéraux scalaires, le compilateur génère une structure Rust qui implémente `Iterator`. Pour les corps plus complexes, notamment `for...of` et `try`, une coroutine reprend à chaque lecture sans démarrer Tokio. Les deux formes utilisent un itérateur encapsulé dans une `Box`.
+Pour les boucles `for` et `while` avec paramètres numériques ou booléens et variables locales initialisées par des littéraux scalaires, le compilateur génère une structure Rust qui implémente `Iterator`. Pour les corps plus complexes, notamment `for...of` et `try`, une coroutine reprend à chaque lecture sans démarrer Tokio. Les deux formes utilisent un itérateur encapsulé dans une `Box`. Sur une boucle de 300 millions de valeurs, cette `Box` n'a aucun coût mesurable par rapport à la boucle écrite à la main.
+
+`yield* autre()` donne une à une les valeurs d'un autre générateur, d'un tableau ou d'une collection. Un générateur peut avoir des paramètres de type (`function* every<T>(xs: T[]): Generator<T>`). Une boucle quittée tôt termine le générateur : `next()` donne ensuite `done`. La valeur d'un `yield` (`const x = yield v`) et la valeur finale d'un `return v` ne sont pas prises en charge.
 
 Essaie `rust-ts run examples/generators.ts` ou `node --import tsx examples/generators.ts`.
 

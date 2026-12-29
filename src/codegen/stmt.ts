@@ -11,12 +11,14 @@ import { forEachNode } from "./lending.js";
 import { DATA_VIEW, emitDataViewLet } from "./binaryData.js";
 import { emitViewLet } from "./views.js";
 import { discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
-import { discoverIterators, emitIteratorImpl, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
+import { discoverIterators, emitIteratorImpl, isIterator, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
 import { emitTypeofMatch } from "./primitiveUnions.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
 import { lazyForOf } from "./lazyChains.js";
+import { readIteratorResults } from "../iteratorResults.js";
+import { iteratedField } from "./iterables.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
@@ -243,6 +245,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
 
 function collectDeclarations(program: Program, ctx: Ctx): void {
   takeOperatorInterfaces(program);
+  readIteratorResults(program);
   takeIteratorProtocol(program);
   // Names first: types may reference each other.
   for (const s of program.body) {
@@ -2137,7 +2140,7 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   const rn = timerVariable(s, ctx) ?? typeofOnlyName(s, rustName(s.name)) ?? rustName(s.name);
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
-  const mut = ((s.mutable || t.typedBytes || s.using || t.name === "RustTsArena" || t.name === "RustTsGenerator" || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
+  const mut = ((s.mutable || t.typedBytes || s.using || t.name === "RustTsArena" || isIterator(t, ctx) || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
   ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s, using: s.using });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
@@ -2254,7 +2257,7 @@ function emitStruct(
   out.line(`${vis}struct ${name}${borrowedField ? "<'a>" : genericList(info.typeParams, info.typeParams?.some(p => p.const) || [...info.fields.values()].some(f => namesProjection(f.ty)))} {`);
   out.indent();
   for (const [fname, f] of info.fields) {
-    const fvis = exported && !privateFields.has(fname) ? "pub " : "";
+    const fvis = exported && !privateFields.has(fname) ? "pub " : exported && iteratedField(info, fname) ? "pub(crate) " : "";
     // Optional data may be supplied even when this program never reads it.
     // A field read only by typeof (typeofCheck.ts) is not read by the Rust code.
     if ((f.optional || typeofField(name, fname, ctx)) && !fvis) out.line("#[allow(dead_code)]");

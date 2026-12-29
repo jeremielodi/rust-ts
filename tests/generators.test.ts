@@ -68,7 +68,6 @@ native("suspends inside try and stops at a bare return", () => {
   `)).toMatchObject({ stdout: "1\n", code: 0, warnings: "" });
 });
 
-it("rejects mismatched yields and delegated yields", () => {
+it("rejects mismatched yields", () => {
   expect(compileError('function* f(): Generator<int> { yield "bad"; }').message).toMatch(/yielded value/);
-  expect(compileError("function* f(): Generator<int> { yield* f(); }").message).toMatch(/yield\*/);
 });

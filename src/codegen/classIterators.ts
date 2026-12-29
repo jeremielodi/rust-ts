@@ -13,14 +13,14 @@
 // as in JavaScript: what a loop leaves (break) is still there for the next reader.
 import type { ClassDecl, Expr, ForOfStmt, MethodDecl, Program } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx, type ParamInfo, type TypeInfo } from "./context.js";
-import { ATOM, emitExpr, emitOwned, wrap } from "./expr.js";
+import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { genericList, methodSig } from "./generics.js";
 import { iterSource, rustPattern, type IterSource } from "./iteration.js";
 import type { Out } from "./stmt.js";
+import { ITERATOR, discoverIterables, iterableRead, leavesEarly, takeGeneratorMethods, takeIterable } from "./iterables.js";
 import { UNKNOWN, renderType, type Ty } from "./types.js";
 
-const ITERATOR = "[Symbol.iterator]";
-const PROTOCOL = new Set(["IterableIterator", "Iterator"]);
+const PROTOCOL = new Set(["IterableIterator", "Iterator", "Iterable"]);
 const RESULT_HINT = "return { value: x, done: false }; or return { value: undefined, done: true };";
 
 /** Classes whose [Symbol.iterator]() returns this, found before their types are collected. */
@@ -42,19 +42,25 @@ export function takeIteratorProtocol(program: Program): void {
     if (!method) fail(`the iterator ${s.name} needs [Symbol.iterator]() { return this; }`, s.pos);
     const body = method.body?.body ?? [];
     const only = body[0];
-    if (body.length !== 1 || only?.kind !== "ReturnStmt" || only.value?.kind !== "ThisExpr")
-      fail("[Symbol.iterator]() must return this", method.pos,
-        "a class that is its own iterator: [Symbol.iterator]() { return this; } (an iterable that returns another iterator is not supported yet)");
+    if (body.length !== 1 || only?.kind !== "ReturnStmt" || only.value?.kind !== "ThisExpr") {
+      // A class with next() is its own iterator; the others give one (iterables.ts).
+      if (s.methods.some(m => m.name === "next" && m.returnType?.kind === "TypeRef" && m.returnType.name === "IteratorResult"))
+        fail("[Symbol.iterator]() must return this", method.pos, "a class that is its own iterator: [Symbol.iterator]() { return this; }");
+      takeIterable(s, method, program);
+      continue;
+    }
     for (const ref of protocol)
       if (ref.args.length !== 1) fail(`${ref.name} takes the type of the values`, ref.pos, `implements ${ref.name}<int>`);
     s.implements = s.implements.filter(ref => !protocol.includes(ref));
     s.methods = s.methods.filter(m => m !== method);
     iteratorClasses.add(s);
   }
+  takeGeneratorMethods(program);
 }
 
 /** After the declarations: next() of each iterator class, and the type of its values. */
 export function discoverIterators(program: Program, ctx: Ctx): void {
+  discoverIterables(program, ctx);
   for (const s of program.body) {
     if (s.kind !== "ClassDecl" || !iteratorClasses.has(s)) continue;
     const info = ctx.types.get(s.name)!;
@@ -78,18 +84,37 @@ export function isIteratorNext(info: TypeInfo, name: string): boolean {
 export function iteratorSource(t: Ty, e: Expr, ctx: Ctx): IterSource | undefined {
   if (t.name === "RustTsGenerator") return { kind: "iterator", collection: e, type: t, item: t.args[0]! };
   const info = ctx.types.get(t.name);
-  if (!info || !iteratorInfos.has(info)) return undefined;
+  if (!info || !iteratorInfos.has(info)) {
+    const own = iterableRead(t, e, ctx);
+    return own && iterSource(own.read, ctx);
+  }
   return { kind: "iterator", collection: e, type: t, item: methodSig(t, "next", ctx)?.ret.args[0] ?? UNKNOWN };
 }
 
 /** Reading an iterator advances it: the loop and the spread borrow it mutably. */
 export function iteratorMode(e: Expr, ctx: Ctx): ParamInfo["mode"] | undefined {
-  return iterSource(e, ctx)?.kind === "iterator" ? "mut" : undefined;
+  return isIterator(inferType(e, ctx), ctx) ? "mut" : undefined;
 }
 
-/** The iterator, read in place when it is a variable or a field (`it.by_ref()`), or the new value. */
-function readIterator(e: Expr, ctx: Ctx): string {
-  return ["Identifier", "MemberExpr", "ThisExpr", "IndexExpr"].includes(e.kind) ? wrap(e, ctx, ATOM) + ".by_ref()" : emitExpr(e, ctx);
+/** A generator, or an object of an iterator class. */
+export function isIterator(t: Ty, ctx: Ctx): boolean {
+  const info = ctx.types.get(t.name);
+  return t.name === "RustTsGenerator" || (!!info && iteratorInfos.has(info));
+}
+
+/** A loop that stops early ends a generator, and calls the return() of a class. */
+const closes = (t: Ty, ctx: Ctx): boolean => t.name === "RustTsGenerator" || !!ctx.types.get(t.name)?.methods.has("return");
+
+/**
+ * The iterator, read in place when it is a variable or a field (`it.by_ref()`), or the new value.
+ * `early`: the reader may stop before the end, and must then close the iterator (iterables.ts).
+ */
+export function readIterator(e: Expr, ctx: Ctx, early = false): string {
+  const t = inferType(e, ctx);
+  const named = ["Identifier", "MemberExpr", "ThisExpr", "IndexExpr"].includes(e.kind);
+  if (early && closes(t, ctx) && (named || t.name !== "RustTsGenerator"))
+    return `crate::RustTsLoop::new(${named ? wrap(e, ctx, ATOM) + ".by_ref()" : "&mut " + wrap(e, ctx, ATOM)})`;
+  return named ? wrap(e, ctx, ATOM) + ".by_ref()" : emitExpr(e, ctx);
 }
 
 /** `for (const x of it)` → `for x in it.by_ref()`: each value is owned by the loop. */
@@ -97,7 +122,7 @@ export function iteratorForOf(s: ForOfStmt, ctx: Ctx): string | undefined {
   if (s.await) return undefined;
   const source = iterSource(s.iterable, ctx);
   if (source?.kind !== "iterator") return undefined;
-  const recv = readIterator(source.collection, ctx);
+  const recv = readIterator(source.collection, ctx, leavesEarly(s.body));
   if (s.pattern) {
     const p = rustPattern(s.pattern, source.item, false, s.mutable, ctx);
     for (const [b, v] of p.bindings) ctx.declare(b.name, v);
@@ -150,6 +175,15 @@ export function emitIteratorImpl(s: ClassDecl, info: TypeInfo, generics: string,
   emitMethod(next);
   out.dedent();
   out.line("}");
+  if (info.methods.has("return")) {
+    if (s.typeParams) fail("return() on a generic iterator class is not supported yet", s.pos, "write the class for one type of values");
+    out.line();
+    out.line(`impl crate::RustTsClose for ${target} {`);
+    out.line("    fn close(&mut self) {");
+    out.line(`        ${sig.ret.name === "()" ? "" : "let _ = "}self.r#return();`);
+    out.line("    }");
+    out.line("}");
+  }
   // The bounds next() needs (T: Clone) go on the impl: a trait method cannot add its own.
   if (s.typeParams) ctx.genericHeaders.push(() => {
     out.lines[header] = `impl${genericList(s.typeParams, true, ctx.inferredBounds.get(sig))} Iterator for ${target} {`;

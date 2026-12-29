@@ -316,6 +316,8 @@ export interface MemberExpr {
   nonNull?: boolean;
   /** `u?.name`, until optionalChain.ts lowers the chain. */
   optional?: boolean;
+  /** Read by the class itself (codegen/iterables.ts): private members are allowed. */
+  delegated?: boolean;
 }
 
 // ---------- Statements ----------
@@ -394,6 +396,8 @@ export interface ForOfStmt extends Commented {
   body: Stmt;
   /** `for await (const x of stream)` (asyncStreams.ts). */
   await?: boolean;
+  /** `yield* source`: the loop that yields the values of another generator, asynchronous or not. */
+  delegate?: boolean;
   pos: number;
 }
 
@@ -526,6 +530,8 @@ export interface MethodDecl extends Commented {
   isPrivate: boolean;
   /** `async findAll(): Promise<T> { ... }`, or a route handler of a controller class (asyncMethods.ts). */
   async?: boolean;
+  /** `*walk(): Generator<T> { ... }`, until codegen/iterables.ts makes a generator function of it. */
+  generator?: boolean;
   pos: number;
 }
 

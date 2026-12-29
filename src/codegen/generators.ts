@@ -130,11 +130,11 @@ export function emitMachine(fn: FnDecl, sig: FnSig, ctx: Ctx, out: Out): boolean
   out.line("}");
   out.dedent();
   out.line("}");
-  out.line(`RustTsGenerator(Box::new(GeneratorState { pc: ${target(start)}, ${init.join(", ")} }))`);
+  out.line(`RustTsGenerator(${ctx.types.has("Box") ? "std::boxed::" : ""}Box::new(GeneratorState { pc: ${target(start)}, ${init.join(", ")} }))`);
   return true;
 }
 
-export function generatorRuntime(coroutine: boolean): string {
+export function generatorRuntime(coroutine: boolean, rust: string): string {
   return `
 pub struct RustTsGenerator<T>(pub Box<dyn Iterator<Item = T> + Send>);
 
@@ -142,7 +142,12 @@ impl<T> Iterator for RustTsGenerator<T> {
     type Item = T;
     fn next(&mut self) -> Option<T> { self.0.next() }
 }
-` + (coroutine ? `
+` + (/\bRustTsLoop\b/.test(rust) ? `
+impl<T: 'static> crate::rust_ts::iteration::RustTsClose for RustTsGenerator<T> {
+    /** Left early, a generator is finished: next() gives no other value. */
+    fn close(&mut self) { self.0 = Box::new(std::iter::empty()); }
+}
+` : "") + (coroutine ? `
 impl<T: Send + 'static> RustTsGenerator<T> {
     pub fn coroutine<F, B>(body: F) -> Self
     where F: FnOnce(RustTsYield<T>) -> B, B: Future<Output = ()> + Send + 'static {
