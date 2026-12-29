@@ -3575,7 +3575,16 @@ Exports are synchronous functions of numbers and booleans, in a single file with
 
 ## 19. Performance and migration
 
-The generated Rust uses slices, moves values at their last use, fuses iterator chains and avoids intermediate arrays. The project aims to stay within 5% of hand-written Rust, but **no systematic benchmark has confirmed it yet**. Measure your own workload with a release build, and compare the outputs before the timings.
+The generated Rust uses slices, moves values at their last use, fuses iterator chains and avoids intermediate arrays. The project aims to stay within 5% of hand-written Rust. `npm run bench` checks it on seven programs (integers, doubles, arrays, text, `Map`, objects and JSON): each one is compared with the same program written by hand, and with Node.js. On the machine of [bench/RESULTS.md](bench/RESULTS.md), all of them are within 2%. HTTP servers and asynchronous code are not measured yet, so measure your own workload with a release build, and compare the outputs before the timings.
+
+Some forms give faster Rust:
+
+- `for (let i = 0; i < xs.length; i++)` uses a `usize` counter when `i` only serves as an index, or starts an inner loop (`let j = i + 1`).
+- A loop whose only statement combines numbers of several arrays at the same index, such as `row[j] += factor * b[k][j]`, checks the bounds once and visits the arrays together.
+- `Math.floor(n / 2)` with an `int` and a constant is an integer division.
+- `m.set(k, (m.get(k) ?? 0) + n)` looks the key up once.
+- `` text += `...` `` writes directly into the text.
+- `for (const word of text.split(" "))` reads the words in place when the loop does not change `text`.
 
 To compile an existing TypeScript project:
 

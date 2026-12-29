@@ -29,6 +29,8 @@ import { assignedTag, emitUnion, finishUnion, narrowArm, narrowedField, plainPat
 import { splitTrailing } from "../sourceComments.js";
 import { applyComments, type CommentOptions } from "./comments.js";
 import { isCollection } from "./collections.js";
+import { parallelLoop, type ParallelLoop } from "./parallelArrays.js";
+import { innerStarts, simpleStart, splitLoop } from "./fastForms.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
@@ -1526,13 +1528,24 @@ function returnCode(value: string | undefined, ctx: Ctx): string {
   return `return ${okValue(value, ctx)};`;
 }
 
+interface CounterLoop {
+  init: LetDecl & { init: Expr };
+  end: Expr;
+  /** The array of `i < xs.length`. */
+  length?: Expr & { kind: "Identifier" };
+  used: boolean;
+  /** Every use is an index of an array, or the start of an inner index. */
+  indexOnly: boolean;
+}
+
 // Range bounds are evaluated once in Rust. Only lower stable bounds and
 // counters that are not assigned inside the body.
-function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | undefined {
+/** `inner`: this loop starts from the counter of an outer loop, which is not declared yet. */
+function counterLoop(s: import("../ast.js").LoopStmt, ctx: Ctx, inner = false): CounterLoop | undefined {
   const { init, test, update } = s;
   if (ctx.inConst) return; // a `const fn` has no `for`
-  if (init?.kind !== "LetDecl" || !init.mutable || init.init?.kind !== "Literal" ||
-      init.init.litKind !== "number" || inferType(init.init, ctx).name !== "i32" ||
+  if (init?.kind !== "LetDecl" || !init.mutable || !init.init || init.pattern || !simpleStart(init.init) ||
+      (!inner && !["i32", "usize"].includes(inferType(init.init, ctx).name)) ||
       (init.type && resolveType(init.type, ctx.types).name !== "i32") ||
       test?.kind !== "BinaryExpr" || test.op !== "<" ||
       test.left.kind !== "Identifier" || test.left.name !== init.name ||
@@ -1544,11 +1557,15 @@ function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | undefi
     && inferType(end.object, ctx).name === "Vec" ? end.object : undefined;
   const bound = length ?? (end.kind === "Identifier" ? end : undefined);
   if (!bound && end.kind !== "Literal") return;
+  // An inner loop is examined before its variables are declared: only the length of an array is known.
+  if (inner && !length) return;
   if (bound?.name === init.name || inferType(end, ctx).name !== "i32") return;
   let stable = true;
   let used = false;
-  let indexOnly = !!length;
-  const indices = new Set<Expr>();
+  const start = init.init;
+  let indexOnly = !!length && (inner || inferType(start, ctx).name === "usize" ||
+    start.kind === "Literal" && /^\d+$/.test(start.raw));
+  const indices = indexOnly ? innerStarts(s.body, init.name, loop => !!counterLoop(loop, ctx, true)?.indexOnly) : new Set<Expr>();
   const indexed = new Set<Expr>();
   forEachExpr([s.body], e => {
     if (e.kind === "IndexExpr") {
@@ -1564,10 +1581,18 @@ function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | undefi
     }
   });
   if (!stable) return;
+  return { init: init as CounterLoop["init"], end, length, used, indexOnly };
+}
+
+function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | ParallelLoop | undefined {
+  const loop = counterLoop(s, ctx);
+  if (!loop) return;
+  const { init, end, length, used, indexOnly } = loop;
+  if (!indexOnly && inferType(init.init, ctx).name !== "i32") return;
   // Restrict the rewrite to a single expression without nested bindings.
   // Every use of both the array and counter must be the same element access.
   const body = s.body.kind === "Block" && s.body.body.length === 1 ? s.body.body[0] : s.body;
-  if (length && indexOnly && used && init.init.value === 0 && body?.kind === "ExprStmt" &&
+  if (length && indexOnly && used && init.init.kind === "Literal" && init.init.value === 0 && body?.kind === "ExprStmt" &&
       isCopy(inferType(length, ctx).args[0] ?? UNKNOWN)) {
     const accesses: Expr[] = [];
     const operands = new Set<Expr>();
@@ -1592,6 +1617,8 @@ function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | undefi
       return `for ${name} in ${emitExpr(length, ctx)}.${mutable ? "iter_mut()" : "iter().copied()"}`;
     }
   }
+  const parallel = used && parallelLoop(init, end, length, body, ctx);
+  if (parallel) return parallel;
   const stop = indexOnly && length ? emitExpr(length, ctx) + ".len()" : emitExpr(end, ctx);
   const rn = rustName(init.name);
   ctx.declare(init.name, { rustName: rn, ty: indexOnly ? ty("usize") : I32, mutable: false });
@@ -1612,8 +1639,16 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
     header = stream ? stream.header : forOfHeader(s, ctx);
   } else {
     const range = rangeHeader(s, ctx);
-    if (range) header = range;
-    else {
+    if (typeof range === "string") header = range;
+    else if (range) {
+      header = range.header;
+      if (range.count || range.guard) {
+        scoped = true;
+        out.line(range.guard ?? "{");
+        out.indent();
+        if (range.count) out.line(range.count);
+      }
+    } else {
       if (s.init) {
         scoped = true;
         out.line("{");
@@ -1668,6 +1703,8 @@ const fullyKnown = (t: Ty): boolean => isKnown(t) && t.args.every(fullyKnown);
  * `for (const [k, v] of m)` → `for (k, v) in m.iter()`. Declares the loop variables.
  */
 function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
+  const words = splitLoop(s, ctx);
+  if (words) return words;
   // Over an iterator chain, or an array chain fused into one iterator (lazyChains.ts).
   const lazy = lazyForOf(s, ctx);
   if (lazy) return lazy;
@@ -2660,6 +2697,13 @@ function emitSwitch(s: SwitchStmt, ret: Ty, out: Out, ctx: Ctx, tail = false): v
   out.line("}");
 }
 
+/** A call used as a statement whose result Rust would take as the value of the arm: it needs its `;`. */
+function leavesValue(s: Stmt | undefined, code: string, ctx: Ctx): boolean {
+  if (s?.kind !== "ExprStmt" || s.expr.kind !== "CallExpr" || /^\w+!\(/.test(code) || /\.(push|push_str)\([^()]*\)$/.test(code)) return false;
+  // `m.set(k, v)` is void in TypeScript, and `insert` returns the previous value.
+  return /\.insert\(/.test(code) || inferType(s.expr, ctx).name !== "()";
+}
+
 function emitCaseArm(pattern: string, c: SwitchCase, ret: Ty, out: Out, ctx: Ctx, tail: boolean): void {
   let body = caseBody(c);
   const wrapper = c.body.length === 1 && c.body[0]?.kind === "Block" ? c.body[0] : undefined;
@@ -2687,7 +2731,7 @@ function emitCaseArm(pattern: string, c: SwitchCase, ret: Ty, out: Out, ctx: Ctx
   // One simple line: `Color::Red => println!("red"),` / `Color::Red => 1,`
   if (lines.length === 1 && only && !only.startsWith("//") && !only.startsWith("/*")) {
     const single = value ? only : only.endsWith(";") && !only.startsWith("let ") && !only.startsWith("return") ? only.slice(0, -1) : undefined;
-    if (single !== undefined) {
+    if (single !== undefined && (value || !leavesValue(body[0], single, ctx))) {
       out.line(`${pattern} => ${single},`);
       return;
     }

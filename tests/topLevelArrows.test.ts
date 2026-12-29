@@ -60,6 +60,6 @@ describe("String(x)", () => {
   it("is the text of a template", () => {
     const code = rust("function f(n: int, o: int | undefined): string { return String(n) + String(o); }");
     expect(code).toContain("rust_ts_shown(&o)");
-    expect(rust("const xs = [1, 2].map(String);\nconsole.log(xs.join());")).toContain('.map(|&x| format!("{x}"))');
+    expect(rust("const xs = [1, 2].map(String);\nconsole.log(xs.join());")).toContain('.map(|&x| x.to_string())');
   });
 });

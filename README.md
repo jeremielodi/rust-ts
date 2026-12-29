@@ -377,6 +377,32 @@ while let Some(order) = __stream.next().await {
 
 Essaie `rust-ts run examples/asyncStreams.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/asyncStreams.ts`, et `tests/asyncStreams.test.ts` compare les deux sorties.
 
+### Performances mesurées
+
+Le dossier [bench/](bench) contient sept programmes, écrits en TypeScript et réécrits à la main en Rust. Les deux versions sont compilées avec les mêmes options et doivent afficher le même résultat.
+
+| Programme | Contenu | rust-ts | Rust | Rapport | Node.js |
+|---|---|---:|---:|---:|---:|
+| [arrays](bench/arrays.ts) | produit de matrices, `filter`/`map`/`reduce`, tri, recherche | 301 ms | 296 ms | 1,02 | 2138 ms |
+| [json](bench/json.ts) | lecture d'un JSON typé | 286 ms | 291 ms | 0,98 | 397 ms |
+| [maps](bench/maps.ts) | comptage de mots et de nombres | 222 ms | 218 ms | 1,02 | 508 ms |
+| [nbody](bench/nbody.ts) | calculs en `double` sur des objets | 146 ms | 149 ms | 0,98 | 462 ms |
+| [numbers](bench/numbers.ts) | nombres premiers et suites d'entiers | 146 ms | 144 ms | 1,01 | 432 ms |
+| [objects](bench/objects.ts) | classes et arbres | 245 ms | 243 ms | 1,01 | 396 ms |
+| [text](bench/text.ts) | construction, découpage et remplacement de texte | 271 ms | 268 ms | 1,01 | 286 ms |
+
+Un rapport de 1 signifie la même vitesse que le Rust écrit à la main. Ces mesures viennent d'une seule machine et varient de quelques pour cent d'un lancement à l'autre. Les serveurs HTTP et le code asynchrone ne sont pas encore mesurés.
+
+Pour refaire les mesures (environ une minute, sans autre programme lourd en même temps) :
+
+```powershell
+npm run bench
+npm run bench -- text maps
+npm run bench -- --save
+```
+
+La commande échoue si un programme dépasse de plus de 5 % le temps du Rust écrit à la main. `--save` réécrit [bench/RESULTS.md](bench/RESULTS.md).
+
 ### Compilation rapide et cache
 
 `--dev` désactive les optimisations et active les assertions de débogage et les vérifications de dépassement entier. Sans cette option, `build` et `run` compilent en release avec les optimisations habituelles. Les deux profils acceptent `--native` et vérifient les contrats.
@@ -3808,7 +3834,7 @@ Un `Rc`, un `Weak` ou un `RefCell` reste dans son thread : le capturer dans `spa
 
 ## Statut
 
-Les étapes 1 à 13 et 15 à 25 sont terminées. Les mesures de performance de l’étape 14 sont reportées. Les contrats inspirés de [Rattle](https://github.com/anthropics/rattle) sont vérifiés à l’exécution. La commande `verify` couvre un sous-ensemble des fonctions non génériques. Voir [next_steps.md](next_steps.md).
+Les étapes 1 à 25 sont terminées. L’étape 14 a donné les [mesures de performance](#performances-mesurées). Les contrats inspirés de [Rattle](https://github.com/anthropics/rattle) sont vérifiés à l’exécution. La commande `verify` couvre un sous-ensemble des fonctions non génériques. Voir [next_steps.md](next_steps.md).
 
 ## Contrats
 

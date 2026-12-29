@@ -44,7 +44,7 @@ describe("object spread: struct literals", () => {
 
   it("evaluates the values before a call in the order of the source", () => {
     const rust = compile(USER + "function tick(): int {\n  return 3;\n}\n\nconst p: Profile = { bio: `${tick()}`, ...make() };\nconsole.log(p.bio);\n");
-    expect(rust).toContain("        let bio = format!(\"{}\", tick());\n        let user = make();\n        Profile { bio, id: user.id, name: user.name, role: user.role }\n");
+    expect(rust).toContain("        let bio = tick().to_string();\n        let user = make();\n        Profile { bio, id: user.id, name: user.name, role: user.role }\n");
   });
 
   it("keeps an earlier value when an optional field of the spread is missing", () => {

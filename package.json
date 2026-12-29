@@ -19,7 +19,8 @@
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bench": "node bench/run.mjs"
   },
   "dependencies": {
     "oxc-parser": "0.163.0",

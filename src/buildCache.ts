@@ -20,12 +20,18 @@ export function withCargoTarget<T>(build: (target: string) => T): T {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lock = join(dir, "lock");
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  for (;;) {
+  for (let refused = 0; ;) {
     try {
       mkdirSync(lock);
       break;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const { code } = error as NodeJS.ErrnoException;
+      // Windows refuses the name for a moment while another process removes the lock.
+      if (code === "EPERM" && process.platform === "win32" && ++refused <= 25) {
+        Atomics.wait(pause, 0, 0, 200);
+        continue;
+      }
+      if (code !== "EEXIST") throw error;
       if (staleLock(lock)) rmSync(lock, { recursive: true, force: true });
       else Atomics.wait(pause, 0, 0, 200);
     }

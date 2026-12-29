@@ -44,6 +44,7 @@ import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { emitMath, mathBesideLiteral, mathConstant, mathFunction, mathType } from "./math.js";
+import { appendFormat, integerText, splitConstant } from "./fastForms.js";
 import { emitOptionalChain, emitOptionalComparison, omittedArgument, optionalChainType } from "./optionalChain.js";
 import { hasOptionalField, optionalJsonObject, shownOptional } from "./optionalOutput.js";
 import { emitPromiseCall, future, promiseSig } from "./promises.js";
@@ -583,7 +584,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
   const decided = typeofRewrite(e, ctx);
   if (decided) return emitExpr(decided, ctx, expected);
   switch (e.kind) {
-    case "TemplateExpr": return `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
+    case "TemplateExpr": return integerText(e, ctx) ?? `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
     case "ObjectExpr": return emitIteratorResult(e, expected, ctx) ?? emitObject(e, ctx, expected);
     case "ObjectSpreadExpr": return emitObjectSpread(e, ctx, expected);
     case "ArrowExpr": return emitClosure(e, ctx, expected);
@@ -2003,6 +2004,8 @@ export function emitStringOperation(e: CallExpr, method: string, recv: string, c
   if (method === "chars") return `${recv}.chars().map(|c| c.to_string()).collect::<Vec<String>>()`;
   if (method === "split") {
     if (!a || !isString(inferType(a, ctx))) fail("split expects a string separator", e.pos);
+    const constant = splitConstant(recv, e.args);
+    if (constant) return constant;
     const limit = b ? index(b) + " as u32 as usize" : "usize::MAX";
     return `{
     let (text, sep, limit) = (&${recv}, &${wrap(a, ctx, UNARY)}, ${limit});
@@ -2413,8 +2416,15 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
   if (e.op === "+=" && isString(targetTy)) {
     const v = e.value;
     if (v.kind === "Literal" && v.litKind === "string") return `${target}.push_str(${rustStringLiteral(String(v.value))})`;
-    if (isStringy(v, ctx) && v.kind !== "BinaryExpr") return `${target}.push_str(&${wrap(v, ctx, ATOM)})`;
-    return `${target}.push_str(&${emitExpr(v, ctx, STRING)})`;
+    // `text += n`: a number is written as in a template string.
+    if (!isStringy(v, ctx) && v.kind !== "BinaryExpr") {
+      const template: Expr = { kind: "TemplateExpr", head: "", spans: [{ expr: v, text: "" }], pos: v.pos };
+      const text = `format!(${buildFormat(concatParts(template, ctx), ctx)})`;
+      return appendFormat(t, target, v, text, ctx) ?? `${target}.push_str(&${text})`;
+    }
+    const code = v.kind === "TemplateExpr" ? `format!(${buildFormat(concatParts(v, ctx), ctx)})`
+      : isStringy(v, ctx) && v.kind !== "BinaryExpr" ? wrap(v, ctx, ATOM) : emitExpr(v, ctx, STRING);
+    return appendFormat(t, target, v, code, ctx) ?? `${target}.push_str(&${code})`;
   }
   return `${target} ${e.op} ${emitOwned(e.value, ctx, isKnown(targetTy) ? targetTy : undefined)}`;
 }

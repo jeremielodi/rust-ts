@@ -22,7 +22,7 @@ describe("Math: rounding", () => {
 
   it("divides integers as doubles, and gives an integer again", () => {
     const rust = compile("const total: int = 41;\nconst limit: int = 20;\nconsole.log(Math.ceil(total / limit), Math.floor(total / 2), Math.round(total));\n");
-    expect(main(rust)).toContain("(total as f64 / limit as f64).ceil() as i32, (total as f64 / 2.0).floor() as i32, total)");
+    expect(main(rust)).toContain("(total as f64 / limit as f64).ceil() as i32, total.div_euclid(2), total)");
   });
 
   it("converts a double result where an int is expected", () => {

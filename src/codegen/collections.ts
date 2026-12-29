@@ -118,6 +118,12 @@ function stable(e: Expr): boolean {
   return false;
 }
 
+/** `n`, `n * 2 + rest`: computed from variables, without reading the map. */
+function steady(e: Expr, map: Expr): boolean {
+  if (e.kind === "BinaryExpr" && ["+", "-", "*", "/", "%"].includes(e.op)) return steady(e.left, map) && steady(e.right, map);
+  return stable(e) && !(e.kind === "MemberExpr" && same(e.object, map));
+}
+
 function same(a: Expr, b: Expr): boolean {
   if (a.kind === "Identifier" && b.kind === "Identifier") return a.name === b.name;
   if (a.kind === "ThisExpr" && b.kind === "ThisExpr") return true;
@@ -147,7 +153,7 @@ export function entryUpdate(e: CallExpr, ctx: Ctx): EntryUpdate | undefined {
   let delta: Expr | undefined;
   if (isRead(value.left)) [read, delta] = [value.left, value.right];
   else if (value.op !== "-" && isRead(value.right)) [read, delta] = [value.right, value.left];
-  if (!read || read.kind !== "BinaryExpr" || !delta || !stable(delta)) return undefined;
+  if (!read || read.kind !== "BinaryExpr" || !delta || !steady(delta, c.object)) return undefined;
   return { map: c.object, key, fallback: read.right, op: value.op, delta };
 }
 
@@ -207,6 +213,7 @@ export function emitCollectionCall(e: CallExpr, c: MemberExpr, recv: string, t: 
       if (update) {
         const fallback = emitExpr(update.fallback, ctx, valueTy);
         const delta = wrap(update.delta, ctx, ATOM, valueTy);
+        const right = update.delta.kind === "BinaryExpr" ? emitExpr(update.delta, ctx, valueTy) : delta;
         const owned = emitOwned(update.key, ctx, keyTy);
         // Copying the key would allocate on every call: look it up first, copy it only when it is new.
         if (isString(keyTy) && /\.to_owned\(\)$|\.clone\(\)$|^String::from\(/.test(owned)) {
@@ -217,13 +224,13 @@ export function emitCollectionCall(e: CallExpr, c: MemberExpr, recv: string, t: 
             : `${fallback} ${update.op} ${delta}`;
           return [
             `if let Some(${slot}) = ${recv}.get_mut(${emitKey(update.key, keyTy, keyLabel, ctx)}) {`,
-            `    *${slot} ${update.op}= ${delta};`,
+            `    *${slot} ${update.op}= ${right};`,
             "} else {",
             `    ${recv}.insert(${owned}, ${first});`,
             "}",
           ].join("\n");
         }
-        return `*${recv}.entry(${owned}).or_insert(${fallback}) ${update.op}= ${delta}`;
+        return `*${recv}.entry(${owned}).or_insert(${fallback}) ${update.op}= ${right}`;
       }
       checkFieldValue(first!, keyTy, keyLabel, ctx);
       checkFieldValue(second!, valueTy, `the value of ${name}.set`, ctx);

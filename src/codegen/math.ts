@@ -13,6 +13,7 @@
 import type { CallExpr, Expr, MemberExpr } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { ATOM, UNARY, inferType, wrap } from "./expr.js";
+import { exactDivision } from "./fastForms.js";
 import { F64, I32, isFloat, isInt, isKnown, renderType, type Ty } from "./types.js";
 
 const ROUNDING = new Set(["floor", "ceil", "round", "trunc"]);
@@ -197,6 +198,8 @@ function emitMathValue(e: CallExpr, name: string, t: Ty, ctx: Ctx): string {
   if (ROUNDING.has(name)) {
     const division = intDivision(arg, ctx);
     if (division) {
+      const exact = exactDivision(name, wrap(division.left, ctx, ATOM, t), division.right, t);
+      if (exact && !isLiteral(division.left)) return exact;
       // Math.ceil(total / limit): the real quotient, rounded, as an integer again.
       const quotient = `${isLiteral(division.left) ? receiver(division.left, F64, ctx) : asDouble(division.left, ctx)} / ${asDouble(division.right, ctx)}`;
       const rounded = name === "round" ? `crate::rust_ts_math_round(${quotient})` : `(${quotient}).${name}()`;
