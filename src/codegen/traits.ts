@@ -3,6 +3,7 @@ import { fail, type Ctx } from "./context.js";
 import { isCopy, renderType, ty, type Ty } from "./types.js";
 import { implementedType, methodSig } from "./generics.js";
 import { unifyBlankets } from "./blankets.js";
+import { refuseUnsizedCoercion } from "./unsizedParams.js";
 import { linkTraitBounds, matchTypeParams } from "./genericMethods.js";
 
 export function checkTraits(program: Program, ctx: Ctx): void {
@@ -79,6 +80,7 @@ export function unifyTraits(ctx: Ctx): boolean {
 }
 
 export function checkImplementation(actual: Ty, trait: Ty, pos: number, ctx: Ctx): void {
+  refuseUnsizedCoercion(actual, trait, pos, ctx);
   if (trait.args.length) {
     const impl = actual.name === trait.name ? actual : implementedType(actual, trait.name, ctx);
     if (!impl || renderType({ ...impl, trait: true, impl: false }) !== renderType(trait))

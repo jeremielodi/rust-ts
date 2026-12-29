@@ -5,6 +5,7 @@ import { boundText, boundTypes, checkBoundArgs, inferFromBounds } from "./boundA
 import { applyBlankets } from "./blankets.js";
 import { resolveSize } from "./constGenerics.js";
 import { bindProjections, leaveProjections, projectionParams } from "./projections.js";
+import { sizeBound, takesUnsized } from "./unsizedParams.js";
 import { satisfies } from "./closedTraits.js";
 import { callbackType } from "./expr.js";
 import { applyKind, isKindTy, kindPaths, OpaqueBounds } from "./kinds.js";
@@ -55,7 +56,8 @@ export function genericList(params?: TypeParam[], declared = false, extra?: Map<
   if (!params?.length) return "";
   return "<" + params.map(p => {
     if (p.const) return declared ? `const ${p.name}: usize` : p.name;
-    const bounds = [...(declared ? boundText(p) : []), ...(extra?.get(p.name) ?? [])];
+    const known = [...(declared ? boundText(p) : []), ...(extra?.get(p.name) ?? [])];
+    const bounds = declared ? [...known, ...sizeBound(p, known)] : known;
     return bounds.length ? p.name + ": " + bounds.join(" + ") : p.name;
   }).join(", ") + ">";
 }
@@ -150,6 +152,7 @@ export function fieldType(receiver: Ty, field: string, ctx: Ctx): Ty {
 }
 
 export function implementedType(receiver: Ty, name: string, ctx: Ctx): Ty | undefined {
+  if (receiver.trait && receiver.name === name) return receiver;
   const declared = ctx.types.get(receiver.name)?.implementedTypes?.get(name);
   return declared && substitute(declared, receiverBindings(receiver, ctx));
 }
@@ -216,20 +219,28 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
     });
   }
   bindProjections(params, bindings, ctx);
+  const unsized = new Set<string>();
   const args = params.map(p => {
     const actual = bindings.get(p.name) ?? UNKNOWN;
     if (validate && !isKnown(actual)) fail("cannot infer type parameter " + p.name, call.pos, "supply explicit type arguments");
     if (validate && !!p.kind !== isKindTy(actual)) fail(`${p.name} expects a ${p.kind ? "kind" : "type"}, not ${renderType(actual)}`, call.pos);
+    const dynamic = takesUnsized(p, actual, declaration, ctx);
     if (validate) for (const bound of p.bounds ?? []) {
-      if (!satisfies(actual, bound, ctx.types))
+      if (!satisfies(actual, bound, ctx.types) && !(dynamic && actual.name === bound)) {
+        if (actual.trait && actual.name === bound)
+          fail(`the interface value ${bound} cannot be given to ${p.name}: it is moved, stored or returned there, and its size is unknown`, call.pos,
+            `take a ${bound} instead of a type parameter, or only read ${p.name}`);
         fail(renderType(actual) + " does not implement " + bound, call.pos);
+      }
     }
     bindings.set(p.name, actual);
+    if (dynamic) unsized.add(p.name);
     return actual;
   });
   if (validate) checkBoundArgs(params, bindings, ctx, call.pos);
   if (validate) linkBounds(declaration, params, args, ctx);
-  return { sig: specialized(sig, bindings), args };
+  // The argument is a `&dyn Shape`: rustc finds the parameter from it.
+  return { sig: specialized(sig, bindings), args: args.map((t, i) => unsized.has(params[i]!.name) ? UNKNOWN : t) };
 }
 
 export function turbofish(args: Ty[], ctx: Ctx): string {

@@ -30,6 +30,7 @@ import { fieldType, instantiate, linkBounds, methodSig, requireBound, specialize
 import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
 } from "./collections.js";
+import { heldInterface } from "./unsizedParams.js";
 import { closedVariant } from "./closedTraits.js";
 import { checkImplementation } from "./traits.js";
 import { iterSource, patternTypes } from "./iteration.js";
@@ -465,6 +466,8 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
       fail(t.name === "JoinHandle" ? "a thread handle cannot be printed" : t.name === "Mutex" ? "a Mutex cannot be printed" : "a value containing a Mutex or a thread handle cannot be printed",
         part.expr.pos, t.name === "JoinHandle" ? "print its result: h.join()" : "print the value it holds: m.get()");
     }
+    const held = heldInterface(t, ctx);
+    if (held) fail(`a value of the interface ${held} cannot be printed: its class is only known at run time`, part.expr.pos, `print what its methods give, such as value.${[...ctx.types.get(held)?.methods.keys() ?? ["name"]][0]}()`);
     if (t.enum) markDisplayed(t, ctx);
     // console.log(d) shows the ISO text; `${d}` would be the text of toString (dates.ts).
     if (t.name === DATE.name && !part.printed) refuseDateText(part.expr);

@@ -6,6 +6,7 @@ import type { Program, TypeNode, TypeParam } from "../ast.js";
 import { fail, type Ctx, type MethodInfo } from "./context.js";
 import { boundSet, renameParams } from "./generics.js";
 import { refuseObjects } from "./lending.js";
+import { linkUnsized } from "./unsizedParams.js";
 import { ty } from "./types.js";
 
 function text(node: TypeNode | undefined, names: Map<string, string>): string {
@@ -38,6 +39,8 @@ export function matchTypeParams(actual: MethodInfo, required: MethodInfo, label:
 export function linkTraitBounds(actual: MethodInfo, spec: MethodInfo, imported: boolean, label: string, pos: number, ctx: Ctx): void {
   spec.typeParams?.forEach((p, i) => {
     const own = actual.typeParams![i]!;
+    linkUnsized(p, own);
+    linkUnsized(own, p);
     const trait = boundSet(spec, p.name, ctx), impl = boundSet(actual, own.name, ctx);
     ctx.boundLinks.push({ source: impl, target: trait }, { source: trait, target: impl });
     if (!imported) return;
