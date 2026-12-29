@@ -44,7 +44,8 @@ import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { emitMath, mathBesideLiteral, mathConstant, mathFunction, mathType } from "./math.js";
-import { appendFormat, integerText, splitConstant } from "./fastForms.js";
+import { doubleToString, shownDouble } from "./doubleText.js";
+import { appendFormat, numberText, splitConstant } from "./fastForms.js";
 import { emitOptionalChain, emitOptionalComparison, omittedArgument, optionalChainType } from "./optionalChain.js";
 import { hasOptionalField, optionalJsonObject, shownOptional } from "./optionalOutput.js";
 import { emitPromiseCall, future, promiseSig } from "./promises.js";
@@ -467,8 +468,11 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     // console.log(d) shows the ISO text; `${d}` would be the text of toString (dates.ts).
     if (t.name === DATE.name && !part.printed) refuseDateText(part.expr);
     // An optional value shows `undefined` or the value (optionalOutput.ts).
-    const shown = shownOptional(part.expr, t, ctx);
-    if (shown?.inner.enum) markDisplayed(shown.inner, ctx);
+    const optional = shownOptional(part.expr, t, ctx, !!part.printed);
+    if (optional?.inner.enum) markDisplayed(optional.inner, ctx);
+    // A double has the digits of JavaScript (doubleText.ts).
+    const double = optional ? undefined : shownDouble(part.expr, t, !!part.printed, ctx);
+    const shown = optional ?? (double ? { spec: "", code: double } : undefined);
     const spec = shown ? shown.spec : isDisplay(t) || ctx.types.get(t.name)?.standard?.display ? "" : ":?";
     if (spec && !shown) requireBound(t, "std::fmt::Debug", ctx);
     const v = part.expr.kind === "Identifier" ? ctx.lookup(part.expr.name) : undefined;
@@ -584,7 +588,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
   const decided = typeofRewrite(e, ctx);
   if (decided) return emitExpr(decided, ctx, expected);
   switch (e.kind) {
-    case "TemplateExpr": return integerText(e, ctx) ?? `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
+    case "TemplateExpr": return numberText(e, ctx) ?? `format!(${buildFormat(concatParts(e, ctx), ctx)})`;
     case "ObjectExpr": return emitIteratorResult(e, expected, ctx) ?? emitObject(e, ctx, expected);
     case "ObjectSpreadExpr": return emitObjectSpread(e, ctx, expected);
     case "ArrowExpr": return emitClosure(e, ctx, expected);
@@ -1812,7 +1816,13 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     e.args.forEach((a, i) => {
       if (i > 0) parts.push({ text: " " });
       if (inferType(a, ctx).name === DATE.name) parts.push({ expr: a, printed: true });
-      else parts.push(...concatParts(a, ctx));
+      else {
+        // An argument on its own is shown; inside a text, it is converted.
+        const pieces = concatParts(a, ctx);
+        const [only] = pieces;
+        if (pieces.length === 1 && only && "expr" in only && only.expr === a) only.printed = true;
+        parts.push(...pieces);
+      }
     });
     return `${mac}(${buildFormat(parts, ctx)})`;
   }
@@ -1884,6 +1894,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   if (objTy.typedBytes && c.property === "toString")
     return recv + '.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")';
   if (isBytes(objTy) && c.property === "toString") return emitBufferString(e, recv);
+  if (objTy.name === "f64" && c.property === "toString" && !e.args.length) return doubleToString(c.object, ctx);
   if (objTy.name === "Mutex") return emitMutexCall(e, c, recv, objTy, ctx);
   if (isSyncType(objTy)) return emitSyncCall(e, c, recv, objTy, ctx);
   if (isSharedType(objTy)) return emitSharedCall(e, c, recv, objTy, ctx);
@@ -2134,7 +2145,7 @@ function emitArrayMethod(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx
     let mut text = String::new();
     for (i, value) in values.iter().enumerate() {
         if i != 0 { text.push_str(sep); }
-        write!(text, "{}", value).unwrap();
+        write!(text, "{}", ${item.name === "f64" && !ctx.plainDoubles ? "crate::rust_ts_double_text(*value)" : "value"}).unwrap();
     }
     text
 }`;
@@ -2417,7 +2428,7 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
     const v = e.value;
     if (v.kind === "Literal" && v.litKind === "string") return `${target}.push_str(${rustStringLiteral(String(v.value))})`;
     // `text += n`: a number is written as in a template string.
-    if (!isStringy(v, ctx) && v.kind !== "BinaryExpr") {
+    if (!isStringy(v, ctx) && !isStringConcat(v, ctx)) {
       const template: Expr = { kind: "TemplateExpr", head: "", spans: [{ expr: v, text: "" }], pos: v.pos };
       const text = `format!(${buildFormat(concatParts(template, ctx), ctx)})`;
       return appendFormat(t, target, v, text, ctx) ?? `${target}.push_str(&${text})`;

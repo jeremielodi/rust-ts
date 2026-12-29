@@ -232,6 +232,7 @@ Output:
 - `as` converts numbers with Rust's rules. From a float, it truncates and clamps to the target range.
 - `tryInto<T>(n)` checks the range. The global `parseInt<T>(text, radix)` parses the whole text. Both return a `Result`.
 - `Number`, `parseFloat`, `Number.parseFloat` and `Number.parseInt` follow JavaScript and return a `double`, NaN included. `Number(process.env.PORT) || 3000` works as expected.
+- `console.log(x)`, `` `${x}` ``, `String(x)`, `x.toString()` and `xs.join()` write a `double` with the digits of JavaScript: `1e+21`, `1e-7`, `Infinity`. The generated code calls `rust_ts_double` for it, in `rust_ts/double.rs`.
 
 ### Integer widths and overflow
 
@@ -3605,7 +3606,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | `xs[i]` out of range | `undefined` | stops the program |
 | Object keys of a `Map` | by identity | by `equals` |
 | `parseInt(text)` | number or NaN | `Result`; use `Number.parseInt` for the JavaScript behavior |
-| Printing a large or infinite double | `1e+21`, `Infinity` | `1000000000000000000000`, `inf` |
+| Printing an array of doubles, or a double in a generic function `<T>` | `[ 1e+21, 2 ]` | `[1e21, 2.0]`: the digits of Rust |
 | JSON of another shape | accepted | `TypeError`, or a 400 response |
 
 ## 20. Limitations and feature index

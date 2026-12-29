@@ -12,12 +12,14 @@ import { compileError, hasRustc } from "./helpers.js";
 
 const run = promisify(execFile);
 
+/** A double given to console.log (doubleText.ts). */
+const shown = (code: string) => `crate::rust_ts_double(${code})`;
 const main = (rust: string) => rust.slice(rust.indexOf("fn main"));
 
 describe("Math: rounding", () => {
   it("rounds doubles, halves up with the runtime function", () => {
     const rust = compile("const x: double = 2.345;\nconsole.log(Math.round(x * 100) / 100, Math.floor(x), Math.ceil(-x), Math.trunc(x), Math.round(-2.5));\n");
-    expect(main(rust)).toContain("crate::rust_ts_math_round(x * 100.0) / 100.0, x.floor(), (-x).ceil(), x.trunc(), crate::rust_ts_math_round(-2.5)");
+    expect(main(rust)).toContain(["crate::rust_ts_math_round(x * 100.0) / 100.0", "x.floor()", "(-x).ceil()", "x.trunc()", "crate::rust_ts_math_round(-2.5)"].map(shown).join(", "));
   });
 
   it("divides integers as doubles, and gives an integer again", () => {
@@ -39,7 +41,7 @@ describe("Math: rounding", () => {
   it("types the literal of a method call", () => {
     const rust = compile("const days: int = Math.floor(200000000 / 86400000);\nconsole.log(days, Math.floor(-2.5), Math.sqrt(16));\n");
     expect(rust).toContain("let days: i32 = (200000000.0_f64 / 86400000.0).floor() as i32;");
-    expect(rust).toContain("(-2.5_f64).floor(), 16.0_f64.sqrt()");
+    expect(rust).toContain(["(-2.5_f64).floor()", "16.0_f64.sqrt()"].map(shown).join(", "));
   });
 });
 
@@ -51,8 +53,8 @@ describe("Math: max and min", () => {
 
   it("folds the elements of an array", () => {
     const rust = compile("const xs: double[] = [1.5, 3];\nconst ns: int[] = [4, 9];\nconsole.log(Math.max(...xs), Math.min(...ns), Math.max(...ns, 0), Math.min(...xs, 2));\n");
-    expect(main(rust)).toContain("xs.iter().copied().fold(f64::NEG_INFINITY, f64::max), " +
-      'ns.iter().copied().min().expect("Math.min of an empty array"), ns.iter().copied().fold(0_i32, i32::max), xs.iter().copied().fold(2.0_f64, f64::min)');
+    expect(main(rust)).toContain(shown("xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)") + ", " +
+      'ns.iter().copied().min().expect("Math.min of an empty array"), ns.iter().copied().fold(0_i32, i32::max), ' + shown("xs.iter().copied().fold(2.0_f64, f64::min)"));
   });
 
   it("chains several arrays", () => {
@@ -61,7 +63,7 @@ describe("Math: max and min", () => {
   });
 
   it("gives the infinities without a value", () => {
-    expect(main(compile("console.log(Math.max(), Math.min());\n"))).toContain("f64::NEG_INFINITY, f64::INFINITY");
+    expect(main(compile("console.log(Math.max(), Math.min());\n"))).toContain(["f64::NEG_INFINITY", "f64::INFINITY"].map(shown).join(", "));
   });
 });
 
@@ -69,8 +71,8 @@ describe("Math: the other functions and constants", () => {
   it("compiles abs, sign, sqrt, pow, hypot, log and the constants", () => {
     const rust = compile("const a: double = -3.5;\nconst n: int = -4;\nconst u: u8 = 3;\n" +
       "console.log(Math.abs(a), Math.abs(n), Math.abs(u), Math.sign(a), Math.sign(n), Math.sqrt(n), Math.pow(2, 10), Math.pow(a, 2), Math.pow(n, n), Math.hypot(3, 4), Math.log(Math.E), Math.PI);\n");
-    expect(main(rust)).toContain("a.abs(), n.abs(), u, crate::rust_ts_math_sign(a), n.signum(), (n as f64).sqrt(), 2_i32.pow(10), a.powf(2.0), " +
-      "(n as f64).powf(n as f64), 3.0_f64.hypot(4.0), std::f64::consts::E.ln(), std::f64::consts::PI");
+    expect(main(rust)).toContain([shown("a.abs()"), "n.abs()", "u", shown("crate::rust_ts_math_sign(a)"), "n.signum()", shown("(n as f64).sqrt()"), "2_i32.pow(10)",
+      ...["a.powf(2.0)", "(n as f64).powf(n as f64)", "3.0_f64.hypot(4.0)", "std::f64::consts::E.ln()", "std::f64::consts::PI"].map(shown)].join(", "));
   });
 
   it("adds rust_ts/math.rs with only the functions the program uses", () => {

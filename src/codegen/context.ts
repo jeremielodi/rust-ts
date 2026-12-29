@@ -306,6 +306,8 @@ export class Ctx {
   /** Variables mutated in the current function (so `mut` is only emitted when needed). */
   mutated = new WeakSet<object>();
   consumed = new WeakSet<object>();
+  /** @noStd: doubles are printed as Rust prints them, without a support module. */
+  plainDoubles = false;
   readonly iteratedAccess = new WeakMap<Expr, string>();
   reused = new WeakSet<Expr>();
   writes = new WeakSet<Expr>();

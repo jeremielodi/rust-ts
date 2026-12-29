@@ -10,7 +10,8 @@
 import type { Expr, Identifier, ObjectExpr } from "../ast.js";
 import { applyComments } from "./comments.js";
 import { rustName, type Ctx } from "./context.js";
-import { UNARY, emitExpr, inferType, wrap } from "./expr.js";
+import { doubleFunction } from "./doubleText.js";
+import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
 import { requireBound } from "./generics.js";
 import { isDisplay, isKnown, type Ty } from "./types.js";
 
@@ -20,11 +21,13 @@ function optionalValue(t: Ty): Ty | undefined {
 }
 
 /** `console.log(x)` with an optional `x`: its format spec and its argument. */
-export function shownOptional(e: Expr, t: Ty, ctx: Ctx): { spec: string; code: string; inner: Ty } | undefined {
+export function shownOptional(e: Expr, t: Ty, ctx: Ctx, printed = false): { spec: string; code: string; inner: Ty } | undefined {
   const inner = optionalValue(t);
   if (!inner) return undefined;
   const display = isDisplay(inner) || !!ctx.types.get(inner.name)?.standard?.display;
   if (!display) requireBound(inner, "std::fmt::Debug", ctx);
+  if (inner.name === "f64" && !ctx.plainDoubles)
+    return { spec: "", code: `crate::rust_ts_shown(&${wrap(e, ctx, ATOM)}.map(crate::${doubleFunction(printed)}))`, inner };
   return { spec: display ? "" : ":?", code: `crate::rust_ts_shown(&${wrap(e, ctx, UNARY)})`, inner };
 }
 

@@ -97,7 +97,7 @@ describe("Rust twins: generated Rust", () => {
   it("passes each argument as the Rust signature takes it", () => {
     const rust = build(TS, RS, MAIN);
     expect(rust).toContain("discount(&mut orders, 0.5);");
-    expect(rust).toContain("println!(\"{}\", total(&orders));");
+    expect(rust).toContain("println!(\"{}\", crate::rust_ts_double(total(&orders)));");
     // A value given to the Rust function is copied when it is read again.
     expect(rust).toContain("println!(\"{} {} {name}\", shout(&name), size(name.clone()));");
     expect(rust).toContain("use crate::twin::discount;");

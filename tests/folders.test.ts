@@ -64,7 +64,7 @@ describe("folders: the Rust folder", () => {
     try {
       const result = cli(DEMO, "-o", join(out, "rust-app"));
       expect(result.code, result.out).toBe(0);
-      expect(result.out).toContain("(models/products.rs, routes/products.rs, rust_ts/express.rs, rust_ts/math.rs, scripts/report.rs, scripts/rust_ts/math.rs, server.rs)");
+      expect(result.out).toContain("(models/products.rs, routes/products.rs, rust_ts/express.rs, rust_ts/math.rs, scripts/report.rs, scripts/rust_ts/double.rs, scripts/rust_ts/math.rs, server.rs)");
       const server = readFileSync(join(out, "rust-app", "server.rs"), "utf8");
       expect(server).toContain('#[path = "models/products.rs"]\nmod products;');
       expect(server).toContain('#[path = "routes/products.rs"]\nmod products_2;');

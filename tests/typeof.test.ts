@@ -11,8 +11,8 @@ import { compileAndRun, hasRustc } from "./helpers.js";
 describe("typeof: generated Rust", () => {
   it("folds the test of a value of known type and keeps only the branch that runs", () => {
     const rust = compile('function f(n: double): string {\n  if (typeof n === "string") {\n    const s: string = n;\n    return s;\n  }\n  return `${n}`;\n}\n');
-    expect(rust).toContain("fn f(n: f64) -> String {\n    format!(\"{n}\")\n}");
-    expect(rust).not.toContain("let s");
+    expect(rust).toContain("fn f(n: f64) -> String {\n    crate::rust_ts_double_text(n).to_string()\n}");
+    expect(rust).not.toContain("let s:");
   });
 
   it("keeps the else branch, and drops the code after a branch that leaves", () => {

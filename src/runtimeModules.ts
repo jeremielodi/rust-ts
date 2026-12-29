@@ -11,6 +11,7 @@ import { layersRuntime } from "./codegen/expressMiddleware.js";
 import { incomingRuntime } from "./codegen/expressRequest.js";
 import { uriRuntime } from "./codegen/uri.js";
 import { mathRuntime } from "./codegen/math.js";
+import { doubleRuntime } from "./codegen/doubleText.js";
 import { optionalRuntime } from "./codegen/optionalOutput.js";
 import { promiseRuntime } from "./codegen/promises.js";
 import { timersRuntime } from "./codegen/timers.js";
@@ -56,6 +57,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? expressRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
   { name: "uri", about: "encodeURIComponent", code: (_, __, rust) => uriRuntime(rust) },
   { name: "math", about: "Math.round, Math.sign and Math.random as in JavaScript", code: (_, __, rust) => mathRuntime(rust) },
+  { name: "double", about: "doubles printed as JavaScript prints them", code: (_, __, rust) => doubleRuntime(rust) },
   { name: "optional", about: "optional values printed as JavaScript prints them", code: (_, __, rust) => optionalRuntime(rust) },
   { name: "promise", about: "Promise.all, the promises run together on one task", code: (_, __, rust) => promiseRuntime(rust) },
   { name: "timers", about: "setTimeout and setInterval on Tokio tasks", code: (_, __, rust) => timersRuntime(rust) },

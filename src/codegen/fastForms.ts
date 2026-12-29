@@ -10,6 +10,7 @@
 import type { Expr, ForOfStmt, LoopStmt, Stmt, TemplateExpr } from "../ast.js";
 import { forEachExpr, rustName, type Ctx } from "./context.js";
 import { ATOM, emitExpr, inferType, rustStringLiteral, usesName, wrap } from "./expr.js";
+import { doubleToString } from "./doubleText.js";
 import { writesTo } from "./unions.js";
 import { isInt, isString, type Ty } from "./types.js";
 
@@ -81,10 +82,11 @@ export function appendFormat(target: Expr, place: string, value: Expr, code: str
   return `write!(${place}, ${code.slice("format!(".length)}.unwrap()`;
 }
 
-/** `${n}` with one integer: n.to_string(). */
-export function integerText(e: TemplateExpr, ctx: Ctx): string | undefined {
+/** `${n}` with one number: n.to_string(). */
+export function numberText(e: TemplateExpr, ctx: Ctx): string | undefined {
   const [span] = e.spans;
   if (e.head || e.spans.length !== 1 || !span || span.text || span.comments?.length || span.after?.length) return undefined;
+  if (inferType(span.expr, ctx).name === "f64" && span.expr.kind !== "Literal") return doubleToString(span.expr, ctx);
   if (span.expr.kind === "Literal" || !isInt(inferType(span.expr, ctx))) return undefined;
   return wrap(span.expr, ctx, ATOM) + ".to_string()";
 }

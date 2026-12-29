@@ -31,7 +31,7 @@ describe("dates: generated Rust", () => {
     expect(rust).toContain("let t = d.get_time();");
     expect(rust).toContain("let y = d.get_full_year();");
     expect(rust).toContain("d.to_iso_string()");
-    expect(rust).toContain("crate::RustTsDate::now().get_time(), crate::RustTsDate::utc(&[2026.0, 0.0]), crate::RustTsDate::parse(\"2026\").get_time()");
+    expect(rust).toContain("crate::rust_ts_double(crate::RustTsDate::now().get_time()), crate::rust_ts_double(crate::RustTsDate::utc(&[2026.0, 0.0])), crate::rust_ts_double(crate::RustTsDate::parse(\"2026\").get_time())");
   });
 
   it("compares and subtracts the times", () => {

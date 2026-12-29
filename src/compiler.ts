@@ -48,6 +48,7 @@ export function compileProject(source: string, file?: string,
   requireApplication(program);
   const ctx = prepare(program);
   ctx.countingAllocator = heap === counter;
+  ctx.plainDoubles = !!embedded;
   let rust = generate(program, { file: file && basename(file), library: options.cLibrary || !!embedded }, ctx);
   if (heap) rust += "\n" + heap + "\n";
   if (embedded) rust = emitEmbedded(rust, embedded, ctx.features);

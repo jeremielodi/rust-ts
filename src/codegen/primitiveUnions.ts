@@ -63,7 +63,7 @@ export function isUnionTypeof(e: Expr, ctx: Ctx): boolean {
 /** The union prints its value, as Node.js prints the string or the number it holds. */
 export function primitiveUnionDisplay(decl: UnionDecl, u: UnionInfo): string[] {
   if (!isPrimitiveUnion(u)) return [];
-  const arms = [...u.variants.values()].map(v => `            ${decl.name}::${v.variant}(value) => write!(f, "{value}"),`);
+  const arms = [...u.variants.values()].map(v => `            ${decl.name}::${v.variant}(value) => ${v.struct === "f64" ? 'write!(f, "{}", crate::rust_ts_double_text(*value))' : 'write!(f, "{value}")'},`);
   return ["", `impl std::fmt::Display for ${decl.name} {`,
     "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {",
     "        match self {", ...arms, "        }", "    }", "}"];

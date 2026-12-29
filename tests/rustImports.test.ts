@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { NIL, validate, version } from "uuid";
 import { writeCargoProject } from "../src/cargo.js";
 import { expect, it } from "vitest";
-import { compileProject } from "../src/compiler.js";
+import { compile, compileProject } from "../src/compiler.js";
 import { hasRustc, runRust } from "./helpers.js";
 
 const example = readFileSync("examples/duration.ts", "utf8");
@@ -61,7 +61,7 @@ console.log(d.asSecs());
 console.log(d.asMicros());
 console.log(d.asNanos());
 `;
-  const r = runRust(compileProject(source).rust);
+  const r = runRust(compile(source));
   expect(r.warnings).toBe("");
   expect(r.stdout.trim().split(/\r?\n/)).toEqual(["30000", "1.25", "true", "1", "1234567", "1234567000"]);
 });
