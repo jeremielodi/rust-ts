@@ -3,6 +3,7 @@
 import type { TypeParam } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { fail, type Ctx } from "./context.js";
+import { checkOperator, isOperatorBound, operatorBound } from "./operatorBounds.js";
 import { resolveBound } from "./projections.js";
 import { implementedType, substitute } from "./generics.js";
 import { isKnown, renderType, traitPath, type Ty } from "./types.js";
@@ -20,10 +21,11 @@ export function boundTypes(p: TypeParam, ctx: Ctx): Map<string, Ty> | undefined 
   if (!p.boundTypes) return undefined;
   const result = new Map<string, Ty>();
   p.boundTypes.forEach((node, i) => {
-    if (node) result.set(p.bounds![i]!, resolveBound(p, p.bounds![i]!, node, ctx));
+    const name = p.bounds![i]!;
+    if (node) result.set(name, isOperatorBound(name, ctx) ? operatorBound(p, name, node, ctx) : resolveBound(p, name, node, ctx));
   });
   resolvedBounds.set(p, result);
-  rendered.set(p, p.bounds!.map(name => {
+  rendered.set(p, p.bounds!.filter(name => !isOperatorBound(name, ctx)).map(name => {
     const t = result.get(name);
     return t ? traitPath(t, ctx.uses) : name;
   }));
@@ -58,6 +60,7 @@ export function checkBoundArgs(params: TypeParam[], bindings: Map<string, Ty>, c
       const implemented = implementedType(actual, name, ctx);
       if (!implemented) fail(renderType(actual) + " does not implement " + name, pos);
       const want = written(required), have = written(implemented);
+      checkOperator(actual, name, ctx, pos);
       if (want !== have) fail(`${renderType(actual)} implements ${have}, not ${want}`, pos);
     }
   }

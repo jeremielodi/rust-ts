@@ -10,15 +10,17 @@
 import { isNonNull } from "../nonNull.js";
 import type { Expr, FnDecl, Stmt } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
+import { constEnumTest, isConstMath, isEnumMember } from "./constMath.js";
 import { inferType } from "./expr.js";
+import { mathFunction } from "./math.js";
 import { integerMethod } from "./integers.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { isFloat, isInt, isKnown, isNumeric, renderType, resolveType, type Ty } from "./types.js";
 
-const HINT = "a @const function works on numbers, booleans, and fixed arrays and objects of them";
+const HINT = "a @const function works on numbers, booleans, enums, and fixed arrays and objects of them";
 
 /** A type that rustc can compute: a number, a boolean, or a FixedArray of them. */
-const isConstType = (t: Ty): boolean => t.name === "Vec" ? !!t.size && isConstType(t.args[0]!) : isNumeric(t) || t.name === "bool";
+const isConstType = (t: Ty): boolean => t.name === "Vec" ? !!t.size && isConstType(t.args[0]!) : isNumeric(t) || t.name === "bool" || !!t.enum;
 
 /** An object of numbers and booleans, without methods: `{ from: 1, to: 2 }`. */
 function isConstStruct(t: Ty, ctx: Ctx): boolean {
@@ -93,13 +95,14 @@ export function checkConstFunction(fn: FnDecl, ctx: Ctx): void {
       default: return fail("this statement cannot run at compile time", s.pos, HINT);
     }
   };
-  const expr = (e: Expr, statement = false): void => checkExpr(e, ctx, statement);
+  const expr = (e: Expr, statement = false): void => checkExpr(e, ctx, statement, true);
   stmts(fn.body.body);
   ctx.popScope();
 }
 
-function checkExpr(e: Expr, ctx: Ctx, statement = false): void {
-  const visit = (x: Expr): void => checkExpr(x, ctx);
+/** `body`: inside a @const function, where Math and the comparison of enums have their own code. */
+function checkExpr(e: Expr, ctx: Ctx, statement = false, body = false): void {
+  const visit = (x: Expr): void => checkExpr(x, ctx, false, body);
   const refuse = (what: string, hint = HINT): never => fail(`${what} cannot run at compile time`, e.pos, hint);
   switch (e.kind) {
     case "Literal":
@@ -111,6 +114,7 @@ function checkExpr(e: Expr, ctx: Ctx, statement = false): void {
       return;
     case "UnaryExpr": return visit(e.operand);
     case "BinaryExpr":
+      if (inferType(e.left, ctx).enum && !(body && constEnumTest(e, ctx))) refuse("this comparison", "compare with a member: color === Color.Red");
       visit(e.left);
       visit(e.right);
       if (e.op === "**" && isFloat(inferType(e, ctx))) refuse("`**` on a double", "multiply the value by itself");
@@ -130,6 +134,7 @@ function checkExpr(e: Expr, ctx: Ctx, statement = false): void {
     case "ObjectExpr": e.fields.forEach(f => { visit(f.value); refuseCopy(f.value, ctx); }); return;
     case "ArrayExpr": e.items.forEach(i => visit(i.value)); return;
     case "MemberExpr":
+      if (isEnumMember(e, ctx)) return;
       if (!e.optional && !e.nonNull && isConstStruct(inferType(e.object, ctx), ctx)) return visit(e.object);
       if (e.property !== "length" || !inferType(e.object, ctx).size) refuse(`\`${e.property}\``);
       return visit(e.object);
@@ -144,6 +149,9 @@ function checkExpr(e: Expr, ctx: Ctx, statement = false): void {
       if (e.awaited || e.args.some(a => a.kind === "SpreadExpr" || a.kind === "ArrowExpr")) refuse("this call");
       if (c.kind === "Identifier") {
         if (!ctx.fns.get(c.name)?.constant || ctx.lookup(c.name)) refuse(`\`${c.name}\``, `mark it: /** @const */ function ${c.name}`);
+      } else if (mathFunction(e, ctx)) {
+        const name = mathFunction(e, ctx)!;
+        if (!body || !isConstMath(e, name, ctx)) refuse(`Math.${name}`, "at compile time: max, min, abs, floor, ceil and trunc, and sign and pow of integers");
       } else if (c.kind === "MemberExpr" && !filledItem(e)) {
         const t = inferType(c.object, ctx);
         const method = isInt(t) ? integerMethod(c, t, ctx) : undefined;

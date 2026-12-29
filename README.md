@@ -3231,7 +3231,7 @@ const fn kilobytes(n: i32) -> i32 {
 
 - Un `throw` atteint pendant le calcul arrête la compilation : `const BUFFER = kilobytes(-1);` ne compile pas.
 - Un `FixedArray` calculé devient un `static` sans `LazyLock` : `static CRC_STATIC: [u32; 256] = crc_table();`.
-- La fonction manipule des nombres, des booléens, des `FixedArray` et des objets sans méthode dont les champs ont ces types. Elle peut recevoir une taille `N extends number`. Elle peut utiliser `if`, `switch`, les ternaires, `while`, `for (let i = ...)`, les méthodes des entiers, les constantes connues à la compilation et les autres fonctions `@const`. Un texte, un tableau qui grandit, `for...of`, `Math`, `console.log` ou une fonction sans `@const` sont refusés avec un message.
+- La fonction manipule des nombres, des booléens, des enums, des `FixedArray` et des objets sans méthode dont les champs ont ces types. Elle peut recevoir une taille `N extends number`. De `Math`, elle accepte `max`, `min`, `abs`, `floor`, `ceil` et `trunc`, et `sign` et `pow` sur des entiers. Un enum se compare avec un membre : `c === Color.Red`. Elle peut utiliser `if`, `switch`, les ternaires, `while`, `for (let i = ...)`, les méthodes des entiers, les constantes connues à la compilation et les autres fonctions `@const`. Un texte, un tableau qui grandit, `for...of`, `console.log` ou une fonction sans `@const` sont refusés avec un message.
 - La même fonction s'appelle aussi pendant l'exécution, et le programme tourne tel quel sous Node.js.
 - Une constante qui appelle une fonction ordinaire reste calculée au démarrage.
 
@@ -3599,7 +3599,7 @@ Lance [arrayMethods.ts](examples/arrayMethods.ts) avec `rust-ts run examples/arr
 | `xs.flat()`, `xs.flatMap(f)` | `xs.concat()`, `xs.iter().map(f).flatten().collect()` |
 | `xs.toSorted(f)`, `xs.toSpliced(i, n)`, `xs.with(i, v)` | une copie, puis le changement |
 | `xs.findLast(f)`, `xs.findLastIndex(f)`, `xs.reduceRight(f)` | `xs.iter().rev()...` |
-| `xs.fill(v, debut, fin)`, `xs.lastIndexOf(v, debut)` | les bornes de JavaScript |
+| `xs.fill(v, debut, fin)`, `xs.copyWithin(cible, debut, fin)`, `xs.lastIndexOf(v, debut)` | les bornes de JavaScript |
 | `for (const [i, x] of xs.entries())` | `for (i, x) in (0_i32..).zip(xs.iter())` |
 | `for (const i of xs.keys())` | `for i in 0..xs.len() as i32` |
 | `s.charCodeAt(i)`, `s.codePointAt(i)`, `s.substring(a, b)`, `s.concat(t)` | index UTF-16, comme JavaScript |
@@ -4029,6 +4029,7 @@ function middle(a: Vec2, b: Vec2): Vec2 {
 - Une méthode `add` sans l'interface reste un appel de méthode ordinaire.
 - L'ordre, l'égalité et le hachage (`compareTo`, clés de `Map`) viendront dans une étape suivante.
 
+- Une fonction ou une méthode générique peut demander un opérateur : `function total<T extends Add<T, T>>(xs: T[], zero: T): T` devient `where for<'a> &'a T: std::ops::Add<&'a T, Output = T>`, sans copie des opérandes. L'opérande est `T` ou un nombre. Voir [examples/operatorBounds.ts](examples/operatorBounds.ts).
 - `AddAssign<Rhs>`, `SubAssign`, `MulAssign`, `DivAssign` et `RemAssign` donnent les opérateurs composés : `total.addAssign(prix)` devient `total += &prix`.
 - La clé d'un `Index` est un entier de n'importe quelle taille, ou la clé d'un champ `Map` si `get` contient seulement `return this.map.get(key)!;`. Dans ce second cas, `set` reste une méthode.
 - `t.set(i, t.get(i) + 1)` devient `t[i] += 1`.
@@ -4093,7 +4094,7 @@ L'appel crée un itérateur. La première lecture démarre le corps et chaque `y
 
 Pour les boucles `for` et `while` avec paramètres numériques ou booléens et variables locales initialisées par des littéraux scalaires, le compilateur génère une structure Rust qui implémente `Iterator`. Pour les corps plus complexes, notamment `for...of` et `try`, une coroutine reprend à chaque lecture sans démarrer Tokio. Les deux formes utilisent un itérateur encapsulé dans une `Box`. Sur une boucle de 300 millions de valeurs, cette `Box` n'a aucun coût mesurable par rapport à la boucle écrite à la main.
 
-`yield* autre()` donne une à une les valeurs d'un autre générateur, d'un tableau ou d'une collection. Un générateur peut avoir des paramètres de type (`function* every<T>(xs: T[]): Generator<T>`). Une boucle quittée tôt termine le générateur : `next()` donne ensuite `done`. La valeur d'un `yield` (`const x = yield v`) et la valeur finale d'un `return v` ne sont pas prises en charge.
+`yield* autre()` donne une à une les valeurs d'un autre générateur, d'un tableau ou d'une collection. Un générateur peut avoir des paramètres de type (`function* every<T>(xs: T[]): Generator<T>`). Une boucle quittée tôt termine le générateur : `next()` donne ensuite `done`. Ses blocs `finally` s'exécutent, comme en JavaScript, sur `break`, `return`, une erreur attrapée ou `it.return()` (TypeScript demande alors le type `Generator<int, void>`), et aussi dans `for await`. Une boucle quittée par une erreur venue d'une autre fonction ne ferme pas un générateur asynchrone. La valeur d'un `yield` (`const x = yield v`) et la valeur finale d'un `return v` ne sont pas prises en charge.
 
 Essaie `rust-ts run examples/generators.ts` ou `node --import tsx examples/generators.ts`.
 

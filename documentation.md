@@ -695,7 +695,7 @@ a bxy
 - **An index out of range stops the program.** Use `at(i)`, `xs[i]?.field` or a default in a pattern (`const [a = 0] = xs`) when the element may be missing.
 - `indexOf` and `includes` compare simple values, or classes with an `equals` method. For objects, use `findIndex`.
 - `length = n` can only shorten an array.
-- An unsupported method, such as `copyWithin`, is refused with a message. See [copiedArrays.ts](examples/copiedArrays.ts) for the methods that give a new array.
+- An unsupported method, such as `toLocaleString`, is refused with a message. See [copiedArrays.ts](examples/copiedArrays.ts) for the methods that give a new array.
 
 ### Lazy chains
 
@@ -2185,7 +2185,7 @@ Output:
 
 *Node.js: same output.*
 
-A generator runs only when the loop asks for a value. `yield*` yields the values of another generator, asynchronous or not, or of a collection, and a generator may have type parameters. The value of a `yield` and the final value of `return v` are not supported.
+A generator runs only when the loop asks for a value. `yield*` yields the values of another generator, asynchronous or not, or of a collection, and a generator may have type parameters. Leaving a loop early, or calling `it.return()`, runs the `finally` blocks of the generator. An error that comes from another function does not close an async generator. The value of a `yield` and the final value of `return v` are not supported.
 
 ## 12. Standard APIs and Node.js compatibility
 
@@ -2207,7 +2207,7 @@ A generator runs only when the loop asks for a value. `yield*` yields the values
 | C ABI | `@extern("C")` on declared or exported functions, optional `@link("name")` on imports, numeric and raw pointer signatures. Imported calls require a documented unsafe block. Build standalone, declaration-only modules with `--cdylib` or `--staticlib`. | [cInterop.ts](examples/cInterop.ts) |
 | Raw pointers | Native standalone `unsafe(() => { ... })` with an immediately preceding `// SAFETY:` explanation. Named arrays support `ptrOf` and `mutPtrOf`. Use `nullPtr<T>()`, `nullMutPtr<T>()`, `isNull()`, element offsets and Copy reads or writes. Numeric `transmute` requires equal fixed widths. | [rawPointers.ts](examples/rawPointers.ts) |
 | Chosen derives | JSDoc `@derive(Eq, Hash, Ord, ...)` on data interfaces, classes, enums and unions, with the standard traits. Derive macros of `rust:serde`, `rust:thiserror` and `rust:clap` are imported by name, with `@serde(rename_all = "...")`, `@error("...")` and `@command(name = "...")`. | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts) |
-| Compile-time functions | JSDoc `@const` on a function gives a `const fn`. Module constants that call it are computed by rustc, fixed arrays included, and a `throw` it reaches stops the build. Numbers, booleans, `FixedArray` and plain objects of them only. | [compileTime.ts](examples/compileTime.ts) |
+| Compile-time functions | JSDoc `@const` on a function gives a `const fn`. Module constants that call it are computed by rustc, fixed arrays included, and a `throw` it reaches stops the build. Numbers, booleans, enums, `FixedArray` and plain objects of them only. | [compileTime.ts](examples/compileTime.ts) |
 | Native layout | JSDoc `@repr("C")`, integer enum representations, `@packed` for Copy fields and `@align(n)`. Native-only `sizeOf<T>()` and `alignOf<T>()`. Local `new MaybeUninit<T>()` requires one write and one consuming read in a binding or return in the same straight-line block. | [memoryLayout.ts](examples/memoryLayout.ts) |
 | Binary packets | `Uint8Array`, `ArrayBuffer` and `DataView` slices over the original buffer, kept in a variable or passed to a function. Signed and unsigned 8/16/32-bit integers and 32/64-bit floats in either byte order | [binaryData.ts](examples/binaryData.ts) |
 | JSON | `JSON.parse` into a declared type or `JsonValue`, `res.json` | [config.ts](examples/cli/config.ts) |
@@ -3003,6 +3003,8 @@ Output:
 
 The interfaces are `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg` and `Index` (`get` and `set` become `t[i]`, and `t.set(i, t.get(i) + 1)` becomes `t[i] += 1`). `get` may also read a `Map` field: `return this.map.get(key)!;`. `AddAssign`, `SubAssign`, `MulAssign`, `DivAssign` and `RemAssign` turn `a.addAssign(b)` into `a += &b`.
 
+An operator interface is also a bound: `function total<T extends Add<T, T>>(xs: T[], zero: T): T` becomes `where for<'a> &'a T: std::ops::Add<&'a T, Output = T>`. The operand is `T` or a number. See [operatorBounds.ts](examples/operatorBounds.ts).
+
 ### Iterators written by hand
 
 ```typescript
@@ -3628,7 +3630,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Area | Missing |
 |---|---|
 | Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`) |
-| Arrays and strings | `localeCompare`, `normalize`, `copyWithin`, `forEach` on a `Map` |
+| Arrays and strings | `localeCompare`, `normalize`, `forEach` on a `Map` |
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, derive macros of other crates, `macro_rules!` |

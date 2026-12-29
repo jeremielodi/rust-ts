@@ -7,7 +7,8 @@ import { fail, type Ctx, type TypeInfo } from "./context.js";
 import { isNonNull } from "../nonNull.js";
 import { compoundSet, discoverAssigns, takeAssignInterfaces } from "./assignOperators.js";
 import { ATOM, emitArgs, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
-import { methodSig } from "./generics.js";
+import { enterGenerics, leaveGenerics, methodSig } from "./generics.js";
+import { checkOperatorBounds, implementOperator } from "./operatorBounds.js";
 import { arithmeticMethod, emitArithmeticOperator, emitNegOperator, type ArithmeticOp, type OperatorMethods } from "./operators.js";
 import { declareParam, type Out } from "./stmt.js";
 import { isCopy, isInt, renderType } from "./types.js";
@@ -49,8 +50,14 @@ export function takeOperatorInterfaces(program: Program): void {
   }
 }
 
+/** The method of a bound such as `T extends Add<T, T>` (operatorBounds.ts). */
+export function registerOperator(info: TypeInfo, method: string, op: ArithmeticOp): void {
+  operatorCalls.set(info, new Map([...operatorCalls.get(info) ?? [], [method, op]]));
+}
+
 /** After discoverAllOperators: the operator methods of the classes that implement the interfaces. */
 export function discoverOperatorInterfaces(program: Program, ctx: Ctx): void {
+  checkOperatorBounds(program, ctx);
   discoverAssigns(program, ctx);
   for (const s of program.body) {
     const refs = s.kind === "ClassDecl" ? implemented.get(s) : undefined;
@@ -58,6 +65,9 @@ export function discoverOperatorInterfaces(program: Program, ctx: Ctx): void {
     const info = ctx.types.get(s.name)!;
     const hooks: OperatorMethods = info.operators ??= { arithmetic: new Map() };
     const calls = new Map<string, CallKind>();
+    enterGenerics(s.typeParams, ctx);
+    for (const ref of refs) implementOperator(info, ref.name, ref.args, ctx);
+    leaveGenerics(s.typeParams, ctx);
     for (const ref of refs) {
       if (ref.name === "Index") {
         const field = indexedField(s, info, ctx, ref);

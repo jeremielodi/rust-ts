@@ -175,6 +175,7 @@ export function leavesEarly(body: Stmt): boolean {
     if (!s || found) return;
     switch (s.kind) {
       case "ReturnStmt": case "ThrowStmt": found = true; break;
+      case "YieldStmt": if (s.closes) found = true; break;
       case "LoopControl": if (s.op === "break" && own) found = true; break;
       case "Block": s.body.forEach(x => visit(x, own)); break;
       case "IfStmt": visit(s.then, own); visit(s.else, own); break;

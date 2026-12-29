@@ -51,7 +51,7 @@ describe("array and string methods", () => {
     ["objects without equality", "interface P { x: int }\nconst xs: P[] = [{ x: 1 }];\nconsole.log(xs.indexOf(xs[0]));", "use findIndex"],
     ["the result of reverse on a variable", "let xs = [1];\nconst ys = xs.reverse();\nconsole.log(ys.length);", "its result is the same array"],
     ["the result of unshift", "let xs = [1];\nconsole.log(xs.unshift(1));", "the length that unshift returns"],
-    ["an unknown array method", "const xs = [1];\nconsole.log(xs.copyWithin(0, 1).length);", "the array method copyWithin is not supported yet"],
+    ["the result of copyWithin", "let xs = [1];\nconsole.log(xs.copyWithin(0, 1).length);", "its result is the same array"],
     ["an unknown string method", 'console.log("a".normalize());', "the string method normalize is not supported yet"],
   ])("refuse %s", (_, source, message) => {
     const error = compileError(source);

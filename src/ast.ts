@@ -346,6 +346,8 @@ export type Stmt =
 export interface YieldStmt extends Commented {
   kind: "YieldStmt";
   value: Expr;
+  /** The generator returns from this yield when its loop stops early (generatorClose.ts). */
+  closes?: boolean;
   pos: number;
 }
 

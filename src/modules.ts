@@ -189,6 +189,7 @@ export function compileModules(source: string, file: string, program: Program, e
   const active = new Set<string>();
   const names = new Set<string>();
   const closedTraits: Ctx["closedTraits"] = new Map();
+  const closing: Ctx["closing"] = { used: false };
   const ordered = new Set<string>();
   // Modules parsed once: the Express lowering reads the routers and controllers of the
   // imported modules before they are visited.
@@ -226,6 +227,7 @@ export function compileModules(source: string, file: string, program: Program, e
     const unit: Unit = { path, source: text, program: entry ?? { kind: "Program", body: [] },
       name: "", ctx: new Ctx(), deps: [] };
     unit.ctx.closedTraits = closedTraits;
+    unit.ctx.closing = closing;
     active.add(path);
     atSource(unit, () => {
       if (!entry) {
@@ -455,6 +457,7 @@ export function compileModules(source: string, file: string, program: Program, e
         const child: Unit = { path, source: text, program: ns.program, name: moduleName(ns.name),
           ctx: new Ctx(), deps: [] };
         child.ctx.closedTraits = closedTraits;
+        child.ctx.closing = closing;
         prepare(child.program, child.ctx);
         for (const kind of child.ctx.iterated) ordered.add(kind);
         const functions = new Map<string, import("./codegen/context.js").FnSig>();

@@ -142,7 +142,7 @@ impl<T> Iterator for RustTsGenerator<T> {
     type Item = T;
     fn next(&mut self) -> Option<T> { self.0.next() }
 }
-` + (/\bRustTsLoop\b/.test(rust) ? `
+` + (/\bRustTsLoop\b|\bRustTsClose\b/.test(rust) ? `
 impl<T: 'static> crate::rust_ts::iteration::RustTsClose for RustTsGenerator<T> {
     /** Left early, a generator is finished: next() gives no other value. */
     fn close(&mut self) { self.0 = Box::new(std::iter::empty()); }

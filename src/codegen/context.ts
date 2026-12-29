@@ -321,7 +321,7 @@ export class Ctx {
   reused = new WeakSet<Expr>();
   writes = new WeakSet<Expr>();
   /** `hasBreak`: the loop is labeled `'outer_N` (a break from a labeled block, or a try in its body). */
-  readonly loops: { armDepth: number; update?: string; needsLabel: boolean; hasBreak: boolean; tries: number }[] = [];
+  readonly loops: { armDepth: number; update?: string; needsLabel: boolean; hasBreak: boolean; tries: number; stream?: string }[] = [];
   /** Errors: where they start and which functions return a Result (see errors.ts). */
   errors: ErrorFlow = newErrorFlow();
   /** Try blocks being emitted, innermost last: `plain` blocks break with the error itself, not Err(error). */
@@ -335,6 +335,8 @@ export class Ctx {
   inAsync = false;
   /** Inside an async generator: the type of the values it yields (asyncStreams.ts). */
   yieldTy: Ty | undefined;
+  /** Generators with finally blocks (generatorClose.ts), shared by the modules. */
+  closing: import("./generatorClose.js").GeneratorClosing = { used: false };
   /** The async generator being emitted yields a value. */
   yielded = false;
   /** The program schedules timers: `main` runs in Tokio and waits for them (timers.ts). */
@@ -480,5 +482,5 @@ export function fail(message: string, pos: number, hint?: string): never {
   throw new CompileError(message, pos, hint);
 }
 
-export const mutators = new Set(["push", "pop", "set", "clear", "add", "delete", "shift", "unshift", "splice", "sort", "reverse", "fill"]);
+export const mutators = new Set(["push", "pop", "set", "clear", "add", "delete", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"]);
 export const consumingMethods = new Set(["try", "unwrap", "unwrapOr", "expect"]);

@@ -23,6 +23,7 @@ import { lentSlice, sliceParam } from "./lentSlices.js";
 import { rowHeader } from "./iteration.js";
 import { readIteratorResults } from "../iteratorResults.js";
 import { iteratedField } from "./iterables.js";
+import { closeStreams, findClosable } from "./generatorClose.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
@@ -70,6 +71,7 @@ import { checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding
 import { indexedIterator } from "./arrayCopies.js";
 import { closedMethod, discoverClosedTraits, markClosedTrait, writeClosedTraits } from "./closedTraits.js";
 import { refuseGenericObjects } from "./genericMethods.js";
+import { operatorClauses } from "./operatorBounds.js";
 import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
 import { narrowedLoop, unionLoop } from "./loopNarrowing.js";
@@ -251,6 +253,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   takeOperatorInterfaces(program);
   readIteratorResults(program);
   takeIteratorProtocol(program);
+  findClosable(program, ctx);
   // Names first: types may reference each other.
   for (const s of program.body) {
     if (s.kind === "EnumDecl") {
@@ -1226,6 +1229,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       }
       return;
     case "ThrowStmt":
+      closeStreams(ctx, false).forEach(line => out.line(line));
       out.line(emitThrow(s, ctx));
       return;
     case "TryStmt":
@@ -1244,6 +1248,16 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       if (ctx.armDepth > 0) {
         fail("`return` in the middle of a match arm", s.pos, "in an arm, only a `return` on the last line is allowed: it gives the arm's value");
       }
+      const streams = closeStreams(ctx, true);
+      if (streams.length && s.value) {
+        // The value is computed before the generator is closed.
+        const value = ctx.freshName("value");
+        out.line(`let ${value} = ${emitReturnValue(s.value, ret, s.pos, ctx)};`);
+        streams.forEach(line => out.line(line));
+        out.line(returnCode(value, ctx));
+        return;
+      }
+      streams.forEach(line => out.line(line));
       if (!s.value) {
         if (ret.name === "Option") out.line(returnCode("None", ctx));
         else if (ret.name !== "()") fail(`missing return value (type \`${renderType(ret)}\`)`, s.pos);
@@ -1286,7 +1300,14 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       out.line("}");
       return;
     case "YieldStmt":
-      out.line(emitYield(s, ctx));
+      if (!s.closes) out.line(emitYield(s, ctx) + ";");
+      else {
+        out.line(`if ${emitYield(s, ctx)} {`);
+        out.indent();
+        emitStmt({ kind: "ReturnStmt", value: undefined, pos: s.pos }, ret, out, ctx);
+        out.dedent();
+        out.line("}");
+      }
       return;
     case "ExprStmt":
       if (s.expr.kind === "CallExpr" && s.expr.callee.kind === "Identifier" &&
@@ -1406,7 +1427,7 @@ function emitBlockBody(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
 /** `return`, `break` or `continue` that leaves the statements (not those of their own loops). */
 function exitOf(stmts: Stmt[], returns: boolean, inLoop = false, inSwitch = false): Stmt | undefined {
   for (const s of stmts) {
-    const found = s.kind === "ReturnStmt" ? (returns ? s : undefined)
+    const found = s.kind === "ReturnStmt" || (s.kind === "YieldStmt" && s.closes) ? (returns ? s : undefined)
       : s.kind === "LoopControl" ? (inLoop || (s.op === "break" && inSwitch) ? undefined : s)
       : s.kind === "Block" ? exitOf(s.body, returns, inLoop, inSwitch)
       : s.kind === "IfStmt" ? exitOf([s.then, ...(s.else ? [s.else] : [])], returns, inLoop, inSwitch)
@@ -1653,6 +1674,7 @@ function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | Parall
 function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStmt, ret: Ty, out: Out, ctx: Ctx): void {
   ctx.pushScope();
   let header: string;
+  let closes: string | undefined;
   let scoped = false;
   let update: string | undefined;
   let narrowing = false;
@@ -1661,6 +1683,7 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   if (s.kind === "ForOfStmt") {
     const stream = streamLoop(s, ctx);
     if (stream) out.line(stream.before);
+    closes = stream?.closes;
     header = stream ? stream.header : forOfHeader(s, ctx);
   } else {
     const range = rangeHeader(s, ctx);
@@ -1695,7 +1718,7 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
       if (s.update) update = withNarrowing(loopTag, ctx, () => emitExprStmt(s.update!, ctx));
     }
   }
-  const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false, tries: ctx.tryLabels.length };
+  const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false, tries: ctx.tryLabels.length, stream: closes };
   ctx.loops.push(loop);
   const body = new Out();
   withNarrowing(loopTag, ctx, () => emitBlockBody(s.body, ret, body, ctx));
@@ -1714,6 +1737,8 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   ctx.loops.pop();
   if (narrowing) ctx.popScope();
   out.line("}");
+  // A break: the generator still has its finally blocks to run.
+  if (closes) out.line(`${closes}.close().await;`);
   if (scoped) {
     out.dedent();
     out.line("}");
@@ -2408,6 +2433,7 @@ export function methodHeader(head: string, info: TypeInfo, sig: FnSig, out: Out,
     for (const [name, bounds] of ctx.inferredBounds.get(sig.origin ?? sig) ?? []) {
       if (bounds.size) clauses.push(name + ": " + [...bounds].join(" + "));
     }
+    clauses.push(...operatorClauses(sig.typeParams));
     if (clauses.length) out.lines[header] = "    " + head + " where " + clauses.join(", ") + end;
   });
 }
@@ -2666,6 +2692,7 @@ function containsReturn(stmts: Stmt[]): boolean {
   return stmts.some(st => {
     switch (st.kind) {
       case "ReturnStmt": return true;
+      case "YieldStmt": return !!st.closes;
       case "Block": return containsReturn(st.body);
       case "IfStmt": return containsReturn([st.then]) || (!!st.else && containsReturn([st.else]));
       case "LoopStmt": case "ForOfStmt": return containsReturn([st.body]);

@@ -11,6 +11,7 @@ import type { TypeNode, TypeParam } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { fail, type Ctx, type TypeInfo } from "./context.js";
 import { implementedType } from "./generics.js";
+import { operatorClauses } from "./operatorBounds.js";
 import { renderType, resolveType, type Ty } from "./types.js";
 
 /** `unknown` in a bound. */
@@ -85,6 +86,7 @@ export function namesProjection(t: Ty): boolean {
 /** ` where S::Item: Clone`, for a function. */
 export function projectionClauses(params: TypeParam[] | undefined, bounds: Map<string, Set<string>> | undefined): string {
   const clauses = projectionParams(params).flatMap(p => bounds?.get(p.name)?.size ? [`${p.name}: ${[...bounds.get(p.name)!].join(" + ")}`] : []);
+  clauses.push(...operatorClauses(params));
   return clauses.length ? " where " + clauses.join(", ") : "";
 }
 

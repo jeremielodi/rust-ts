@@ -13,6 +13,7 @@
 import type { CallExpr, Expr, MemberExpr } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { ATOM, UNARY, inferType, wrap } from "./expr.js";
+import { emitConstExtremum } from "./constMath.js";
 import { exactDivision } from "./fastForms.js";
 import { F64, I32, isFloat, isInt, isKnown, renderType, type Ty } from "./types.js";
 
@@ -155,7 +156,7 @@ function emitExtremum(e: CallExpr, name: string, t: Ty, ctx: Ctx): string {
   const rust = renderType(t);
   // A variable first: integers and doubles compare the same in any order.
   const ordered = [...values.filter(v => !isLiteral(v)), ...values.filter(isLiteral)];
-  const folded = ordered.length
+  const folded = ordered.length > 1 && ctx.inConst && isInt(t) ? emitConstExtremum(ordered.map(v => wrap(v, ctx, 0, t)), name) : ordered.length
     ? ordered.slice(1).reduce((code, v) => `${code}.${name}(${wrap(v, ctx, 0, t)})`, receiver(ordered[0]!, t, ctx))
     : undefined;
   if (!spreads.length) return folded ?? (name === "max" ? `${rust}::NEG_INFINITY` : `${rust}::INFINITY`);

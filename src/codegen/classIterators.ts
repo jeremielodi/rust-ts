@@ -113,7 +113,7 @@ const closes = (t: Ty, ctx: Ctx): boolean => t.name === "RustTsGenerator" || !!c
 export function readIterator(e: Expr, ctx: Ctx, early = false): string {
   const t = inferType(e, ctx);
   const named = ["Identifier", "MemberExpr", "ThisExpr", "IndexExpr"].includes(e.kind);
-  if (early && closes(t, ctx) && (named || t.name !== "RustTsGenerator"))
+  if (early && closes(t, ctx) && (named || t.name !== "RustTsGenerator" || ctx.closing.used))
     return `crate::RustTsLoop::new(${named ? wrap(e, ctx, ATOM) + ".by_ref()" : "&mut " + wrap(e, ctx, ATOM)})`;
   return named ? wrap(e, ctx, ATOM) + ".by_ref()" : emitExpr(e, ctx);
 }
@@ -179,9 +179,16 @@ export function emitIteratorImpl(s: ClassDecl, info: TypeInfo, generics: string,
   out.dedent();
   out.line("}");
   if (info.methods.has("return")) {
-    if (s.typeParams) fail("return() on a generic iterator class is not supported yet", s.pos, "write the class for one type of values");
     out.line();
-    out.line(`impl crate::RustTsClose for ${target} {`);
+    const close = out.lines.length;
+    out.line(`impl${generics} crate::RustTsClose for ${target} {`);
+    // RustTsClose extends Iterator: the bounds of next() and those of return().
+    if (s.typeParams) ctx.genericHeaders.push(() => {
+      const bounds = new Map<string, Set<string>>();
+      for (const own of [sig, info.methods.get("return")!]) for (const [name, set] of ctx.inferredBounds.get(own) ?? [])
+        bounds.set(name, new Set([...bounds.get(name) ?? [], ...set]));
+      out.lines[close] = `impl${genericList(s.typeParams, true, bounds)} crate::RustTsClose for ${target} {`;
+    });
     out.line("    fn close(&mut self) {");
     out.line(`        ${sig.ret.name === "()" ? "" : "let _ = "}self.r#return();`);
     out.line("    }");

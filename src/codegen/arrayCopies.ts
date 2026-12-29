@@ -101,6 +101,25 @@ export function emitFillRange(e: CallExpr, recv: string, item: Ty, ctx: Ctx): st
   ]);
 }
 
+/** copyWithin(target, start, end): copies a part of the array over another, which may overlap it. */
+export function emitCopyWithin(e: CallExpr, recv: string, item: Ty, ctx: Ctx): string {
+  const [target, start, end] = e.args;
+  if (!target || !start || e.args.length > 3) return fail("copyWithin takes a target, a start and an end", e.pos);
+  for (const bound of [target, start, end]) if (bound && !isInt(inferType(bound, ctx))) fail("the bounds of copyWithin must be integers", bound.pos);
+  if (containsTrait(item)) fail("cannot copy a trait object out of an array", e.pos);
+  requireBound(item, "Clone", ctx);
+  const copy = isCopy(item) ? [`    ${recv}.copy_within(from..from + count, to);`]
+    : [`    let copied = ${recv}[from..from + count].to_vec();`, `    ${recv}[to..to + count].clone_from_slice(&copied);`];
+  return lines([
+    `let (target, start, end) = (${wrap(target, ctx, UNARY)} as i64, ${wrap(start, ctx, UNARY)} as i64, ${end ? wrap(end, ctx, UNARY) + " as i64" : "i64::MAX"});`,
+    `let len = ${recv}.len();`,
+    "let bound = |i: i64| if i < 0 { len.saturating_sub(i.unsigned_abs() as usize) } else { len.min(i as usize) };",
+    "let (to, from) = (bound(target), bound(start));",
+    "let count = bound(end).saturating_sub(from).min(len - to);",
+    `if count > 0 {\n${copy.join("\n")}\n}`,
+  ]);
+}
+
 /** The loops and copies of xs.keys() and xs.entries(). */
 export function indexedIterator(kind: "indices" | "indexed", recv: string, item: Ty): string {
   if (kind === "indices") return `0..${recv}.len() as i32`;

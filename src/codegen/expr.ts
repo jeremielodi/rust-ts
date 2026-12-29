@@ -51,6 +51,7 @@ import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optio
 import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest.js";
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
+import { constEnumTest, isConstExtremum } from "./constMath.js";
 import { emitMath, mathBesideLiteral, mathConstant, mathFunction, mathType } from "./math.js";
 import { doubleToString, shownDouble } from "./doubleText.js";
 import { appendFormat, numberText, splitConstant } from "./fastForms.js";
@@ -135,6 +136,7 @@ function precOf(e: Expr, ctx: Ctx): number {
     const t = inferType(e.callee.object, ctx);
     if ((t.name === "Mutex" || t.name === "RwLock" || t.name === "RefCell") && isCopy(t.args[0] ?? UNKNOWN)) return UNARY;
   }
+  if (isConstExtremum(e, ctx)) return 0;
   // A block: `{ let at = ...; i32::from_le_bytes(...) }`, `{ xs.push(x); xs.len() as i32 }`.
   if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && (e.callee.property === "push" || e.callee.property.startsWith("get"))) {
     const t = inferType(e.callee.object, ctx);
@@ -992,6 +994,8 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 }
 
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): string {
+  const enums = ctx.inConst ? constEnumTest(e, ctx) : undefined;
+  if (enums) return `${enums.negated ? "!" : ""}matches!(${emitExpr(enums.value, ctx)}, ${emitExpr(enums.member, ctx)})`;
   if (e.op === "??") return emitPatternDefault(e, ctx) ?? emitCoalesce(e.left, e.right, ctx);
   if (e.op === "&&" || e.op === "||") {
     const test = tagBranches(e, ctx);

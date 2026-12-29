@@ -15,14 +15,14 @@ import { fail, type Ctx, type FnSig } from "./context.js";
 import { ATOM, emitExpr, emitOwned, inferType, rustStringLiteral, UNARY, wrap } from "./expr.js";
 import { requireBound } from "./generics.js";
 import { containsTrait, I32, isCopy, isDisplay, isInt, isKnown, isNumeric, isString, renderType, resolveType, STRING, ty, UNIT, type Ty } from "./types.js";
-import { COPIES, emitCopy, emitFillRange } from "./arrayCopies.js";
+import { COPIES, emitCopy, emitCopyWithin, emitFillRange } from "./arrayCopies.js";
 import { emitTextSearch } from "./textSearch.js";
 import { emitTextMethod } from "./textMethods.js";
 import { varOf } from "./unions.js";
 
-const ARRAY = new Set(["indexOf", "lastIndexOf", "at", "shift", "unshift", "splice", "reverse", "toReversed", "fill"]);
+const ARRAY = new Set(["indexOf", "lastIndexOf", "at", "shift", "unshift", "splice", "reverse", "toReversed", "fill", "copyWithin"]);
 const TEXT = new Set(["indexOf", "lastIndexOf", "at"]);
-const UNKNOWN_ARRAY = new Set(["copyWithin", "entries", "keys", "toString", "toLocaleString"]);
+const UNKNOWN_ARRAY = new Set(["entries", "keys", "toString", "toLocaleString"]);
 const UNKNOWN_TEXT = new Set(["localeCompare", "normalize", "substr", "search"]);
 
 const isPlace = (e: Expr): boolean => ["Identifier", "ThisExpr", "MemberExpr", "IndexExpr"].includes(e.kind);
@@ -184,6 +184,9 @@ function member(e: CallExpr, c: MemberExpr, recv: string, t: Ty, ctx: Ctx): stri
       const values = e.args.map(a => emitOwned(a, ctx, item));
       return values.length === 1 ? `${recv}.insert(0, ${values[0]})` : `drop(${recv}.splice(0..0, [${values.join(", ")}]))`;
     }
+    case "copyWithin":
+      if (!discarded) fail("copyWithin modifies the array: its result is the same array", e.pos, "call it in a statement, then read the array");
+      return emitCopyWithin(e, recv, item, ctx);
     case "toReversed":
       if (containsTrait(item)) fail("cannot copy a trait object out of an array", c.pos);
       requireBound(item, "Clone", ctx);

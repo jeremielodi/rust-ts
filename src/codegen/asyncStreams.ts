@@ -17,6 +17,8 @@ import type { Comment, FnDecl, ForOfStmt, YieldStmt } from "../ast.js";
 import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { checkFieldValue, emitOwned, inferType, usesName } from "./expr.js";
 import { declareParam, emitBody, Out } from "./stmt.js";
+import { closingGenerator, closingRuntime, isClosable, usesClosing } from "./generatorClose.js";
+import { leavesEarly } from "./iterables.js";
 import { emitMachine, generatorRuntime } from "./generators.js";
 import { beginBounds, boundSet, genericList } from "./generics.js";
 import { checkGeneratorReceiver } from "./iterables.js";
@@ -64,7 +66,8 @@ export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefi
       out.lines[header] = out.lines[header]!.replace(/(fn (?:r#)?\w+)\(/, `$1${genericList(fn.typeParams, true, ctx.inferredBounds.get(sig))}(`);
     });
   }
-  if (sync && !fn.typeParams?.length && emitMachine(fn, sig, ctx, out)) {
+  const closable = isClosable(fn, ctx);
+  if (sync && !closable && !fn.typeParams?.length && emitMachine(fn, sig, ctx, out)) {
     out.lines[header] = out.lines[header]!.replace(/\bmut /g, "");
     out.dedent();
     out.line("}");
@@ -77,7 +80,7 @@ export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefi
   out.line();
   emitBody(fn.body, UNIT, fn.name, fn.pos, out, ctx, sig.params);
   // A generator that never yields gives no value: its closure ignores the yielder.
-  out.lines[start] = `    ${sync ? "RustTsGenerator::coroutine" : "RustTsStream::new"}(move |${ctx.yielded ? YIELDER : "_"}| async move {`;
+  out.lines[start] = `    ${sync ? "RustTsGenerator" : "RustTsStream"}::${closable ? "closable" : sync ? "coroutine" : "new"}(move |${ctx.yielded ? YIELDER : "_"}| async move {`;
   out.line("})");
   out.dedent();
   out.line("}");
@@ -94,14 +97,14 @@ export function emitYield(s: YieldStmt, ctx: Ctx): string {
   if (!item) return fail("yield is only allowed in an async generator", s.pos, HINT);
   checkFieldValue(s.value, item, "the yielded value", ctx);
   ctx.yielded = true;
-  return `${YIELDER}.send(${emitOwned(s.value, ctx, item)}).await;`;
+  return `${YIELDER}.send(${emitOwned(s.value, ctx, item)}).await`;
 }
 
 /**
  * `for await (const x of stream)`: the line that takes the stream, and the loop header.
  * Undefined for the loops of stmt.ts; a plain for...of over a stream is refused.
  */
-export function streamLoop(s: ForOfStmt, ctx: Ctx): { before: string; header: string } | undefined {
+export function streamLoop(s: ForOfStmt, ctx: Ctx): { before: string; header: string; closes?: string } | undefined {
   const t = inferType(s.iterable, ctx);
   if (!s.await) {
     if (t.name === STREAM) fail("the values of an async generator arrive one by one", s.pos, "for await (const x of stream) { ... }");
@@ -117,14 +120,15 @@ export function streamLoop(s: ForOfStmt, ctx: Ctx): { before: string; header: st
   const body = s.body.kind === "Block" ? s.body : { kind: "Block" as const, body: [s.body], pos: s.pos };
   const binding = !usesName(body, s.name) ? "_" : (ctx.mutated.has(s) ? "mut " : "") + rn;
   ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable });
-  return { before, header: `while let Some(${binding}) = ${stream}.next().await` };
+  return { before, header: `while let Some(${binding}) = ${stream}.next().await`, ...(ctx.closing.used && leavesEarly(s.body) && { closes: stream }) };
 }
 
 /** The runtime module: the stream of an async generator. */
 export function streamRuntime(rust: string): string | undefined {
   const sync = /\bRustTsGenerator\b/.test(rust);
-  if (!/\bRustTsStream\b|RustTsGenerator::coroutine/.test(rust)) return sync ? generatorRuntime(false, rust) : undefined;
-  return `use std::future::Future;
+  const closes = usesClosing(rust);
+  if (!closes && !/\bRustTsStream\b|RustTsGenerator::coroutine/.test(rust)) return sync ? generatorRuntime(false, rust) : undefined;
+  const code = `use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -198,5 +202,7 @@ impl Future for Handover {
             Poll::Pending
         }
     }
-}` + (sync ? generatorRuntime(true, rust) : "");
+}`;
+  if (closes) return closingRuntime(code) + (sync ? closingGenerator(/\bRustTsLoop\b|\bRustTsClose\b/.test(rust)) : "");
+  return code + (sync ? generatorRuntime(true, rust) : "");
 }

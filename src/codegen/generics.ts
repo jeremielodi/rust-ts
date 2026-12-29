@@ -1,6 +1,8 @@
 import type { Expr, TypeNode, TypeParam } from "../ast.js";
 import { fail, type Ctx, type FieldInfo, type FnSig, type MethodInfo } from "./context.js";
 import { isKnown, renderType, resolveType, ty, UNKNOWN, type Ty } from "./types.js";
+import { enterOperator, isOperatorBound, operatorOf } from "./operatorBounds.js";
+import { registerOperator } from "./operatorInterfaces.js";
 import { boundText, boundTypes, checkBoundArgs, inferFromBounds } from "./boundArgs.js";
 import { applyBlankets } from "./blankets.js";
 import { resolveSize } from "./constGenerics.js";
@@ -28,6 +30,11 @@ export function enterGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
     const methods = new Map<string, MethodInfo>();
     const resolved = boundTypes(p, ctx);
     for (const bound of p.bounds ?? []) {
+      if (isOperatorBound(bound, ctx) && resolved?.has(bound)) {
+        const operator = resolved.get(bound)!;
+        methods.set(bound[0]!.toLowerCase() + bound.slice(1), enterOperator(info, operator, registerOperator));
+        continue;
+      }
       const trait = ctx.types.get(bound);
       if (!trait?.isTrait) fail("expected a method interface for bound " + bound, p.pos);
       const args = resolved?.get(bound);
@@ -154,7 +161,7 @@ export function fieldType(receiver: Ty, field: string, ctx: Ctx): Ty {
 
 export function implementedType(receiver: Ty, name: string, ctx: Ctx): Ty | undefined {
   if (receiver.trait && receiver.name === name) return receiver;
-  const declared = ctx.types.get(receiver.name)?.implementedTypes?.get(name);
+  const declared = ctx.types.get(receiver.name)?.implementedTypes?.get(name) ?? operatorOf(ctx.types.get(receiver.name), name);
   return declared && substitute(declared, receiverBindings(receiver, ctx));
 }
 

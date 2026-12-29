@@ -6,7 +6,8 @@
 import type { CallExpr, ClassDecl, Expr, Program, TypeRef } from "../ast.js";
 import { fail, type Ctx, type TypeInfo } from "./context.js";
 import { emitArgs, inferType, wrap, ATOM } from "./expr.js";
-import { genericList, methodSig } from "./generics.js";
+import { enterGenerics, genericList, leaveGenerics, methodSig } from "./generics.js";
+import { implementOperator } from "./operatorBounds.js";
 import type { Out } from "./stmt.js";
 import { isCopy, isNumeric, isString, renderType, type Ty } from "./types.js";
 
@@ -31,6 +32,11 @@ export function takeAssignInterfaces(s: ClassDecl, own: Set<string>): void {
   s.implements = s.implements.filter(ref => !refs.includes(ref));
 }
 
+/** `T extends AddAssign<T>`: the calls on a value of type T become operators. */
+export function registerAssign(info: TypeInfo, method: string, trait: string): void {
+  assigns.set(info, new Map([...assigns.get(info) ?? [], [method, trait]]));
+}
+
 export function discoverAssigns(program: Program, ctx: Ctx): void {
   for (const s of program.body) {
     const refs = s.kind === "ClassDecl" ? taken.get(s) : undefined;
@@ -39,11 +45,14 @@ export function discoverAssigns(program: Program, ctx: Ctx): void {
     for (const ref of refs) if (info.methods.get(methodOf(ref.name))!.ret.name !== "()")
       fail(`${methodOf(ref.name)}() returns nothing`, ref.pos, `${methodOf(ref.name)}(rhs: ${s.name}): void`);
     assigns.set(info, new Map(refs.map(ref => [methodOf(ref.name), ref.name])));
+    enterGenerics(s.typeParams, ctx);
+    for (const ref of refs) implementOperator(info, ref.name, ref.args, ctx);
+    leaveGenerics(s.typeParams, ctx);
   }
 }
 
 /** The operand as the method takes it, once the ownership pass has chosen how. */
-function operand(info: TypeInfo, method: string, ctx: Ctx): string | undefined {
+export function assignOperand(info: TypeInfo, method: string, ctx: Ctx): string | undefined {
   const sig = info.methods.get(method)!;
   const p = sig.params[0]!;
   if (sig.receiver !== "mut" || p.input || p.mode === "mut") return undefined;
@@ -53,7 +62,7 @@ function operand(info: TypeInfo, method: string, ctx: Ctx): string | undefined {
 
 export function emitAssignImpls(info: TypeInfo, target: string, out: Out, ctx: Ctx): void {
   for (const [method, trait] of assigns.get(info) ?? []) {
-    const type = operand(info, method, ctx);
+    const type = assignOperand(info, method, ctx);
     if (!type) continue;
     const name = method.replace(/[A-Z]/g, c => "_" + c.toLowerCase());
     out.line();
@@ -77,7 +86,7 @@ export function emitAssignCall(e: CallExpr, t: Ty, ctx: Ctx): string | undefined
   const c = e.callee;
   if (!info || c.kind !== "MemberExpr" || ctx.discarded !== e || c.object.kind === "ThisExpr" || e.args.length !== 1) return undefined;
   const trait = assigns.get(info)?.get(c.property);
-  if (!trait || !operand(info, c.property, ctx)) return undefined;
+  if (!trait || !assignOperand(info, c.property, ctx)) return undefined;
   const v = c.object.kind === "Identifier" ? ctx.lookup(c.object.name) : undefined;
   // A constant keeps the message of the method call.
   if (c.object.kind !== "Identifier" || !v?.mutable) return undefined;
