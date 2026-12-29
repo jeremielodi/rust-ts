@@ -51,7 +51,7 @@ native("computes a set value before taking the lock, for Mutex and RwLock", () =
     l.set(l.get() + "b");
     console.log(m.get(), l.get());
   `);
-  expect(r.rust).toContain("let value = *m.lock().unwrap() + 1;\n        *m.lock().unwrap() = value;");
+  expect(r.rust).toContain("let value = { let snapshot = *m.lock().unwrap(); snapshot } + 1;\n        *m.lock().unwrap() = value;");
   expect(r).toMatchObject({ warnings: "", code: 0, stdout: "2 ab\n" });
 });
 

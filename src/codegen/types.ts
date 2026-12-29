@@ -15,6 +15,7 @@ import { SQL_VALUE } from "../sqlUnion.js";
 
 /** Structured Rust type: `i32`, `String`, `Vec<i32>`, `Option<String>`, `Point`, `()`, `_` (unknown). */
 export interface Ty {
+  typedBytes?: boolean;
   name: string;
   args: Ty[];
   trait?: boolean;
@@ -45,6 +46,7 @@ export const F64 = ty("f64");
 export const BOOL = ty("bool");
 export const STRING = ty("String");
 export const BYTES = ty("Vec", ty("u8"));
+export const UINT8_ARRAY: Ty = { ...BYTES, typedBytes: true };
 export const RESPONSE = ty("crate::RustTsFetchResponse");
 /** The handle of setTimeout / setInterval (timers.ts): a number, Copy. */
 export const TIMER = ty("crate::RustTsTimer");
@@ -107,6 +109,7 @@ export function isDisplay(t: Ty): boolean {
  * `userTypes` holds the file's interfaces/classes, so unknown types can be reported.
  */
 type UserTypes = ReadonlyMap<string, {
+  derive?: import("../ast.js").DeriveOptions;
   nativeType?: Ty;
   isTrait: boolean;
   enumInfo?: unknown;
@@ -185,6 +188,48 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
   if (name.startsWith("express:"))
     throw new CompileError(`the Express ${name.slice(8)} type can only annotate a route handler parameter`, pos,
       "(req: Request, res: Response) => { ... }");
+  if ((name === "Arena" || name === "StaticRef") && !userTypes.has(name)) {
+    if (args.length !== 1) throw new CompileError(name + " requires one type argument", pos);
+    const item = resolveType(args[0]!, userTypes);
+    if (!isCopy(item)) throw new CompileError(name + " requires Copy elements", pos);
+    return ty(name === "Arena" ? "RustTsArena" : "$StaticRef", item);
+  }
+  if (name === "Volatile" && !userTypes.has(name)) {
+    if (args.length !== 1) throw new CompileError("expected Volatile<T>", pos);
+    const inner = resolveType(args[0]!, userTypes);
+    if (!/^[iu](8|16|32|64)$/.test(inner.name)) throw new CompileError("Volatile requires a fixed-width integer up to 64 bits", pos);
+    return ty("$Volatile", inner);
+  }
+  if (name === "f32x4" && !userTypes.has(name)) {
+    if (args.length) throw new CompileError("f32x4 takes no type arguments", pos);
+    return ty("wide::f32x4");
+  }
+  if (["TcpListener", "TcpStream", "UdpSocket"].includes(name) && !userTypes.has(name)) {
+    if (args.length) throw new CompileError(name + " takes no type arguments", pos);
+    return ty("std::net::" + name);
+  }
+  if ((name === "ReadOnlyFile" || name === "MappedBytes") && !userTypes.has(name)) {
+    if (args.length) throw new CompileError(name + " takes no type arguments", pos);
+    return ty(name === "ReadOnlyFile" ? "std::fs::File" : "memmap2::Mmap");
+  }
+  if (name === "ProcessOutput" && !userTypes.has(name)) {
+    if (args.length) throw new CompileError("ProcessOutput takes no type arguments", pos);
+    return ty("RustTsProcessOutput");
+  }
+  if (name === "CString" && !userTypes.has(name)) {
+    if (args.length) throw new CompileError("CString takes no type arguments", pos);
+    return ty("std::ffi::CString");
+  }
+  if ((name === "Ptr" || name === "MutPtr") && !userTypes.has(name)) {
+    if (args.length !== 1) throw new CompileError("expected " + name + "<T>", pos);
+    return ty("$" + name, resolveType(args[0]!, userTypes));
+  }
+  if (name === "Uint8Array" && !userTypes.has(name)) {
+    if (args.length) throw new CompileError("Uint8Array takes no type arguments", pos);
+    return UINT8_ARRAY;
+  }
+  if (name === "DataView" && !userTypes.has(name))
+    throw new CompileError("DataView is a local borrow", pos, "pass a Uint8Array and construct the view in the function");
   if (name === "Buffer" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("Buffer takes no type arguments", pos);
     return BYTES;
@@ -269,6 +314,8 @@ export const enumTy = (name: string): Ty => ({ name, args: [], enum: true });
 
 export function checkHashable(t: Ty, pos: number, collection: string, userTypes: UserTypes): void {
   if (isHashable(t)) return;
+  const names = userTypes.get(t.name)?.derive?.names;
+  if (names?.includes("Hash") && (names.includes("Eq") || names.includes("Ord"))) return;
   const standard = userTypes.get(t.name)?.standard;
   if (standard?.equality) {
     standard.keyPos ??= pos;
@@ -320,6 +367,10 @@ export function traitPath(t: Ty, uses?: Set<string>, implementation = false): st
 
 /** Renders a type as Rust. Records the required imports in `uses`. */
 export function renderType(t: Ty, uses?: Set<string>): string {
+  if (t.name === "$StaticRef") return "&'static " + renderType(t.args[0]!, uses);
+  if (t.name === "$Volatile") return "*mut " + t.args[0]!.name;
+  if (t.name === "$Ptr" || t.name === "$MutPtr")
+    return (t.name === "$Ptr" ? "*const " : "*mut ") + renderType(t.args[0]!, uses);
   if (t.name === "Fn") {
     const args = t.args.slice(0, -1).map(a => isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : "&" + renderType(a, uses));
     return "impl Fn(" + args.join(", ") + ") -> " + renderType(t.args.at(-1)!, uses);
@@ -352,6 +403,10 @@ export function renderType(t: Ty, uses?: Set<string>): string {
 }
 
 export function isCopy(t: Ty): boolean {
+  if (t.name === "$StaticRef") return true;
+  if (t.name === "$Volatile") return true;
+  if (t.name === "wide::f32x4") return true;
+  if (t.name === "$Ptr" || t.name === "$MutPtr") return true;
   return !!t.enum || isNumeric(t) || ["bool", "()", "_", TIMER.name, DATE.name, DURATION.name, UUID.name].includes(t.name) ||
     (["Option", "Result", "Tuple"].includes(t.name) && t.args.every(isCopy));
 }

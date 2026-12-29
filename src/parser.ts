@@ -7,6 +7,8 @@ import type {
   LetDecl, Literal, MatchArm, MatchExpr, MethodDecl, ObjectExpr, ObjectSpreadExpr, Param, Pattern, Program, Stmt, TypeNode,
 } from "./ast.js";
 import { CompileError } from "./diagnostics.js";
+import { readDerives } from "./derives.js";
+import { readLayout } from "./layout.js";
 import { SourceComments } from "./sourceComments.js";
 import { syntaxError } from "./oxcDiagnostics.js";
 import { lowerOptionalChain } from "./optionalChain.js";
@@ -476,6 +478,28 @@ class Lowering {
     if (comments) stmt.comments = comments;
     const doc = comments?.at(-1);
     if (doc?.text.startsWith("/**") && !doc.blankAfter) {
+      readLayout(doc.text, stmt);
+      readDerives(doc.text, stmt);
+      if (/(?:^|\s)@(extern|link)\b/.test(doc.text)) {
+        const abi = [...doc.text.matchAll(/\s@extern\b/g)];
+        const links = [...doc.text.matchAll(/\s@link\b/g)];
+        if (stmt.kind !== "FnDecl" || abi.length !== 1 || !/\s@extern\(\s*(["'])C\1\s*\)/.test(doc.text))
+          fail(s, 'C functions require @extern("C")');
+        if (!stmt.cAbi) {
+          if (!stmt.exported) fail(s, "@extern requires declare function or export function");
+          stmt.cAbi = "export";
+        }
+        if (links.length) {
+          const lib = /\s@link\(\s*(["'])([A-Za-z0-9_][A-Za-z0-9_.-]*)\1\s*\)/.exec(doc.text);
+          if (!lib || links.length !== 1 || stmt.cAbi !== "import") fail(s, "expected one @link with a library name on a C declaration");
+          stmt.link = lib[2]!;
+        }
+      }
+      // The @const of JSDoc on a variable says nothing new.
+      if (/(?:^|\n)\s*(?:\/\*\*|\*)?\s*@const\b/.test(doc.text) && stmt.kind !== "LetDecl") {
+        if (stmt.kind !== "FnDecl") fail(s, "@const requires a function");
+        stmt.constant = true;
+      }
       for (const tag of doc.text.matchAll(/(?:^|\n)\s*(?:\/\*\*|\*)?\s*@blanket\b(?:[ \t]+([\w$]+))?/g)) {
         if (stmt.kind !== "FnDecl" || !tag[1]) fail(s, "@blanket requires a target trait and a generic function");
         if (stmt.blanket) fail(s, "duplicate @blanket annotation");
@@ -496,6 +520,9 @@ class Lowering {
         param.lends = true;
       }
     }
+    if (stmt.kind === "FnDecl" && stmt.cAbi === "import" &&
+        (!doc?.text.startsWith("/**") || doc.blankAfter || !/\s@extern\b/.test(doc.text)))
+      fail(s, 'declare function requires @extern("C")');
     return stmt;
   }
 
@@ -535,6 +562,11 @@ class Lowering {
             value.type === "TSDeclareFunction")
           fail(s, "export default is supported for values yet", "declare it, then export it by name: export class UsersController { ... }");
         return { kind: "LetDecl", name: "default", type: undefined, init: this.expr(value as O.Expression), mutable: false, exported: true, pos };
+      }
+      case "TSDeclareFunction": {
+        if (!s.declare || !s.id || !s.returnType || s.typeParameters) fail(s, "expected declare function with explicit return type");
+        return { kind: "FnDecl", name: s.id.name, ...signature(s), cAbi: "import",
+          body: { kind: "Block", body: [], pos }, exported: false, pos };
       }
       case "FunctionDeclaration": {
         if (!s.id || !s.body || s.declare) return unsupported(s);

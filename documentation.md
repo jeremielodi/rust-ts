@@ -299,7 +299,7 @@ Output:
 
 *Native only.*
 
-Half of a surrogate pair, which a Rust string cannot hold, becomes `�`. Available methods include `split`, `slice`, `trim`, `toUpperCase`, `toLowerCase`, `startsWith`, `endsWith`, `includes`, `charAt`, `at`, `repeat`, `indexOf`, `lastIndexOf`, and `replace`, `replaceAll`, `match` and `search` with a regular expression. `replace` with a plain text pattern does not compile yet: write `text.replace(/a/, "b")`.
+Half of a surrogate pair, which a Rust string cannot hold, becomes `�`. Available methods include `split`, `slice`, `trim`, `toUpperCase`, `toLowerCase`, `startsWith`, `endsWith`, `includes`, `charAt`, `at`, `repeat`, `padStart`, `padEnd`, `trimStart`, `trimEnd`, `indexOf`, `lastIndexOf`, and `replace` and `replaceAll` with a text or a regular expression, `match` and `search` with a regular expression. As in JavaScript, `replace` changes the first match of a text, and `$&` in the replacement is the text that was found.
 
 ## 4. Functions and control flow
 
@@ -1346,9 +1346,9 @@ LYON unknown nobody
 
 *Node.js: same output.*
 
-- Tests narrow local variables as in TypeScript: `x !== undefined`, `if (x)`, `!x`, `x && ...`, and an early `return`.
+- Tests narrow local variables and fields as in TypeScript: `x !== undefined`, `if (x)`, `!x`, `x && ...`, a ternary, and an early `return`. After `if (!req.user) return;`, `req.user.id` reads the value.
 - Truthiness follows JavaScript: `0`, NaN and `""` are false. `name || "anonymous"` replaces an empty name, `name ?? "anonymous"` does not.
-- Fields are not narrowed: copy the field to a constant first (`const user = req.user;`).
+- When a field changes after the test, the reads before the change use a copy of its value. The reads after it see an optional value again: copy the new value to a constant first. A field is not narrowed inside an arrow function, as in TypeScript.
 - `T | null` and `x ??= value` are not supported.
 
 ### Result and Option
@@ -2183,6 +2183,21 @@ A generator runs only when the loop asks for a value. `yield*`, the value of a `
 | Environment | `process.env`, `dotenv.config()`, `import "dotenv/config"` | [settings.ts](examples/env/settings.ts) |
 | Files | `readFile` from `node:fs/promises`, as text or `Buffer` | [words.ts](examples/cli/words.ts) |
 | Binary data | `Buffer.from`, `byteLength`, `toString` in UTF-8 and hexadecimal | [bytes.ts](examples/cli/bytes.ts) |
+| Read-only files and memory maps | Native `openReadOnly(path)`, `size()` and borrowed `descriptor()` (Unix fd or Windows HANDLE). Use `using` for cleanup. Inside a documented unsafe block, `mapReadOnly()` exposes `byteLength()` and checked `byteAt(index)`. Keep the file unchanged for the entire mapping lifetime. Open, mapping and bounds errors panic. | [mappedFiles.ts](examples/mappedFiles.ts) |
+| Allocation control | Standalone system or counting allocator, fixed-capacity `Arena<T>` with reusable indices, permanent `leakStatic<T>` references for Copy values, and a fixed `@noStd` bump heap with up to 64-byte alignment and no individual reclamation. `--allocations` lists potential sites in generated Rust. | [allocations.ts](examples/allocations.ts), [embeddedHeap.ts](examples/embeddedHeap.ts) |
+| Bare-metal targets | A standalone synchronous `@noStd` module with `@entry`, optional `@panicHandler`, exported `@interrupt` hooks and documented unsafe `Volatile<T>` reads and writes. Cross-build with `--target thumbv7em-none-eabi` or `--target riscv32imac-unknown-none-elf`. Supply board startup, memory layout and interrupt dispatch separately. | [embedded.ts](examples/embedded.ts) |
+| SIMD and assembly | Portable `f32x4` with `wide`, four lanes, add, subtract and multiply. The `rust:std/arch/x86_64` import exposes SSE operations. On x86-64, `asmU32` accepts literal add, sub and xor instructions. All require a documented unsafe block. | [simd.ts](examples/simd.ts) |
+| Blocking sockets | Native `std::net` TCP listen, connect, accept, exact reads and full writes. UDP datagrams with optional sender address. Use `using` to close resources. Read timeouts and I/O errors panic. | [nativeSockets.ts](examples/nativeSockets.ts) |
+| libc | Documented unsafe calls to `libc.getpid()` and `libc.isatty(0/1/2)` for open standard streams. | [libc.ts](examples/libc.ts) |
+| Signal waits | `await waitForSignal("SIGINT", 5000)` returns true on delivery and false on timeout. Also supports `SIGBREAK` on Windows and `SIGTERM` on Unix. Tokio retains Unix signal handlers after timeout. | [signals.ts](examples/signals.ts) |
+| Child processes | `runProcess(program, args?, input?)` runs an executable synchronously with UTF-8 stdin and buffered stdout and stderr. Check `status`, `ok` and `error`. No timeout or streaming API. | [processes.ts](examples/processes.ts) |
+| C strings and callbacks | `new CString(text)` owns a UTF-8 buffer. Keep it alive while using `asPtr()`. `CStr.read(ptr)` copies valid NUL-terminated UTF-8. C callbacks require a named C export with a matching signature. `rust-ts bindgen file.h` translates simple prototypes without macro expansion or custom typedefs. | [cStrings.ts](examples/cStrings.ts), [cInterop.h](examples/cInterop.h) |
+| C ABI | `@extern("C")` on declared or exported functions, optional `@link("name")` on imports, numeric and raw pointer signatures. Imported calls require a documented unsafe block. Build standalone, declaration-only modules with `--cdylib` or `--staticlib`. | [cInterop.ts](examples/cInterop.ts) |
+| Raw pointers | Native standalone `unsafe(() => { ... })` with an immediately preceding `// SAFETY:` explanation. Named arrays support `ptrOf` and `mutPtrOf`. Use `nullPtr<T>()`, `nullMutPtr<T>()`, `isNull()`, element offsets and Copy reads or writes. Numeric `transmute` requires equal fixed widths. | [rawPointers.ts](examples/rawPointers.ts) |
+| Chosen derives | JSDoc `@derive(Eq, Hash, Ord, ...)` on data interfaces, classes, enums and unions, with the standard traits. Derive macros of `rust:serde`, `rust:thiserror` and `rust:clap` are imported by name, with `@serde(rename_all = "...")`, `@error("...")` and `@command(name = "...")`. | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts) |
+| Compile-time functions | JSDoc `@const` on a function gives a `const fn`. Module constants that call it are computed by rustc, fixed arrays included, and a `throw` it reaches stops the build. Numbers, booleans and `FixedArray` only. | [compileTime.ts](examples/compileTime.ts) |
+| Native layout | JSDoc `@repr("C")`, integer enum representations, `@packed` for Copy fields and `@align(n)`. Native-only `sizeOf<T>()` and `alignOf<T>()`. Local `new MaybeUninit<T>()` requires one write and one consuming read in a binding or return in the same straight-line block. | [memoryLayout.ts](examples/memoryLayout.ts) |
+| Binary packets | `Uint8Array` and local `DataView` slices over the original buffer. Signed and unsigned 8/16/32-bit integers and 32/64-bit floats in either byte order | [binaryData.ts](examples/binaryData.ts) |
 | JSON | `JSON.parse` into a declared type or `JsonValue`, `res.json` | [config.ts](examples/cli/config.ts) |
 | HTTP client | `fetch(url)`: GET, `status`, `ok`, `url`, `text()`, `json()` | [fetch.ts](examples/cli/fetch.ts) |
 | System | `node:os`, `__dirname`, `import.meta.dirname` | [builtins.ts](examples/cli/builtins.ts) |
@@ -2744,7 +2759,9 @@ Captured values move into the thread, or are cloned if they are read again later
 |---|---|---|
 | `Mutex<T>` | `get`, `set`, `update`, `lock` | `Arc<Mutex<T>>` |
 | `RwLock<T>` | `get`, `set`, `update`, `read`, `write` | `Arc<RwLock<T>>` |
-| `AtomicI32`, `AtomicI64`, `AtomicUsize`, `AtomicBool` | `load`, `store`, `swap`, `compareExchange`; `fetchAdd`, `fetchSub`, `fetchMax`, `fetchMin` on integers | `Arc<Atomic...>`, sequentially consistent |
+| `AtomicI32`, `AtomicI64`, `AtomicUsize`, `AtomicBool` | `load`, `store`, `swap`, `compareExchange` and integer fetch operations | `Arc<Atomic...>`, default `SeqCst` with explicit ordering literals |
+| `SpinLock<T>` | `get`, `set`, `update`, `lock` for short critical sections | `Arc<spin::Mutex<T>>` |
+| `UnsafeCell<T>` | Thread-local Copy values with `read` and `write` inside a documented unsafe block | `core::cell::UnsafeCell<T>` |
 | `channel<T>()` | `send`, `close`; `recv`, `tryRecv`, `for...of` | `mpsc::channel` |
 
 ```typescript
@@ -2766,7 +2783,7 @@ Output:
 
 *Native only.*
 
-Locks, atomics and channels cannot be fields of an object yet. See [threads.ts](examples/threads.ts) and [channels.ts](examples/channels.ts).
+Locks and atomics can be direct fields. Channel endpoints and thread handles remain local. See [atomicOrders.ts](examples/atomicOrders.ts). Loads and failed comparisons accept Relaxed, Acquire and SeqCst. Stores accept Relaxed, Release and SeqCst. Read-modify-write operations also accept AcqRel. `atomicFence(order)` excludes Relaxed. An omitted failure order follows the success order with Release reduced to Relaxed and AcqRel to Acquire.
 
 ### Shared ownership
 
@@ -3588,12 +3605,12 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 
 | Area | Missing |
 |---|---|
-| Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`), narrowing of fields |
-| Arrays and strings | `flat`, `flatMap` on arrays, `findLast`, `reduceRight`, `toSorted`, `toSpliced`, `with`, `entries`, `charCodeAt`, `localeCompare`, `normalize`, `substring`, `padStart`, `replace` with a plain text pattern, `forEach` on a `Map` |
+| Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`) |
+| Arrays and strings | `flat`, `flatMap` on arrays, `findLast`, `reduceRight`, `toSorted`, `toSpliced`, `with`, `entries`, `charCodeAt`, `localeCompare`, `normalize`, `substring`, `forEach` on a `Map` |
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled`, `await using` |
-| Traits | trait objects with generic methods, derives and macros chosen in the source |
-| Systems programming | typed byte views (`Uint8Array`, `DataView`), memory layout, `unsafe` and raw pointers, C interoperability, processes and raw sockets, SIMD, `no_std`, custom allocators, relaxed atomics |
+| Traits and macros | trait objects with generic methods, derive macros of other crates, `macro_rules!` |
+| Systems programming | standalone `ArrayBuffer`, BigInt views, escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |
 
 The [roadmap](next_steps.md) follows each of these points.
 
@@ -3605,11 +3622,12 @@ The [roadmap](next_steps.md) follows each of these points.
 | Closures | [4](#4-functions-and-control-flow) | [iterators.ts](examples/iterators.ts) |
 | Views and borrowed returns | [5](#5-ownership-borrowing-and-mutation) | [views.ts](examples/views.ts), [borrowedReturns.ts](examples/borrowedReturns.ts) |
 | Array methods, spreads | [6](#6-arrays-and-collections) | [arrayMethods.ts](examples/arrayMethods.ts), [arraySpread.ts](examples/arraySpread.ts) |
+| String methods | [3](#3-types-and-arithmetic) | [textMethods.ts](examples/textMethods.ts) |
 | Lazy iterators | [6](#6-arrays-and-collections) | [lazyIterators.ts](examples/lazyIterators.ts) |
 | Records | [6](#6-arrays-and-collections) | [records.ts](examples/records.ts) |
 | Destructuring, object rest | [6](#6-arrays-and-collections), [7](#7-objects-interfaces-classes-and-generics) | [destructuring.ts](examples/destructuring.ts), [restProperties.ts](examples/restProperties.ts) |
 | Generics | [7](#7-objects-interfaces-classes-and-generics) | [genericMethods.ts](examples/genericMethods.ts), [genericTraits.ts](examples/genericTraits.ts), [multipleBounds.ts](examples/multipleBounds.ts) |
-| Optional values | [8](#8-optional-values-and-errors) | [optional.ts](examples/optional.ts), [optionalChain.ts](examples/optionalChain.ts), [truthiness.ts](examples/truthiness.ts) |
+| Optional values | [8](#8-optional-values-and-errors) | [optional.ts](examples/optional.ts), [optionalChain.ts](examples/optionalChain.ts), [truthiness.ts](examples/truthiness.ts), [optionalFields.ts](examples/optionalFields.ts) |
 | Option and Result | [8](#8-optional-values-and-errors) | [optionResult.ts](examples/optionResult.ts) |
 | Pattern matching | [9](#9-pattern-matching) | [matchGuards.ts](examples/matchGuards.ts), [matchLists.ts](examples/matchLists.ts), [likePatterns.ts](examples/likePatterns.ts), [unionPatterns.ts](examples/unionPatterns.ts) |
 | Union narrowing | [9](#9-pattern-matching) | [unionGuards.ts](examples/unionGuards.ts), [unionUpdates.ts](examples/unionUpdates.ts) |
@@ -3619,4 +3637,5 @@ The [roadmap](next_steps.md) follows each of these points.
 | Resources | [16](#16-resource-management) | [dispose.ts](examples/dispose.ts) |
 | Operators, iterators, generators | [17](#17-advanced-abstractions) | [operators.ts](examples/operators.ts), [classIterators.ts](examples/classIterators.ts), [generators.ts](examples/generators.ts) |
 | Traits | [17](#17-advanced-abstractions) | [defaultMethods.ts](examples/defaultMethods.ts), [blankets.ts](examples/blankets.ts), [associatedBounds.ts](examples/associatedBounds.ts), [projections.ts](examples/projections.ts), [lending.ts](examples/lending.ts), [kinds.ts](examples/kinds.ts) |
+| Derives, compile-time functions | [12](#12-standard-apis-and-nodejs-compatibility) | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts), [compileTime.ts](examples/compileTime.ts) |
 | Contracts, WebAssembly | [18](#18-contracts-tests-and-webassembly) | [contracts.ts](examples/contracts.ts), [wasm.ts](examples/wasm.ts) |

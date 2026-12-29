@@ -16,6 +16,8 @@ export interface Comment {
 }
 
 /** Comments written before a node (and trailing comments of the code before it). */
+export interface Layout { repr?: string; align?: number; packed?: boolean }
+
 export interface Commented {
   comments?: Comment[];
   /** Comments placed after the node, on its last line (`x: int; // note`). */
@@ -410,6 +412,7 @@ export interface ImportDecl extends Commented {
 }
 
 export interface Program {
+  noStd?: boolean;
   namespaces?: { name: string; exported: boolean; pos: number; program: Program }[];
   imports?: ImportDecl[];
   /** `export { f } from "./a"`, `export * from "./a"` (reexports.ts). */
@@ -440,6 +443,10 @@ export interface TypeParam {
 }
 
 export interface FnDecl extends Commented {
+  /** `@const`: a Rust `const fn` (constFunctions.ts). */
+  constant?: boolean;
+  cAbi?: "import" | "export";
+  link?: string;
   /** Target trait of a generic @blanket function. */
   blanket?: string;
   async?: boolean;
@@ -532,7 +539,16 @@ export interface KindDecl extends Commented {
 }
 
 /** Fields only → struct; methods only → trait (decided during codegen). */
+export interface DeriveOptions {
+  names: string[];
+  error?: string;
+  rename?: string;
+  command?: string;
+}
+
 export interface InterfaceDecl extends Commented {
+  derive?: DeriveOptions;
+  layout?: Layout;
   abstractBase?: boolean;
   typeParams?: TypeParam[];
   kind: "InterfaceDecl";
@@ -553,6 +569,8 @@ export interface InterfaceDecl extends Commented {
 }
 
 export interface ClassDecl extends Commented {
+  derive?: DeriveOptions;
+  layout?: Layout;
   base?: string;
   typeParams?: TypeParam[];
   kind: "ClassDecl";
@@ -606,6 +624,8 @@ export interface ExprStmt extends Commented {
 
 /** `enum Color { Red, Green = 5 }` or `enum Mode { Fast = "fast" }` → Rust `enum`. */
 export interface EnumDecl extends Commented {
+  derive?: DeriveOptions;
+  layout?: Layout;
   kind: "EnumDecl";
   name: string;
   members: EnumMember[];
@@ -627,6 +647,8 @@ export interface EnumMember extends Commented {
  * Inline members become struct variants, named interfaces become tuple variants wrapping the struct.
  */
 export interface UnionDecl extends Commented {
+  derive?: DeriveOptions;
+  layout?: Layout;
   kind: "UnionDecl";
   name: string;
   members: UnionMember[];

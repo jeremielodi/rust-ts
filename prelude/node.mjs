@@ -2,6 +2,8 @@
 // runs under Node.js and natively, with the same output.
 //   node --import tsx --import rust-ts/prelude/node.mjs app.ts
 
+import { spawnSync } from "node:child_process";
+
 // Ordered list patterns. Only the selected arm runs.
 const ANY = Symbol("_"), REST = Symbol("rest"), TEST = Symbol("test");
 // range(1, 9) and oneOf([1, 2]) without an arm: a part of a like pattern.
@@ -32,7 +34,52 @@ const patterns = {
     throw new Error("non-exhaustive match");
   },
 };
-for (const [name, value] of Object.entries(patterns)) {
+// JavaScript exposes length only. Reserving space must not create holes.
+function withCapacity(capacity) {
+  if (!Number.isInteger(capacity) || capacity < 0) throw new RangeError("invalid array capacity");
+  return [];
+}
+class MaybeUninit {
+  #state = "empty";
+  #value;
+  write(value) {
+    if (this.#state !== "empty") throw new Error("MaybeUninit already written");
+    this.#value = value;
+    this.#state = "ready";
+  }
+  assumeInit() {
+    if (this.#state !== "ready") throw new Error("MaybeUninit requires a fresh write");
+    this.#state = "consumed";
+    const value = this.#value;
+    this.#value = undefined;
+    return value;
+  }
+}
+function runProcess(program, args = [], input = "") {
+  try {
+    const out = spawnSync(program, args, { input, encoding: "utf8", shell: false, windowsHide: true, maxBuffer: Infinity });
+    if (out.error) throw out.error;
+    return { status: out.status ?? -1, ok: out.status === 0, stdout: out.stdout, stderr: out.stderr, error: "" };
+  } catch (err) {
+    return { status: -1, ok: false, stdout: "", stderr: "", error: err.message };
+  }
+}
+function waitForSignal(signal, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    if (signal !== "SIGINT" && signal !== (process.platform === "win32" ? "SIGBREAK" : "SIGTERM"))
+      return reject(new Error("unsupported signal " + signal));
+    function received() {
+      clearTimeout(timer);
+      resolve(true);
+    }
+    process.once(signal, received);
+    const timer = setTimeout(() => {
+      process.removeListener(signal, received);
+      resolve(false);
+    }, Math.max(0, timeoutMs));
+  });
+}
+for (const [name, value] of Object.entries({ ...patterns, withCapacity, MaybeUninit, runProcess, waitForSignal })) {
   if (!(name in globalThis)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 }
 

@@ -8,19 +8,19 @@ export const ATOMICS: Record<string, string> = { AtomicI32: "i32", AtomicI64: "i
 
 export const isAtomic = (t: Ty): boolean => Object.hasOwn(ATOMICS, t.name);
 
-/** Values shared or passed between threads, printed and stored nowhere else. */
+/** Synchronization primitives and the thread-local UnsafeCell. */
 export function isSyncType(t: Ty): boolean {
-  return t.name === "RwLock" || t.name === "Sender" || t.name === "Receiver" || isAtomic(t);
+  return ["RwLock", "SpinLock", "UnsafeCell", "Sender", "Receiver"].includes(t.name) || isAtomic(t);
 }
 
 /** Names of the types of this module. */
 export function isSyncName(name: string): boolean {
-  return name === "RwLock" || name === "Sender" || name === "Receiver" || Object.hasOwn(ATOMICS, name);
+  return isSyncType(ty(name));
 }
 
 /** The type written in the source: `RwLock<T>`, `Sender<T>`, `Receiver<T>` or an atomic. */
 export function resolveSyncType(name: string, args: Ty[], fail: (message: string) => never): Ty | undefined {
-  if (name === "RwLock" || name === "Sender" || name === "Receiver") {
+  if (["RwLock", "SpinLock", "UnsafeCell", "Sender", "Receiver"].includes(name)) {
     if (args.length !== 1) fail(`\`${name}\` expects 1 type argument(s), ${args.length} given`);
     return ty(name, args[0]!);
   }
@@ -33,6 +33,11 @@ export function resolveSyncType(name: string, args: Ty[], fail: (message: string
 
 export function renderSyncType(t: Ty, uses?: Set<string>): string | undefined {
   const inner = (): string => renderType(t.args[0] ?? ty("_"), uses);
+  if (t.name === "UnsafeCell") return `core::cell::UnsafeCell<${inner()}>`;
+  if (t.name === "SpinLock") {
+    uses?.add("use std::sync::Arc;");
+    return `Arc<spin::Mutex<${inner()}>>`;
+  }
   if (t.name === "RwLock") {
     uses?.add("use std::sync::Arc;");
     uses?.add("use std::sync::RwLock;");

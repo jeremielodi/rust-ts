@@ -1,13 +1,13 @@
 // P7-4: channels, RwLock and atomics, shared between threads like Mutex.
 //   const [tx, rx] = channel<int>()  → let (tx, rx) = mpsc::channel::<i32>();
 //   new RwLock(v)                    → Arc::new(RwLock::new(v))
-//   new AtomicI32(0)                 → Arc::new(AtomicI32::new(0)), SeqCst operations
+//   new AtomicI32(0)                 → Arc::new(AtomicI32::new(0)), SeqCst by default
 
 import type { CallExpr, ForOfStmt, MemberExpr, NewExpr } from "../ast.js";
 import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { checkFieldValue, emitExpr, emitOwned, inferType } from "./expr.js";
 import type { IterSource } from "./iteration.js";
-import { emitLocked, lockedSet } from "./threads.js";
+import { emitLocked, emitMutexCall, lockedSet } from "./threads.js";
 import { varOf } from "./unions.js";
 import { UNIT, UNKNOWN, containsTrait, isCopy, isKnown, isInt, renderType, resolveType, ty, type Ty } from "./types.js";
 import { requireBound } from "./generics.js";
@@ -18,28 +18,36 @@ export { isSyncType } from "./syncTypes.js";
 // ---------- creation ----------
 
 export function isSyncNew(e: NewExpr, ctx: Ctx): boolean {
-  return (e.className === "RwLock" || Object.hasOwn(ATOMICS, e.className)) && !ctx.types.has(e.className);
+  return (["RwLock", "SpinLock", "UnsafeCell"].includes(e.className) || Object.hasOwn(ATOMICS, e.className)) && !ctx.types.has(e.className);
 }
 
 export function syncNewType(e: NewExpr, ctx: Ctx): Ty {
-  if (e.className !== "RwLock") return ty(e.className);
-  if (e.typeArgs?.length === 1) return ty("RwLock", resolveType(e.typeArgs[0]!, ctx.types));
-  return ty("RwLock", e.args[0] ? inferType(e.args[0], ctx) : UNKNOWN);
+  if (Object.hasOwn(ATOMICS, e.className)) return ty(e.className);
+  if (e.typeArgs?.length === 1) return ty(e.className, resolveType(e.typeArgs[0]!, ctx.types));
+  return ty(e.className, e.args[0] ? inferType(e.args[0], ctx) : UNKNOWN);
 }
 
 /** `new RwLock(v)` → `Arc::new(RwLock::new(v))`; `new AtomicI32(0)` → `Arc::new(AtomicI32::new(0))`. */
 export function emitSyncNew(e: NewExpr, ctx: Ctx): string {
   const t = syncNewType(e, ctx);
-  const example = e.className === "RwLock" ? "new RwLock<int>(0)" : `new ${e.className}(${e.className === "AtomicBool" ? "false" : "0"})`;
-  if (e.className !== "RwLock" && e.typeArgs?.length) fail(`\`${e.className}\` takes no type arguments`, e.pos, example);
-  if (e.typeArgs && e.typeArgs.length > 1) fail("`RwLock` expects one type argument", e.pos, example);
+  const example = !isAtomic(t) ? `new ${e.className}<int>(0)` : `new ${e.className}(${e.className === "AtomicBool" ? "false" : "0"})`;
+  if (isAtomic(t) && e.typeArgs?.length) fail(`\`${e.className}\` takes no type arguments`, e.pos, example);
+  if (e.typeArgs && e.typeArgs.length > 1) fail(e.className + " expects one type argument", e.pos, example);
   if (e.args.length !== 1) fail(`\`new ${e.className}\` expects the initial value`, e.pos, example);
   const value = isAtomic(t) ? ty(ATOMICS[t.name]!) : t.args[0]!;
-  if (!isKnown(value)) fail("the type of this RwLock is unknown", e.pos, example);
+  if (!isKnown(value)) fail("the type of this " + e.className + " is unknown", e.pos, example);
   if (isSyncType(value) || value.name === "Mutex" || value.name === "JoinHandle")
     fail(`a ${e.className} cannot contain a lock, an atomic, a channel or a thread handle`, e.pos);
   checkFieldValue(e.args[0]!, value, `the value of the ${e.className}`, ctx);
   renderType(t, ctx.uses);
+  if (t.name === "UnsafeCell") {
+    if (!isCopy(value)) fail("UnsafeCell requires Copy values", e.pos);
+    return `core::cell::UnsafeCell::new(${emitOwned(e.args[0]!, ctx, value)})`;
+  }
+  if (t.name === "SpinLock") {
+    ctx.features.add("spin");
+    return `Arc::new(spin::Mutex::new(${emitOwned(e.args[0]!, ctx, value)}))`;
+  }
   return `Arc::new(${e.className}::new(${emitOwned(e.args[0]!, ctx, value)}))`;
 }
 
@@ -73,11 +81,12 @@ const ATOMIC_INT_METHODS = ["fetchAdd", "fetchSub", "fetchMax", "fetchMin"];
 
 export function syncMethodSig(e: CallExpr, c: MemberExpr, t: Ty, ctx: Ctx): FnSig | undefined {
   const inner = t.args[0] ?? UNKNOWN;
-  if (t.name === "RwLock") {
+  if (t.name === "UnsafeCell") return { params: [], ret: c.property === "read" ? inner : UNIT };
+  if (t.name === "RwLock" || t.name === "SpinLock") {
     switch (c.property) {
       case "get": return { params: [], ret: inner };
       case "set": case "update": return { params: [], ret: UNIT };
-      case "read": case "write": {
+      case "read": case "write": case "lock": {
         const arrow = e.args[0];
         if (arrow?.kind !== "ArrowExpr") return { params: [], ret: UNKNOWN };
         return { params: [], ret: lockedType(arrow, inner, ctx) };
@@ -122,6 +131,18 @@ function available(t: Ty): string {
 }
 
 export function emitSyncCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, ctx: Ctx): string {
+  if (t.name === "SpinLock") return emitMutexCall(e, c, recv, t, ctx);
+  if (t.name === "UnsafeCell") {
+    if (!ctx.unsafeBlock) fail("UnsafeCell access requires an explicit unsafe block", e.pos);
+    const inner = t.args[0]!;
+    if (!isCopy(inner)) fail("UnsafeCell requires Copy values", e.pos);
+    if (c.property === "read" && !e.args.length) return `core::ptr::read(${recv}.get())`;
+    if (c.property === "write" && e.args.length === 1) {
+      checkFieldValue(e.args[0]!, inner, "UnsafeCell.write", ctx);
+      return `core::ptr::write(${recv}.get(), ${emitOwned(e.args[0]!, ctx, inner)})`;
+    }
+    fail("expected UnsafeCell.read() or UnsafeCell.write(value)", e.pos);
+  }
   const unknown = (): never => fail(`\`${t.name}\` has no method \`${c.property}\``, c.pos, "available methods: " + available(t));
   const arity = (n: number, usage: string): void => {
     if (e.args.length !== n) fail(`\`${c.property}\` expects ${n} argument(s), ${e.args.length} given`, e.pos, usage);
@@ -133,7 +154,8 @@ export function emitSyncCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, ct
         arity(0, "lock.get()");
         if (containsTrait(inner)) fail("cannot copy a trait object out of a RwLock", c.pos);
         requireBound(inner, "Clone", ctx);
-        return isCopy(inner) ? `*${recv}.read().unwrap()` : `${recv}.read().unwrap().clone()`;
+        const snapshot = isCopy(inner) ? `*${recv}.read().unwrap()` : `${recv}.read().unwrap().clone()`;
+        return `{ let snapshot = ${snapshot}; snapshot }`;
       case "set": {
         arity(1, "lock.set(value)");
         if (ctx.discarded !== e) fail("`set` returns nothing", e.pos, "write it as a statement: lock.set(value);");
@@ -173,28 +195,49 @@ export function emitSyncCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, ct
     if (c.property === "tryRecv") { arity(0, "rx.tryRecv()"); return `${recv}.try_recv().ok()`; }
     return unknown();
   }
-  // Atomics: sequentially consistent, like a Mutex but without a lock.
+  // Omitted orders preserve the original sequentially consistent API.
   const value = ty(ATOMICS[t.name]!);
-  const order = "Ordering::SeqCst";
+  const cas = c.property === "compareExchange";
+  const base = cas ? 2 : c.property === "load" ? 0 : 1;
+  if (e.args.length < base || e.args.length > base + (cas ? 2 : 1))
+    fail("invalid argument count for " + c.property, e.pos);
+  const order = ordering(e.args[base], c.property);
+  const failure = cas ? ordering(e.args[3], "failure",
+    order === "Ordering::Release" ? "Ordering::Relaxed" : order === "Ordering::AcqRel" ? "Ordering::Acquire" : order) : "";
   ctx.uses.add("use std::sync::atomic::Ordering;");
   const arg = (i: number): string => {
     checkFieldValue(e.args[i]!, value, `the value of ${t.name}.${c.property}`, ctx);
     return emitOwned(e.args[i]!, ctx, value);
   };
   switch (c.property) {
-    case "load": arity(0, "n.load()"); return `${recv}.load(${order})`;
-    case "store": arity(1, "n.store(value)"); return `${recv}.store(${arg(0)}, ${order})`;
-    case "swap": arity(1, "n.swap(value)"); return `${recv}.swap(${arg(0)}, ${order})`;
+    case "load": return `${recv}.load(${order})`;
+    case "store": return `${recv}.store(${arg(0)}, ${order})`;
+    case "swap": return `${recv}.swap(${arg(0)}, ${order})`;
     case "compareExchange":
-      arity(2, "n.compareExchange(current, next)");
-      return `${recv}.compare_exchange(${arg(0)}, ${arg(1)}, ${order}, ${order})`;
+      return `${recv}.compare_exchange(${arg(0)}, ${arg(1)}, ${order}, ${failure})`;
   }
   if (ATOMIC_INT_METHODS.includes(c.property)) {
     if (!isInt(value)) unknown();
-    arity(1, `n.${c.property}(1)`);
     return `${recv}.${c.property.replace(/[A-Z]/g, m => "_" + m.toLowerCase())}(${arg(0)}, ${order})`;
   }
   return unknown();
+}
+
+function ordering(arg: CallExpr["args"][number] | undefined, op: string, fallback = "Ordering::SeqCst"): string {
+  if (!arg) return fallback;
+  const order = arg.kind === "Literal" && arg.litKind === "string" ? String(arg.value) : "";
+  if (!["Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"].includes(order) ||
+      ((op === "load" || op === "failure") && ["Release", "AcqRel"].includes(order)) ||
+      (op === "store" && ["Acquire", "AcqRel"].includes(order)) ||
+      (op === "fence" && order === "Relaxed"))
+    fail("invalid memory ordering for " + op, arg.pos);
+  return "Ordering::" + order;
+}
+
+export function emitFence(e: CallExpr, ctx: Ctx): string {
+  if (e.args.length !== 1 || e.typeArgs || e.awaited) fail("expected atomicFence(order)", e.pos);
+  ctx.uses.add("use std::sync::atomic::Ordering;");
+  return `std::sync::atomic::fence(${ordering(e.args[0], "fence")})`;
 }
 
 // ---------- for...of over a Receiver ----------
@@ -215,6 +258,8 @@ export function receiverHeader(s: ForOfStmt, source: IterSource, recv: string, c
 
 /** Messages for print errors. */
 export function syncPrintError(t: Ty): [string, string] {
+  if (t.name === "SpinLock") return ["a SpinLock cannot be printed", "print its value: lock.get()"];
+  if (t.name === "UnsafeCell") return ["an UnsafeCell cannot be printed", "read its value in a documented unsafe block"];
   if (isAtomic(t)) return [`an ${t.name} cannot be printed`, "print its value: n.load()"];
   if (t.name === "RwLock") return ["a RwLock cannot be printed", "print the value it holds: lock.get()"];
   return [`a ${t.name} cannot be printed`, t.name === "Receiver" ? "print the messages: for (const m of rx) console.log(m)" : "print the values you send"];

@@ -10,6 +10,8 @@ export const DISPOSE = "[Symbol.dispose]";
 
 /** The type has a destructor: its values are not copied implicitly. */
 export function isDisposable(t: Ty, ctx: Ctx): boolean {
+  if (t.name.startsWith("std::net::")) return true;
+  if (t.name === "std::fs::File" || t.name === "memmap2::Mmap") return true;
   return !!ctx.types.get(t.name)?.methods.has(DISPOSE);
 }
 

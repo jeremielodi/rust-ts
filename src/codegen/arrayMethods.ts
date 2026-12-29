@@ -15,6 +15,7 @@ import { fail, type Ctx, type FnSig } from "./context.js";
 import { ATOM, emitExpr, emitOwned, inferType, rustStringLiteral, UNARY, wrap } from "./expr.js";
 import { requireBound } from "./generics.js";
 import { containsTrait, I32, isCopy, isDisplay, isInt, isKnown, isNumeric, isString, renderType, resolveType, STRING, ty, UNIT, type Ty } from "./types.js";
+import { emitTextMethod } from "./textMethods.js";
 import { varOf } from "./unions.js";
 
 const ARRAY = new Set(["indexOf", "lastIndexOf", "at", "shift", "unshift", "splice", "reverse", "toReversed", "fill"]);
@@ -201,7 +202,7 @@ function onPlace(recv: string, code: (recv: string) => string): string {
 
 function textMethod(e: CallExpr, c: MemberExpr, recv: string, ctx: Ctx): string | undefined {
   if (UNKNOWN_TEXT.has(c.property)) fail(`the string method ${c.property} is not supported yet`, c.pos, c.property.startsWith("subst") ? "use slice" : undefined);
-  if (!TEXT.has(c.property)) return undefined;
+  if (!TEXT.has(c.property)) return emitTextMethod(e, c, recv, ctx);
   const [arg] = e.args;
   if (c.property === "at") {
     if (!arg || e.args.length !== 1) return fail("at takes an index", e.pos);
@@ -225,6 +226,7 @@ export function emitLength(e: AssignExpr, ctx: Ctx): string | undefined {
   if (t.kind !== "MemberExpr" || t.property !== "length") return undefined;
   const list = inferType(t.object, ctx);
   if (list.name !== "Vec") return isString(list) ? fail("the length of a string cannot be changed", e.pos, "s = s.slice(0, n)") : undefined;
+  if (list.typedBytes) fail("Uint8Array has a fixed length", e.pos);
   if (list.size) fail("the length of a FixedArray cannot be changed", e.pos, "use a T[]");
   if (varOf(t.object, ctx)?.sliceView) fail("a subarray has a fixed length", e.pos);
   const recv = wrap(t.object, ctx, ATOM);

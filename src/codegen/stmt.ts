@@ -1,9 +1,14 @@
+import { layoutAttribute } from "../layout.js";
 import { checkContractPurity } from "./contractPurity.js";
 import { checkTraits } from "./traits.js";
 import { collectBlankets, emitBlanket } from "./blankets.js";
 import { emitStandardTraits, standardTraits } from "./standard.js";
 import { arithmeticImpls, discoverAllOperators, emitIndexImpls } from "./operators.js";
 import { checkDisposableClone, checkUsing, declaresDispose, DISPOSE, emitDropImpl } from "./dispose.js";
+import { arenaRuntime } from "./arenas.js";
+import { processOutput } from "./processes.js";
+import { forEachNode } from "./lending.js";
+import { DATA_VIEW, emitDataViewLet } from "./binaryData.js";
 import { emitViewLet } from "./views.js";
 import { discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
 import { discoverIterators, emitIteratorImpl, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
@@ -27,6 +32,9 @@ import { isCollection } from "./collections.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
+import { explicitDerives } from "./derives.js";
+import { checkConstFunction } from "./constFunctions.js";
+import { isAtomic } from "./syncTypes.js";
 import { isThreadType } from "./threads.js";
 import { iterSource, patternTypes, rustPattern, type IterSource } from "./iteration.js";
 import { EXPRESS_RES, ROUTE_METHODS, allowList, isExpressCall, type ExpressApp, type Route, type Shared, type WsServer } from "./express.js";
@@ -39,7 +47,8 @@ import { emitStoreStatics, requestScope } from "./asyncLocal.js";
 import { absentGuard, noneTest, presentBranch } from "./optional.js";
 import { SKIP_UNDEFINED } from "./optionalOutput.js";
 import { timerVariable, usesTimers, withTimerName } from "./timers.js";
-import { emitCondition, emitTagGuard, isTruthyCondition, letElseFilter, receiver, truthyBranch, truthyGuard } from "./truthiness.js";
+import { emitCondition, emitTagGuard, isTruthyCondition, letElseFilter, receiver, truthyBranch, absentValues, truthyGuard } from "./truthiness.js";
+import { openFields, presentBranchFirst, splitBranch, splitGuard } from "./narrowing.js";
 import { INCOMING } from "./expressRequest.js";
 import { emitStaticLayer } from "./expressStatic.js";
 import { emitHelmetLayer } from "./expressHelmet.js";
@@ -203,6 +212,11 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   const code = items.map(item => item.join("\n")).join("\n");
   // A name in a string or a comment ("Product not found") needs no import.
   const named = code.replace(/"(?:[^"\\\n]|\\.)*"/g, '""').replace(/\/\/.*$/gm, "");
+  if (/\bRustTsArena\b/.test(named)) ctx.uses.add(arenaRuntime);
+  if (named.includes("spin::Mutex")) ctx.features.add("spin");
+  if (named.includes("wide::f32x4")) ctx.features.add("wide");
+  if (named.includes("memmap2::Mmap")) ctx.features.add("mmap");
+  if (/\bRustTsProcessOutput\b/.test(named)) ctx.uses.add(processOutput);
   for (const [name, line] of ctx.lazyUses) if (new RegExp(`\\b${name}\\b`).test(named)) ctx.uses.add(line);
   const uses = [...ctx.uses].sort();
   const parts = [header.join("\n") + (uses.length ? "\n\n" + uses.join("\n") : "")];
@@ -239,7 +253,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       if (ctx.types.has(s.name)) fail(`type \`${s.name}\` is declared twice`, s.pos);
       const isTrait = s.kind === "InterfaceDecl" && s.methods.length > 0;
       ctx.types.set(s.name, {
-        name: s.name, isClass: s.kind === "ClassDecl", isTrait,
+        name: s.name, isClass: s.kind === "ClassDecl", isTrait, layout: s.layout, derive: s.derive,
         abstractBase: s.kind === "InterfaceDecl" && s.abstractBase,
         typeParams: s.typeParams,
         standard: s.kind === "ClassDecl" ? standardTraits(s) : undefined,
@@ -286,6 +300,18 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       enterGenerics(s.typeParams, ctx);
       ctx.localFunctions.set(s.name, s);
       ctx.fns.set(s.name, { ...sigOf(s.params, s.returnType), typeParams: s.typeParams, async: s.async });
+      if (s.constant) ctx.fns.get(s.name)!.constant = true;
+      if (s.cAbi) {
+        const sig = ctx.fns.get(s.name)!;
+        if (s.cAbi === "import") sig.foreignC = true;
+        const scalar = (t: Ty) => /^(?:[iu](?:8|16|32|64|size)|f32|f64|\$MutPtr|\$Ptr)$/.test(t.name);
+        if (s.name === "main" || !/^[a-zA-Z_]\w*$/.test(s.name) || s.async || s.generator || s.typeParams ||
+            s.params.some(p => !p.type || p.optional || p.pattern || p.rest || p.defaultValue) ||
+            sig.params.some(p => !scalar(p.ty) && !(s.cAbi === "import" && p.ty.name === "Fn" &&
+              p.ty.args.every((arg, i) => scalar(arg) || (i === p.ty.args.length - 1 && arg.name === "()")))) ||
+            (sig.ret.name !== "()" && !scalar(sig.ret)))
+          fail("C ABI requires a plain function with numeric or pointer parameters and a numeric, pointer or void return", s.pos);
+      }
       leaveGenerics(s.typeParams, ctx);
       // Route handlers own their path parameters and modify their response.
       const route = ctx.express?.handlers.get(s);
@@ -419,10 +445,26 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   if (ctx.express?.ws?.fn === fn) return emitWsConnection(fn, ctx.express.ws, ctx, comments);
   if (fn.generator) return emitGenerator(fn, ctx, comments);
   const out = new Out();
-  out.comments(comments, { doc: true });
+  out.comments(comments, { doc: fn.cAbi !== "import" });
   if (fn.testName) out.line("#[test]");
   const sig = ctx.fns.get(fn.name) ?? { params: [], ret: UNIT };
-  const vis = fn.exported ? "pub " : fn.name === ctx.initializer ? "pub(crate) " : "";
+  if (fn.cAbi === "import") {
+    if (fn.link) out.line(`#[link(name = "${fn.link}")]`);
+    out.line('unsafe extern "C" {');
+    out.line(`    #[link_name = "${fn.name}"]`);
+    const args = sig.params.map((p, i) => {
+      if (p.ty.name !== "Fn") return "arg" + i + ": " + renderType(p.ty, ctx.uses);
+      const types = p.ty.args.map(t => renderType(t, ctx.uses));
+      const ret = types.pop();
+      return `arg${i}: extern "C" fn(${types.join(", ")}) -> ${ret}`;
+    });
+    const result = sig.ret.name === "()" ? "" : " -> " + renderType(sig.ret, ctx.uses);
+    out.line(`    ${fn.exported ? "pub " : ""}fn ${rustName(fn.name)}(${args.join(", ")})${result};`);
+    out.line("}");
+    return out.lines;
+  }
+  if (fn.cAbi === "export") out.line(rustName(fn.name) === fn.name ? "#[unsafe(no_mangle)]" : `#[unsafe(export_name = "${fn.name}")]`);
+  const vis = fn.cAbi === "export" ? 'pub extern "C" ' : fn.exported ? "pub " : fn.name === ctx.initializer ? "pub(crate) " : "";
   let ret = sig.ret;
   let name = rustName(fn.name);
 
@@ -464,6 +506,11 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
     fail(`the errors of the exported function \`${fn.name}\` reach a try/catch`, fn.pos, "catch them inside the function");
   if (ctx.resultMode && fn.body.contracts?.some(c => c.kind === "ensures"))
     fail(`\`${fn.name}\` has ensures contracts, and its errors reach a try/catch`, fn.pos, "catch the errors inside the function");
+  if (fn.constant) {
+    checkConstFunction(fn, ctx);
+    if (ctx.resultMode) fail(`the errors of the @const function \`${fn.name}\` reach a try/catch`, fn.pos, "call it outside the try block");
+    ctx.inConst = true;
+  }
   ctx.pushScope();
   const borrow = ctx.borrowedReturns.get(fn.name);
   const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx, borrow?.param === i ? borrow.kind : undefined));
@@ -475,10 +522,11 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   if (ctx.startup && (fn.name === "main" || fn.testName)) out.line(`    crate::${ctx.startup}();`);
   emitBody(fn.body, ret, fn.name, fn.pos, out, ctx, sig.params);
   ctx.inAsync = false;
+  ctx.inConst = false;
   ctx.resultMode = false;
   ctx.genericHeaders.push(() => {
     const generics = borrow ? "<'a>" : genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
-    out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}fn ${name}${generics}(${params.join(", ")})${retCode}${projectionClauses(fn.typeParams, ctx.inferredBounds.get(sig))} {`;
+    out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}${fn.constant ? "const " : ""}fn ${name}${generics}(${params.join(", ")})${retCode}${projectionClauses(fn.typeParams, ctx.inferredBounds.get(sig))} {`;
   });
   out.line("}");
   out.comments(fn.after);
@@ -1180,7 +1228,13 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       // `if (x === undefined) { return; }` → `let Some(x) = x else { return; };`
       const leaves = (body: Stmt[]) => alwaysReturns(body, ctx) || body.at(-1)?.kind === "LoopControl";
       // `if (!user) { return; }` too, with the truthiness of JavaScript (truthiness.ts).
-      const guard = absentGuard(s, ctx, leaves, e => emitExpr(e, ctx)) ?? truthyGuard(s, ctx, leaves);
+      // A field that the next statements read is a variable from here on (narrowing.ts).
+      const block = s.then.kind === "Block" ? s.then.body : [s.then];
+      const nested = leaves(block) ? splitGuard(s, ctx) : undefined;
+      if (nested) return nested.forEach(part => emitStmt(part, ret, out, ctx));
+      const close = !s.else && leaves(block) ? openFields(s.test, ctx.following.get(s) ?? [], ctx) : undefined;
+      const guard = absentValues(s, ctx, leaves) ?? absentGuard(s, ctx, leaves, e => emitExpr(e, ctx)) ?? truthyGuard(s, ctx, leaves);
+      if (!guard) close?.();
       if (guard) {
         out.line(guard.head);
         emitBlockBody(s.then, ret, out, ctx);
@@ -1200,6 +1254,27 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       out.line(emitYield(s, ctx));
       return;
     case "ExprStmt":
+      if (s.expr.kind === "CallExpr" && s.expr.callee.kind === "Identifier" &&
+          s.expr.callee.name === "unsafe" && ctx.unbound("unsafe")) {
+        const comment = s.comments?.at(-1);
+        if (!comment || comment.trailing || comment.blankAfter || !/^\/\/\s*SAFETY:\s*\S/.test(comment.text))
+          fail("unsafe requires a preceding // SAFETY: explanation", s.pos);
+        const fn = s.expr.args[0];
+        if (ctx.unsafeBlock || s.expr.awaited || s.expr.typeArgs || s.expr.args.length !== 1 ||
+            fn?.kind !== "ArrowExpr" || fn.async || fn.params.length || fn.body.kind !== "Block")
+          fail("expected unsafe(() => { ... }) as a standalone statement", s.pos);
+        forEachNode(fn.body, n => {
+          if (["ArrowExpr", "ReturnStmt", "LoopControl", "FnDecl"].includes(n.kind))
+            fail("unsafe blocks cannot contain callbacks or control transfers", s.pos);
+        });
+        out.line("#[allow(unused_unsafe, unnecessary_transmutes)]");
+        out.line("unsafe {");
+        ctx.unsafeBlock = true;
+        try { emitBlockBody(fn.body, ret, out, ctx); }
+        finally { ctx.unsafeBlock = false; }
+        out.line("}");
+        return;
+      }
       // A match used as a statement is a Rust block: no `;`.
       if (isExpressCall(s.expr, ctx, ...ROUTE_METHODS, "use")) return; // registered by emitRouter
       if (isExpressCall(s.expr, ctx, "listen")) emitListen(s.expr, out, ctx);
@@ -1447,6 +1522,7 @@ function returnCode(value: string | undefined, ctx: Ctx): string {
 // counters that are not assigned inside the body.
 function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | undefined {
   const { init, test, update } = s;
+  if (ctx.inConst) return; // a `const fn` has no `for`
   if (init?.kind !== "LetDecl" || !init.mutable || init.init?.kind !== "Literal" ||
       init.init.litKind !== "number" || inferType(init.init, ctx).name !== "i32" ||
       (init.type && resolveType(init.type, ctx.types).name !== "i32") ||
@@ -1790,6 +1866,18 @@ function writtenAfter(place: Expr, stmts: Stmt[], ctx: Ctx): boolean {
 function emitIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keyword: string): void {
   const decided = typeofBranch(s, ctx);
   if (decided && "test" in decided) s = { ...s, test: decided.test };
+  s = splitBranch(presentBranchFirst(s, ctx), ctx);
+  ctx.pushScope();
+  const close = openFields(s.test, [s.then], ctx);
+  try {
+    emitOpenIf(s, ret, out, ctx, keyword);
+  } finally {
+    close();
+    ctx.popScope();
+  }
+}
+
+function emitOpenIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, keyword: string): void {
   const t = inferType(s.test, ctx);
   if (isKnown(t) && t.name !== "bool" && !isTruthyCondition(s.test, ctx)) {
     fail(`the condition must be a boolean, not \`${renderType(t)}\``, s.test.pos, "compare explicitly, e.g. `if (x != 0)`");
@@ -1904,9 +1992,43 @@ export function emitExprStmt(e: Expr, ctx: Ctx): string {
   return fail("this expression has no effect", e.pos, "use its value: let x = ...; or remove it");
 }
 
+// A single write followed by a consuming read can use Rust's definite initialization.
+function emitSlot(s: LetDecl, ctx: Ctx): string {
+  const init = s.init;
+  if (init?.kind !== "NewExpr" || init.args.length || init.typeArgs?.length !== 1 || s.type || s.pattern || s.using)
+    fail("expected const slot = new MaybeUninit<T>()", s.pos);
+  const inner = resolveType(init.typeArgs[0]!, ctx.types);
+  let written = false, consumed = false;
+  for (const stmt of ctx.following.get(s) ?? []) {
+    const call = stmt.kind === "ExprStmt" ? stmt.expr : stmt.kind === "LetDecl" ? stmt.init :
+      stmt.kind === "ReturnStmt" ? stmt.value : undefined;
+    const receiver = call?.kind === "CallExpr" && call.callee.kind === "MemberExpr" ? call.callee.object : undefined;
+    if (receiver?.kind === "Identifier" && receiver.name === s.name && call?.kind === "CallExpr" && call.callee.kind === "MemberExpr") {
+      if (call.typeArgs || call.awaited) fail("invalid MaybeUninit call", call.pos);
+      if (call.callee.property === "write" && stmt.kind === "ExprStmt" && call.args.length === 1 && !written)
+        written = true;
+      else if (call.callee.property === "assumeInit" && stmt.kind !== "ExprStmt" && !call.args.length && written && !consumed)
+        consumed = true;
+      else fail("MaybeUninit requires one write followed by one assumeInit in a binding or return", call.pos);
+    }
+    forEachExpr([stmt], e => {
+      if (e.kind === "Identifier" && e.name === s.name && e !== receiver)
+        fail("MaybeUninit cannot escape or be used in a nested expression", e.pos);
+    });
+  }
+  if (!consumed) fail("MaybeUninit requires write and assumeInit in the same block", s.pos);
+  const name = rustName(s.name);
+  ctx.declare(s.name, { rustName: name, ty: ty("$slot", inner), mutable: false, decl: s });
+  return `let ${name}: ${renderType(inner, ctx.uses)};`;
+}
+
 function emitLet(s: LetDecl, ctx: Ctx): string {
+  if (s.init?.kind === "NewExpr" && s.init.className === "MaybeUninit" && ctx.unbound("MaybeUninit"))
+    return emitSlot(s, ctx);
   if (s.pattern) return emitLetPattern(s, s.pattern, ctx);
-  let declared: Ty | undefined = s.type ? resolveType(s.type, ctx.types) : undefined;
+  const localView = s.init?.kind === "NewExpr" && s.init.className === "DataView" && ctx.unbound("DataView")
+    && s.type?.kind === "TypeRef" && s.type.name === "DataView" && !s.type.args.length;
+  let declared: Ty | undefined = localView ? DATA_VIEW : s.type ? resolveType(s.type, ctx.types) : undefined;
   checkUsing(s, declared, ctx);
   // `let x: number = 1.5` → f64 (rule: number becomes double when initialized with a decimal)
   if (declared && s.type?.kind === "TypeRef" && s.type.name === "number" && s.init?.kind === "Literal" && /[.eE]/.test(s.init.raw)) {
@@ -1914,7 +2036,7 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   }
   if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
   // Views and borrowed results, without a copy (borrows.ts, views.ts).
-  const view = emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
+  const view = emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
@@ -1931,12 +2053,13 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   const rn = timerVariable(s, ctx) ?? typeofOnlyName(s, rustName(s.name)) ?? rustName(s.name);
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
-  const mut = ((s.mutable || s.using || t.name === "RustTsGenerator" || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
+  const mut = ((s.mutable || t.typedBytes || s.using || t.name === "RustTsArena" || t.name === "RustTsGenerator" || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
   ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s, using: s.using });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
   const annotation = shown && shown.name !== "Fn" ? `: ${renderType(shown, ctx.uses)}` : "";
-  const guard = s.patternConstant ? "#[allow(unused_variables, non_snake_case)]\n" : s.using ? "#[allow(unused_variables)]\n" : "";
+  const guard = s.patternConstant ? "#[allow(unused_variables, non_snake_case)]\n" : s.using ? "#[allow(unused_variables)]\n"
+    : /[A-Z]/.test(rn) ? "#[allow(non_snake_case)]\n" : "";
   return guard + `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
 }
 
@@ -1951,6 +2074,10 @@ function prepareDerives(program: Program, ctx: Ctx): void {
     if (s.kind !== "ClassDecl" && s.kind !== "InterfaceDecl") continue;
     if (!ctx.types.get(s.name)?.isTrait) {
       const traits = new Set(s.exported ? STRUCT_TRAITS : []);
+      for (const trait of explicitDerives(s, ctx).traits) {
+        if (trait === "Debug") traits.add("std::fmt::Debug");
+        else if (STRUCT_TRAITS.includes(trait)) traits.add(trait);
+      }
       if (declaresDispose(s)) traits.delete("Clone");
       ctx.derives.set(s.name, traits);
     }
@@ -1976,15 +2103,22 @@ function prepareDerives(program: Program, ctx: Ctx): void {
 }
 
 function emitStruct(
-  name: string, info: TypeInfo, exported: boolean, privateFields: Set<string>, decls: FieldDecl[], endComments: Comment[] | undefined, out: Out, ctx: Ctx, derives: string[] = [],
+  name: string, info: TypeInfo, exported: boolean, privateFields: Set<string>, decls: FieldDecl[], endComments: Comment[] | undefined, out: Out, ctx: Ctx, derives: string[] = [], attrs: string[] = [],
 ): void {
   const vis = exported ? "pub " : "";
+  if (info.layout) {
+    out.line(layoutAttribute(info.layout));
+    if (!exported) out.line("#[allow(dead_code)]");
+  }
   const fieldDecls = new Map(decls.map((d) => [d.name, d]));
   for (const [field, f] of info.fields) {
-    if (isThreadType(f.ty))
-      fail(`a Mutex or a thread handle cannot be stored in a field yet: \`${name}.${field}\``, fieldDecls.get(field)?.pos ?? 0, "keep it in a local variable");
+    if (info.layout?.packed && !isCopy(f.ty))
+      fail("@packed requires Copy fields: " + name + "." + field, fieldDecls.get(field)?.pos ?? 0);
+    if (isThreadType(f.ty) && !isAtomic(f.ty) && !["Mutex", "RwLock", "SpinLock"].includes(f.ty.name))
+      fail(`this thread resource cannot be stored in a field yet: \`${name}.${field}\``, fieldDecls.get(field)?.pos ?? 0, "keep it in a local variable");
   }
   const position = out.lines.length;
+  for (const attr of attrs) out.line(attr);
   const renames: [number, string][] = [];
   const optionals: number[] = [];
   const pgText: [number, string[]][] = [];
@@ -2017,9 +2151,13 @@ function emitStruct(
     checkDisposableClone(name, required, decls[0]?.pos ?? 0, ctx);
     const traits = STRUCT_TRAITS.filter(b => required?.has(b) && !(b === "PartialEq" && info.standard?.equality));
     // The ExpressRequest of the layers of app.use starts empty (expressLayers.ts).
-    traits.push(...derives);
-    if (!traits.length || [...info.fields.values()].some(f => containsTrait(f.ty))) return;
-    out.lines.splice(position, 0, `#[derive(${traits.map(b => b.replace("std::fmt::", "")).join(", ")})]`);
+    const all = new Set([...traits.map(b => b.replace("std::fmt::", "")), ...derives.filter(d => !serde.includes(d))]);
+    if (!all.size) return;
+    if ([...info.fields.values()].some(f => containsTrait(f.ty))) {
+      if (info.derive) fail("cannot derive on trait object fields", decls[0]?.pos ?? 0);
+      return;
+    }
+    out.lines.splice(position, 0, `#[derive(${[...all].join(", ")})]`);
   });
   if (info.fields.size === 0) {
     out.line(`${vis}struct ${name};`);
@@ -2075,7 +2213,11 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
     out.comments(s.endComments, { blankLines: false });
     out.dedent();
     out.line("}");
-  } else if (info) emitStruct(s.name, info, s.exported, new Set(), s.fields, s.endComments, out, ctx, s.requestDefault ? ["Default"] : []);
+  } else if (info) {
+    const { traits, attrs } = explicitDerives(s, ctx);
+    if (s.requestDefault) traits.add("Default");
+    emitStruct(s.name, info, s.exported, new Set(), s.fields, s.endComments, out, ctx, [...traits], attrs);
+  }
   return out.lines;
 }
 
@@ -2085,7 +2227,8 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   const info = ctx.types.get(s.name);
   if (!info) return out.lines;
   const privateFields = new Set(s.fields.filter((f) => f.isPrivate).map((f) => f.name));
-  emitStruct(s.name, info, s.exported, privateFields, s.fields, undefined, out, ctx);
+  const explicit = explicitDerives(s, ctx);
+  emitStruct(s.name, info, s.exported, privateFields, s.fields, undefined, out, ctx, [...explicit.traits], explicit.attrs);
   out.line();
   const target = s.name + genericList(s.typeParams);
   const generics = genericList(s.typeParams, true);
@@ -2322,6 +2465,14 @@ function enumInfo(s: EnumDecl): EnumInfo {
     if (clash) fail(`members ${clash} and ${m.name} produce the same Rust variant: ${variant}`, m.pos, "rename one member");
     variants.set(variant, m.name);
     const value = m.value ?? next;
+    const repr = s.layout?.repr;
+    if (repr && kind === "string") fail("@repr requires numeric enum values", m.pos);
+    if (repr && repr !== "C" && typeof value === "number") {
+      const signed = repr.startsWith("i");
+      const limit = 2 ** (Number(repr.slice(1)) - Number(signed));
+      if (value < (signed ? -limit : 0) || value >= limit)
+        fail(`enum value ${value} is outside the range of ${repr}`, m.pos);
+    }
     if (typeof value === "number") next = value + 1;
     members.set(m.name, { variant, value });
   }
@@ -2337,7 +2488,12 @@ function emitEnum(s: EnumDecl, ctx: Ctx, comments?: Comment[]): string[] {
   const out = new Out();
   const info = ctx.types.get(s.name)?.enumInfo;
   out.comments(comments, { doc: true });
+  if (s.layout) out.line(layoutAttribute(s.layout));
   out.line(ENUM_DERIVE);
+  const extra = explicitDerives(s, ctx);
+  const additional = [...extra.traits].filter(t => !["Debug", "Clone", "Copy", "PartialEq", "Eq", "Hash"].includes(t));
+  if (additional.length) out.line(`#[derive(${additional.join(", ")})]`);
+  for (const attr of extra.attrs) out.line(attr);
   out.line(`${s.exported ? "pub " : ""}enum ${s.name} {`);
   out.indent();
   for (const m of s.members) {
@@ -2360,7 +2516,7 @@ function finishEnum(s: EnumDecl, info: EnumInfo | undefined, lines: string[]): v
   if (!info.displayed) return;
   // Printed like TypeScript: a numeric enum shows its value, a string enum its text.
   const body = info.kind === "number"
-    ? ["        write!(f, \"{}\", *self as i32)"]
+    ? [`        write!(f, "{}", *self as ${s.layout?.repr === "u32" ? "u32" : "i32"})`]
     : [
         "        f.write_str(match self {",
         ...[...info.members.values()].map(m => `            ${s.name}::${m.variant} => ${rustStringLiteral(String(m.value))},`),

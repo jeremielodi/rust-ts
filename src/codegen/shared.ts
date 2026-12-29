@@ -133,7 +133,6 @@ export function emitSharedCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, 
       case "downgrade":
         if (t.name !== "Rc") unknown();
         arity(0, "rc.downgrade()");
-        ctx.uses.add("use std::rc::Weak;");
         return `Rc::downgrade(&${recv})`;
     }
     return unknown();
@@ -141,7 +140,6 @@ export function emitSharedCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, 
   if (t.name === "Weak") {
     if (c.property !== "upgrade") unknown();
     arity(0, "w.upgrade()");
-    ctx.uses.add("use std::rc::Rc;");
     return `${recv}.upgrade()`;
   }
   // RefCell: borrowed for the call only, like a Mutex locked by one thread.

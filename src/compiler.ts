@@ -2,6 +2,9 @@
 
 import { generate, prepare } from "./codegen/stmt.js";
 import { parse } from "./parser.js";
+import { CompileError } from "./diagnostics.js";
+import { allocator, counter } from "./allocations.js";
+import { embeddedProgram, emitEmbedded } from "./embedded.js";
 import { basename } from "node:path";
 import { compileModules } from "./modules.js";
 import { inlineRuntime, linkRuntime, runtimeFiles } from "./runtimeModules.js";
@@ -15,8 +18,22 @@ export function compile(source: string, file?: string): string {
 
 /** The program (`rust`) and the runtime modules it declares, to write in rust_ts/ next to it. */
 export function compileProject(source: string, file?: string,
-  options: { entryTestsOnly?: boolean; modulePath?: (source: string) => string } = {}) {
+  options: { entryTestsOnly?: boolean; modulePath?: (source: string) => string; cLibrary?: boolean } = {}) {
   const program = parse(source, file, true);
+  const embedded = embeddedProgram(program);
+  const heap = allocator(program);
+  if (heap && (program.imports?.length || program.namespaces?.length))
+    throw new CompileError("@globalAllocator requires a standalone module", 0);
+  if (embedded && options.cLibrary) throw new CompileError("@noStd cannot be combined with a C library build", 0);
+  if (options.cLibrary) {
+    if (program.imports?.length || program.namespaces?.length)
+      throw new CompileError("C libraries currently require a single module", 0);
+    const invalid = program.body.find(s => !s.kind.endsWith("Decl") || s.kind === "LetDecl" ||
+      (s.kind === "FnDecl" && (s.name === "main" || s.testName)));
+    if (invalid) throw new CompileError("C libraries require declarations without top-level execution", invalid.pos);
+    if (!program.body.some(s => s.kind === "FnDecl" && s.cAbi === "export"))
+      throw new CompileError('C libraries require an @extern("C") export function', 0);
+  }
   if (program.imports?.length || program.namespaces?.length) {
     const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly, options.modulePath);
     // The modules in their own files (folders.ts) use the runtime as the entry does.
@@ -30,7 +47,10 @@ export function compileProject(source: string, file?: string,
   const testCount = program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
   requireApplication(program);
   const ctx = prepare(program);
-  const rust = generate(program, { file: file && basename(file) }, ctx);
+  ctx.countingAllocator = heap === counter;
+  let rust = generate(program, { file: file && basename(file), library: options.cLibrary || !!embedded }, ctx);
+  if (heap) rust += "\n" + heap + "\n";
+  if (embedded) rust = emitEmbedded(rust, embedded, ctx.features);
   const runtime = runtimeFiles(ctx.features, ctx.iterated, rust);
   return { rust: linkRuntime(rust, runtime), runtime, files: file ? [file] : [], testCount, program, features: ctx.features, moduleFiles: [] };
 }

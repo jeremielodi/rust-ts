@@ -83,12 +83,24 @@ export function writes(name: string, stmts: Stmt[], ctx: Ctx): boolean {
  */
 export function binding(n: OptionNarrowing, owned: boolean): { source: string; info: VarInfo } {
   const name = n.v.rustName;
+  const place = n.v.place;
+  if (place) {
+    if (isCopy(n.inner)) return { source: place.code, info: { rustName: name, ty: n.inner, mutable: false } };
+    if (place.clone) return { source: place.code + ".clone()", info: { rustName: name, ty: n.inner, mutable: false } };
+    return { source: presentValue(n.v, n.inner), info: { rustName: name, ty: n.inner, mutable: false, mode: "ref" } };
+  }
   const byRef = n.v.mode === "ref" || n.v.mode === "mut";
   const view = n.v.sliceView && { sliceView: true };
   if (isCopy(n.inner)) return { source: name, info: { rustName: name, ty: n.inner, mutable: false } };
   if (owned) return { source: name, info: { rustName: name, ty: n.inner, mutable: false, ...(byRef && { mode: "ref" as const }) } };
   const source = isString(n.inner) ? `${name}.as_deref()` : byRef ? name : `&${name}`;
   return { source, info: { rustName: name, ty: n.inner, mutable: false, mode: "ref", ...view } };
+}
+
+/** The value read in place: a copy, `x.as_deref()` for a string or a recursive link, `x.as_ref()`. */
+export function presentValue(v: VarInfo, inner: Ty): string {
+  const code = v.place?.code ?? v.rustName;
+  return isCopy(inner) ? code : `${code}.${isString(inner) || v.place?.boxed ? "as_deref" : "as_ref"}()`;
 }
 
 /** `if (x !== undefined) { ... }`: the pattern of `if let` and the variable of the branch. */
@@ -130,11 +142,12 @@ export function absentGuard(s: IfStmt, ctx: Ctx, leaves: (body: Stmt[]) => boole
     const keep: Expr = failed.kind === "UnaryExpr" && failed.op === "!" ? failed.operand : { kind: "UnaryExpr", op: "!", operand: failed, pos };
     // The closure sees the value by reference (a copy for Copy types).
     const copy = isCopy(n.inner);
+    const byValue = copy || (n.v.place && !n.v.place.clone);
     ctx.pushScope();
     ctx.declare(n.name, { rustName: n.v.rustName, ty: n.inner, mutable: false, ...(!copy && { mode: "ref" as const }) });
     const condition = emit(keep);
     ctx.popScope();
-    source = `${b.source}.filter(|${copy ? "&" : ""}${n.v.rustName}| ${condition})`;
+    source = `${b.source}.filter(|${byValue ? "&" : ""}${n.v.rustName}| ${condition})`;
   }
   return { head: `let Some(${b.info.rustName}) = ${source} else {`, declare: () => ctx.declare(n.name, b.info) };
 }

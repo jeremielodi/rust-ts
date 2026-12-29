@@ -11,7 +11,16 @@ import { emitIteratorResult, iteratorCollect } from "./classIterators.js";
 import { borrowedUnionArg } from "./primitiveUnions.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
-import { BYTES, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
+import { emitFence } from "./sync.js";
+import { arenaMethod, arenaType, emitArena, emitArenaMethod, leakSig } from "./arenas.js";
+import { emitVolatile, emitVolatileCall, volatileSig, volatileType } from "./volatile.js";
+import { simdCall, emitSimd, vectorMethod, emitVectorMethod } from "./simd.js";
+import { emitLibc, emitSocketOp, libcSig, socketFactory, socketMethod } from "./nativeSockets.js";
+import { emitFileMethod, emitOpenFile, fileMethod, openFileSig } from "./mappedFiles.js";
+import { emitProcess, emitSignalWait, processField, processSig } from "./processes.js";
+import { rawSig, emitRaw, pointerSig, emitPointer } from "./rawPointers.js";
+import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Array } from "./binaryData.js";
+import { BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { unhandledErrors } from "./expressErrors.js";
@@ -68,6 +77,8 @@ import { emitObjectSpread, jsonObjectSpread, objectSpreadType } from "./objectSp
 import { lentCallCode, readLent } from "./lending.js";
 import { emitPatternDefault, patternDefaultType } from "./patterns.js";
 import { typeofRewrite } from "./typeofCheck.js";
+import { textMethodSig } from "./textMethods.js";
+import { openFields, presentFirst, splitTernary } from "./narrowing.js";
 import { emitSqlValue } from "./sqlValues.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
 import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
@@ -101,6 +112,7 @@ function precOf(e: Expr, ctx: Ctx): number {
   if (e.kind === "BinaryExpr") return isStringConcat(e, ctx) ? ATOM : PREC[e.op] ?? ATOM;
   if (e.kind === "UnaryExpr") return e.op === "+" ? precOf(e.operand, ctx) : UNARY;
   // Parenthesize casts as operands (especially before <), never as standalone values.
+  if (e.kind === "MemberExpr" && (e.property === "byteLength" || e.property === "byteOffset")) return 0;
   if (e.kind === "MemberExpr" && e.property === "length") return inferType(e.object, ctx).name === "Tuple" ? ATOM : 0;
   // A Copy field of a narrowed variant reads as `*binding`.
   if (e.kind === "MemberExpr" && narrowedField(e, ctx)?.rustName.startsWith("*")) return UNARY;
@@ -213,7 +225,15 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       const decided = typeofRewrite(e, ctx);
       if (decided) return inferType(decided, ctx);
       // `name ? name : "x"`: `name` holds its value in the first branch (truthiness.ts).
-      const a = narrowedType(e.test, e.then, ctx, () => inferType(e.then, ctx)), b = inferType(e.else, ctx);
+      // `u.city === undefined ? "-" : u.city`: the value is read in the other branch (narrowing.ts).
+      const c = splitTernary(presentFirst(e, ctx), ctx);
+      if (c !== e) return inferType(c, ctx);
+      ctx.pushScope();
+      const close = openFields(e.test, [e.then], ctx);
+      const a = narrowedType(e.test, e.then, ctx, () => inferType(e.then, ctx));
+      close();
+      ctx.popScope();
+      const b = inferType(e.else, ctx);
       if (isFloat(b) && isInt(a) && e.then.kind === "Literal") return b;
       // `flag ? "yes" : undefined` → Option<String>.
       if (a.name === "Option" && !isKnown(innerOf(a)) && isKnown(b) && b.name !== "Option") return ty("Option", b);
@@ -254,6 +274,13 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return UNIT;
     case "NewExpr": {
       if (ctx.express && ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) return ERROR;
+      if (e.className === "Uint8Array" && ctx.unbound(e.className)) return UINT8_ARRAY;
+      if (e.className === "DataView" && ctx.unbound(e.className)) return DATA_VIEW;
+      if (e.className === "MaybeUninit" && ctx.unbound(e.className) && e.typeArgs?.length === 1)
+        return ty("$slot", resolveType(e.typeArgs[0]!, ctx.types));
+      if (e.className === "CString" && ctx.unbound(e.className)) return ty("std::ffi::CString");
+      if (e.className === "Arena" && ctx.unbound(e.className)) return arenaType(e, ctx);
+      if (e.className === "Volatile" && ctx.unbound(e.className)) return volatileType(e, ctx);
       if (isDateNew(e, ctx)) return DATE;
       if (isRegExpNew(e, ctx)) return REGEXP;
       if (isPgNew(e)) return resolveType({ kind: "TypeRef", name: "pg:Pool", args: [], pos: e.pos }, ctx.types);
@@ -317,12 +344,14 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
   if (objTy.name === ERROR.name) return errorMemberType(e.property, e.pos);
   if (isWs(objTy)) return wsMemberType(e.property, e.pos);
+  if (objTy.name === processSig.ret.name) return processField(e.property, e.pos);
   if (objTy.name === RESPONSE.name) {
     if (e.property === "status") return I32;
     if (e.property === "ok") return BOOL;
     if (e.property === "url") return STRING;
     fail("unsupported Response property " + e.property, e.pos);
   }
+  if ((objTy.typedBytes || objTy === DATA_VIEW) && ["byteLength", "byteOffset"].includes(e.property)) return I32;
   if (e.property === "length" && (isString(objTy) || objTy.name === "Vec" || objTy.name === "Tuple")) return I32;
   const collection = collectionMemberType(objTy, e.property);
   if (collection) return collection;
@@ -515,6 +544,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (expected) checkFixed(e, expected, ctx);
   const code = emitExpr(e, ctx, expected);
   const actual = inferType(e, ctx);
+  if (actual === DATA_VIEW) fail("a DataView is a local borrow and cannot be copied or returned", e.pos);
   if (widens(actual, expected)) return wrap(e, ctx, ATOM) + ".to_vec()";
   if (borrowedRead(e)) return code + ".to_owned()";
   if (borrowedFieldRead(e, ctx)) return code + ".to_owned()";
@@ -619,13 +649,14 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return emitLiteral(e, expected);
     case "Identifier": {
       const v = varOf(e, ctx);
-      if (v) return v.rustName;
+      if (v) return v.place?.code ?? v.rustName;
       if (e.name === "os:EOL") return osEol;
       if (e.moduleDir && ctx.unbound(e.name)) return `String::from(${rustStringLiteral(e.moduleDir)})`;
       if (ctx.fns.get(e.name)?.async) fail("async functions must be called directly with await", e.pos);
       if (ctx.importedFns.get(e.name)?.source === "node:path") fail("call node:path functions directly", e.pos);
       if (ctx.errors.results.has(ctx.fns.get(e.name)!))
         fail(`the errors of \`${e.name}\` reach a try/catch: it cannot be used as a value`, e.pos, `call it directly: ${e.name}(...)`);
+      if (ctx.fns.get(e.name)?.foreignC) fail("call the C function directly inside unsafe", e.pos);
       if (ctx.fns.has(e.name)) return ctx.functionPath(e.name);
       if (e.name === "None") return "None";
       if (e.name === "Some" || e.name === "Ok" || e.name === "Err") fail(`\`${e.name}\` must be called with a value`, e.pos, `${e.name}(value)`);
@@ -645,14 +676,23 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         if (isKnown(t) && v.kind !== "ConditionalExpr") checkFieldValue(v, vt, "ternary branch", ctx);
         return emitOwned(v, ctx, t);
       };
-      const present = truthyTernary(e.test, e.then, ctx);
-      if (present) {
-        const head = present.head;
-        ctx.pushScope();
-        present.declare();
-        const then = branch(e.then);
+      const c = splitTernary(presentFirst(e, ctx), ctx);
+      if (c !== e) return emitExpr(c, ctx, expected);
+      ctx.pushScope();
+      const close = openFields(e.test, [e.then], ctx);
+      try {
+        const present = truthyTernary(e.test, e.then, ctx);
+        if (present) {
+          const head = present.head;
+          ctx.pushScope();
+          present.declare();
+          const then = branch(e.then);
+          ctx.popScope();
+          return `if ${head} { ${then} } else { ${branch(e.else)} }`;
+        }
+      } finally {
+        close();
         ctx.popScope();
-        return `if ${head} { ${then} } else { ${branch(e.else)} }`;
       }
       return `if ${emitCondition(e.test, ctx)} { ${branch(e.then)} } else { ${branch(e.else)} }`;
     }
@@ -718,6 +758,17 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         return `crate::RustTsError::new(${rustStringLiteral(e.className)}, ${msg ? emitOwned(msg, ctx, STRING) : "String::new()"})`;
       }
       // new Date(...): dates.ts.
+      if (e.className === "Uint8Array" && ctx.unbound(e.className)) return emitUint8Array(e, ctx);
+      if (e.className === "DataView" && ctx.unbound(e.className)) fail("declare DataView as a local variable", e.pos);
+      if (e.className === "MaybeUninit" && ctx.unbound(e.className)) fail("declare MaybeUninit as a local", e.pos);
+      if (e.className === "CString" && ctx.unbound(e.className)) {
+        const a = e.args[0];
+        if (e.typeArgs || e.args.length !== 1 || !a || !isString(inferType(a, ctx)))
+          fail("expected new CString(text)", e.pos);
+        return 'std::ffi::CString::new(' + emitOwned(a, ctx, STRING) + ').expect("interior NUL in CString")';
+      }
+      if (e.className === "Arena" && ctx.unbound(e.className)) return emitArena(e, ctx);
+      if (e.className === "Volatile" && ctx.unbound(e.className)) return emitVolatile(e, ctx);
       if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
       if (isRegExpNew(e, ctx)) return emitRegExpNew(e, ctx);
       if (isPgNew(e)) return emitPgNew(e, ctx, value => inferType(value, ctx),
@@ -1070,6 +1121,11 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   // req.user!.id: TypeError in Node when the value is not set.
   const obj = e.nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` +
     `.expect("TypeError: Cannot read properties of undefined (reading '${e.property}')")` : wrap(e.object, ctx, ATOM);
+  if (objTy.name === processSig.ret.name) {
+    if (ctx.writes.has(e)) fail("process output fields are read-only", e.pos);
+    processField(e.property, e.pos);
+    return obj + "." + e.property;
+  }
   if (objTy.name === RESPONSE.name || objTy.name === ERROR.name) {
     memberType(e, ctx);
     return obj + "." + e.property;
@@ -1084,6 +1140,14 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     return emitRowCount(e, e.object.kind === "Identifier" ? ctx.lookup(e.object.name) : undefined, obj);
   }
   checkAccess(ctx, objTy.name, e.property, e.pos);
+  if (objTy.typedBytes || objTy === DATA_VIEW) {
+    if (e.property === "byteLength") return obj + ".len() as i32";
+    if (e.property === "byteOffset") {
+      const info = varOf(e.object, ctx);
+      if (info?.sliceView) fail("byteOffset requires the original Uint8Array", e.pos);
+      return info?.byteOffset ? info.byteOffset + " as i32" : "0i32";
+    }
+  }
   if (e.property === "length" && isString(objTy)) return `${obj}.encode_utf16().count() as i32`;
   if (e.property === "length" && objTy.name === "Vec") return emitLazyLength(e, ctx) ?? `${obj}.len() as i32`;
   if (objTy.name === "Tuple") {
@@ -1108,6 +1172,8 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     fail(`\`${info.name}\` has no field \`${e.property}\``, e.pos, hint);
   }
   const place = `${obj}.${field}`;
+  // Formatting macros borrow their arguments. Copy packed fields before borrowing.
+  if (info?.layout?.packed && !storage && !ctx.writes.has(e)) return `std::convert::identity(${place})`;
   return !storage && info?.fields.get(e.property)?.boxedLink ? place + ".as_deref().cloned()" : place;
 }
 
@@ -1153,6 +1219,11 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 }
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
+  const simd = simdCall(e, ctx);
+  if (simd) return simd;
+  const os = libcSig(e, ctx);
+  if (os) return os;
+  if (isCStrRead(e, ctx)) return { params: [{ name: "pointer", ty: ty("$Ptr", ty("i8")) }], ret: STRING };
   const auth = builtinSig(e) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
@@ -1164,6 +1235,18 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (target) return target.sig && instantiate(target.sig, target.sig.typeParams, e, ctx, inferType).sig;
   if (c.kind === "Identifier") {
     if (!ctx.unbound(c.name)) return;
+    const raw = rawSig(e, c.name, ctx);
+    if (raw) return raw;
+    if (c.name === "sizeOf" || c.name === "alignOf") return { params: [], ret: ty("usize") };
+    if (c.name === "waitForSignal") return { params: [{ name: "signal", ty: STRING }, { name: "timeoutMs", ty: I32 }], ret: BOOL, async: true };
+    const factory = socketFactory(c.name);
+    if (factory) return factory;
+    if (c.name === "atomicFence") return { params: [], ret: UNIT };
+    if (c.name === "allocationCount") return { params: [], ret: ty("usize") };
+    if (c.name === "leakStatic") return leakSig(e, ctx);
+    if (c.name === "openReadOnly") return openFileSig;
+    if (c.name === "runProcess") return processSig;
+    if (c.name === "withCapacity") return { params: [], ret: ty("Vec", capacityElement(e, ctx)) };
     if (c.name === "fetch") return { async: true, params: [{name: "url", ty: STRING, mode: "ref"}], ret: RESPONSE };
     if (c.name === "assert") return { params: [], ret: UNIT };
     if (c.name === "String" || URI_FUNCTIONS.has(c.name)) return { params: [], ret: STRING };
@@ -1187,6 +1270,20 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const filledTy = filledType(e, ctx);
   if (filledTy) return { params: [], ret: filledTy };
   const recvTy = inferType(c.object, ctx);
+  const arena = arenaMethod(recvTy, c);
+  if (arena) return arena;
+  if (recvTy.name === "$Volatile") return volatileSig(recvTy, c);
+  if (recvTy.name === "wide::f32x4") return vectorMethod(c.property, c.pos);
+  const net = socketMethod(recvTy, c.property, e.pos);
+  if (net) return net;
+  const fileSig = fileMethod(recvTy, c.property, e.pos);
+  if (fileSig) return fileSig;
+  if (recvTy.name === "std::ffi::CString" && c.property === "asPtr") return { params: [], ret: ty("$Ptr", ty("i8")) };
+  if (recvTy.name === "$Ptr" || recvTy.name === "$MutPtr") return pointerSig(recvTy, c.property, e.pos);
+  if (recvTy.name === "$slot") return c.property === "write"
+    ? { params: [{ name: "value", ty: recvTy.args[0]!, mode: "owned" }], ret: UNIT }
+    : { params: [], ret: recvTy.args[0]! };
+  if (recvTy === DATA_VIEW) return { params: [], ret: dataViewMethod(c).ret };
   const integer = integerMethod(c, recvTy, ctx);
   if (integer) return { params: [], ret: integer.ret };
   if (recvTy.name === HASH.name) return hashSig(e, c.property);
@@ -1205,7 +1302,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
   if (isSyncType(recvTy)) return syncMethodSig(e, c, recvTy, ctx);
   if (isSharedType(recvTy)) return sharedMethodSig(e, c, recvTy, ctx);
-  const member = arrayMethodSig(c, recvTy);
+  const member = arrayMethodSig(c, recvTy) ?? textMethodSig(e, c, recvTy, ctx);
   if (member) return member;
   if (recvTy.name === "Vec") {
     if (isBytes(recvTy) && c.property === "toString") return { params: [], ret: STRING };
@@ -1269,6 +1366,15 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
       return "Some(" + emitOwned(a, ctx, p.input) + ")";
     }
     if (p.ty.name === "Fn") {
+      if (sig.foreignC) {
+        if (a.kind !== "Identifier" || ctx.lookup(a.name) || ctx.localFunctions.get(a.name)?.cAbi !== "export")
+          fail('C callbacks require a named @extern("C") export function', a.pos);
+        const callback = ctx.fns.get(a.name)!;
+        const types = [...callback.params.map(param => param.ty), callback.ret];
+        if (types.length !== p.ty.args.length || types.some((t, j) => renderType(t) !== renderType(p.ty.args[j]!)))
+          fail("incompatible C callback signature", a.pos);
+        return ctx.functionPath(a.name);
+      }
       if (a.kind === "ArrowExpr") return emitClosure(a, ctx, p.ty, p.genericFn);
       const actual = inferType(a, ctx);
       if (renderType(actual) !== renderType(p.ty)) fail("incompatible callback signature", a.pos);
@@ -1442,7 +1548,24 @@ function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void
   for (const field of info.fields.values()) requireSerializable(field.ty, ctx, pos, true);
 }
 
+function isCStrRead(e: CallExpr, ctx: Ctx): boolean {
+  const c = e.callee;
+  return c.kind === "MemberExpr" && c.property === "read" && c.object.kind === "Identifier" &&
+    c.object.name === "CStr" && ctx.unbound("CStr");
+}
+
 export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
+  const simd = simdCall(e, ctx);
+  if (simd) return emitSimd(e, simd, ctx);
+  const os = libcSig(e, ctx);
+  if (os) return emitLibc(e, os, ctx);
+  if (isCStrRead(e, ctx)) {
+    if (!ctx.unsafeBlock) fail("CStr.read requires an explicit unsafe block", e.pos);
+    const a = e.args[0];
+    if (e.awaited || e.typeArgs || e.args.length !== 1 || !a || renderType(inferType(a, ctx)) !== "*const i8")
+      fail("expected CStr.read(Ptr<i8>)", e.pos);
+    return 'std::ffi::CStr::from_ptr(' + emitExpr(a, ctx) + '.cast()).to_str().expect("invalid UTF-8 in CStr").to_owned()';
+  }
   if (e.typeArgs && e.callee.kind === "MemberExpr") {
     const c = e.callee;
     const owner = c.object.kind === "Identifier" && !ctx.lookup(c.object.name) && ctx.types.has(c.object.name)
@@ -1479,6 +1602,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
+  if (target?.sig?.foreignC && !ctx.unsafeBlock)
+    fail("calling a C function requires an explicit unsafe block", e.pos);
   if (e.awaited && !ctx.inAsync) fail("await requires an async function", e.pos);
   if (c.kind === "Identifier" && c.name === "fetch" && ctx.unbound(c.name)) {
     if (!e.awaited) fail("fetch must be awaited", e.pos);
@@ -1531,6 +1656,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
       unary: x => wrap(x, ctx, UNARY),
     });
   }
+  if (c.kind === "Identifier" && c.name === "waitForSignal" && ctx.unbound(c.name)) return emitSignalWait(e, ctx);
   if (e.awaited && !target?.sig?.async && !callsMethod(e, ctx, x => inferType(x, ctx).name)) fail("await requires an async function call", e.pos);
   if (target?.sig?.async && !e.awaited) fail("async calls must be awaited", e.pos);
   if (c.kind === "MemberExpr" && bufferStatic(c, ctx)) return emitBuffer(e, c, ctx);
@@ -1593,6 +1719,52 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   }
 
   if (c.kind === "Identifier") {
+    if (ctx.unbound(c.name)) {
+      const raw = emitRaw(e, c.name, ctx);
+      if (raw !== undefined) return raw;
+    }
+    if ((c.name === "sizeOf" || c.name === "alignOf") && ctx.unbound(c.name)) {
+      if (e.typeArgs?.length !== 1 || e.args.length || e.awaited) fail("expected " + c.name + "<T>()", e.pos);
+      const arg = e.typeArgs[0]!;
+      const slot = arg.kind === "TypeRef" && arg.name === "MaybeUninit" && ctx.unbound(arg.name);
+      if (slot && arg.args.length !== 1) fail("expected MaybeUninit<T>", e.pos);
+      const t = resolveType(slot ? arg.args[0]! : arg, ctx.types);
+      if (t.trait || t.name === "Fn" || t.impl) fail("a layout query requires a concrete sized type", e.pos);
+      const name = renderType(t, ctx.uses);
+      const op = c.name === "sizeOf" ? "size_of" : "align_of";
+      return `std::mem::${op}::<${slot ? "std::mem::MaybeUninit<" + name + ">" : name}>()`;
+    }
+    const factory = socketFactory(c.name);
+    if (factory && ctx.unbound(c.name)) return emitSocketOp(e, c.name, factory, ctx);
+    if (c.name === "atomicFence" && ctx.unbound(c.name)) return emitFence(e, ctx);
+    if (c.name === "allocationCount" && ctx.unbound(c.name)) {
+      if (e.typeArgs || e.args.length) fail("expected allocationCount()", e.pos);
+      if (!ctx.countingAllocator) fail('allocationCount requires @globalAllocator("counting")', e.pos);
+      return "rust_ts_heap::calls()";
+    }
+    if (c.name === "leakStatic" && ctx.unbound(c.name)) {
+      const sig = leakSig(e, ctx);
+      const item = sig.params[0]!.ty;
+      const a = e.args[0]!;
+      checkFieldValue(a, item, "leakStatic", ctx);
+      const name = renderType(item, ctx.uses);
+      return `Box::leak(Box::<${name}>::new(${emitOwned(a, ctx, item)})) as &'static ${name}`;
+    }
+    if (c.name === "openReadOnly" && ctx.unbound(c.name)) return emitOpenFile(e, ctx);
+    if (c.name === "runProcess" && ctx.unbound(c.name)) return emitProcess(e, ctx);
+    if (c.name === "withCapacity" && ctx.unbound(c.name)) {
+      const element = capacityElement(e, ctx);
+      const size = e.args[0]!;
+      const t = inferType(size, ctx);
+      if (!isInt(t)) fail("withCapacity requires an integer capacity", size.pos);
+      if (size.kind === "UnaryExpr" && size.op === "-" && size.operand.kind === "Literal" && Number(size.operand.value) > 0)
+        fail("withCapacity requires a non-negative capacity", size.pos);
+      const value = emitExpr(size, ctx);
+      // A cast to usize would wrap negative values and truncate wide integers.
+      const capacity = size.kind === "Literal" || t.name === "usize" ? value
+        : `<usize as std::convert::TryFrom<_>>::try_from(${value}).expect("invalid array capacity")`;
+      return `Vec::<${renderType(element, ctx.uses)}>::with_capacity(${capacity})`;
+    }
     if (isSpawn(e, ctx)) return emitSpawn(e, ctx);
     if (isChannelCall(e, ctx)) return emitChannel(e, ctx);
     if (ctx.types.has(c.name)) fail(`\`${c.name}\` is a type`, c.pos, `to create an instance: new ${c.name}(...)`);
@@ -1664,6 +1836,30 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   if (filledArray) return filledArray;
   checkChaining(c, ctx);
   const objTy = c.object.kind === "ThisExpr" ? (ctx.currentClass ? ty(ctx.currentClass.name) : UNKNOWN) : inferType(c.object, ctx);
+  if (objTy.name === "RustTsArena" || objTy.name === "$StaticRef") return emitArenaMethod(e, c, objTy, ctx);
+  if (objTy.name === "$Volatile") return emitVolatileCall(e, c, objTy, ctx);
+  if (objTy.name === "wide::f32x4") return emitVectorMethod(e, c, ctx);
+  const net = socketMethod(objTy, c.property, e.pos);
+  if (net) return emitSocketOp(e, c.property, net, ctx);
+  const fileCode = emitFileMethod(e, objTy, ctx);
+  if (fileCode) return fileCode;
+  if (objTy.name === "std::ffi::CString") {
+    if (!ctx.unsafeBlock || c.object.kind !== "Identifier" || c.property !== "asPtr" || e.args.length || e.awaited)
+      fail("use namedCString.asPtr() in an explicit unsafe block", e.pos);
+    return emitExpr(c.object, ctx) + ".as_ptr().cast::<i8>()";
+  }
+  if (objTy.name === "$Ptr" || objTy.name === "$MutPtr") return emitPointer(e, objTy, ctx);
+  if (objTy.name === "$slot") {
+    if (c.object.kind !== "Identifier") fail("expected a local MaybeUninit", e.pos);
+    const name = ctx.lookup(c.object.name)!.rustName;
+    if (c.property === "assumeInit") return name;
+    const inner = objTy.args[0]!;
+    checkFieldValue(e.args[0]!, inner, "MaybeUninit.write", ctx);
+    return name + " = " + emitOwned(e.args[0]!, ctx, inner);
+  }
+  if (objTy === DATA_VIEW) return emitDataViewCall(e, c, ctx);
+  if (objTy.typedBytes && ["push", "pop", "shift", "unshift", "splice"].includes(c.property))
+    fail("Uint8Array has a fixed length", c.pos);
   const integer = emitIntegerMethod(e, c, objTy, ctx);
   if (integer) return integer;
   if (c.object.kind === "ThisExpr" && ctx.ctorLocals) fail("calling a method in the constructor is not supported", c.pos);
@@ -1681,6 +1877,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     : !consumes && c.object.kind === "MemberExpr" && isRecursiveLink(c.object, ctx)
     ? emitMember(c.object, ctx, true) : consumes ? emitOwned(c.object, ctx) : wrap(c.object, ctx, ATOM);
   if (objTy.name === HASH.name) return emitHash(e, c.property, recv, ctx);
+  if (objTy.typedBytes && c.property === "toString")
+    return recv + '.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")';
   if (isBytes(objTy) && c.property === "toString") return emitBufferString(e, recv);
   if (objTy.name === "Mutex") return emitMutexCall(e, c, recv, objTy, ctx);
   if (isSyncType(objTy)) return emitSyncCall(e, c, recv, objTy, ctx);
@@ -1752,6 +1950,12 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   // Method of a standard type: name converted to snake_case (toString → to_string).
   if (objTy.name === "Vec" && c.property === "push") return emitPush(e, recv, objTy, ctx);
   return `${recv}.${rustName(c.property)}(${e.args.map((a) => emitOwned(a, ctx)).join(", ")})`;
+}
+
+function capacityElement(e: CallExpr, ctx: Ctx): Ty {
+  if (e.typeArgs?.length !== 1 || e.args.length !== 1 || e.awaited)
+    fail("expected withCapacity<T>(capacity)", e.pos);
+  return resolveType(e.typeArgs[0]!, ctx.types);
 }
 
 function integerTarget(e: CallExpr, name: string, ctx: Ctx): Ty {
@@ -2177,6 +2381,8 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
     if (root) checkChild(e.value);
   }
   const target = (deref && e.op === "=" ? "*" : "") + (link ? emitMember(t, ctx, true) : emitExpr(t, ctx));
+  if (t.kind === "IndexExpr" && e.op === "=" && inferType(t.object, ctx).typedBytes)
+    return target + " = " + binaryValue(e.value, "u8", ctx);
   const op = e.op.slice(0, -1);
   if (shifts.has(op) || ["&", "|", "^"].includes(op)) {
     if (!isInt(targetTy) || !isInt(inferType(e.value, ctx))) fail(e.op + " requires integer operands", e.pos);

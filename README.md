@@ -646,6 +646,208 @@ async function main(): Promise<void> {
 - Une erreur de lecture affiche `error: cannot read file` sur stderr. Un JSON mal formé ou incompatible avec le type attendu affiche `error: invalid JSON`. Le binaire termine avec le code 1. Le [lanceur Node](examples/cli/words.mjs) appelle `main` et adapte les erreurs de lecture et de syntaxe au même format. Dans un bloc `try`, ces erreurs arrivent au `catch` avec le nom et le message de Node.js : voir [try/catch](#erreurs-et-trycatch).
 - La compilation utilise Cargo. Pour conserver les artefacts, lance `rust-ts cargo examples/cli/words.ts`. Un manifeste personnalisé doit activer `rt` et `fs` pour Tokio, `derive` pour Serde et inclure `serde_json`.
 
+### Contrôler les allocations
+
+Dans un module autonome, placez `@globalAllocator` sur la première déclaration. [allocations.ts](examples/allocations.ts) mesure les demandes d’allocation entre deux appels à `allocationCount()`.
+
+| Annotation | Comportement |
+| --- | --- |
+| `@globalAllocator("system")` | Utilise explicitement l’allocateur système. |
+| `@globalAllocator("counting")` | Compte les demandes d’allocation du processus, y compris celles des autres threads et les demandes échouées. |
+| `@globalAllocator("bump", 4096)` | Réserve 4 096 octets pour un programme `@noStd`. L’alignement maximal est de 64 octets. Les blocs ne sont jamais récupérés individuellement. |
+
+`new Arena<int>(16)` réserve une fois de la place pour 16 valeurs `Copy`. `alloc(value)` renvoie un indice et `read(index)` lit la valeur. `reset()` invalide tous les indices et réutilise la réservation. Les indices numériques peuvent ensuite désigner de nouvelles valeurs. Un dépassement de capacité ou un indice hors limites provoque une panique.
+
+`leakStatic<u32>(42)` renvoie une `StaticRef<u32>` en lecture seule. `read()` copie la valeur. La mémoire reste volontairement allouée jusqu’à la fin du programme. Réservez cette opération aux données permanentes.
+
+```sh
+rust-ts examples/allocations.ts --allocations
+rust-ts build examples/embeddedHeap.ts --target thumbv7em-none-eabi -o heap.elf
+```
+
+Le rapport JSON repère des opérations susceptibles d’allouer dans le Rust généré, avec numéro de ligne, opération et code. Cette recherche statique peut manquer des appels indirects et signaler des opérations qui réutilisent leur capacité. Utilisez le compteur pour mesurer une exécution précise.
+
+### Compiler sans bibliothèque standard pour ARM et RISC-V
+
+[embedded.ts](examples/embedded.ts) montre un programme autonome sans allocation dynamique. Placez `@noStd` sur la première déclaration et `@entry` sur une seule fonction sans argument qui retourne `void`. Le symbole C `_start` appelle cette fonction puis attend dans une boucle. Le gestionnaire de panique appelle la fonction facultative `@panicHandler` avant d’entrer dans la même forme de boucle.
+
+```sh
+rustup target add thumbv7em-none-eabi riscv32imac-unknown-none-elf
+rust-ts build examples/embedded.ts --target thumbv7em-none-eabi -o arm.elf
+rust-ts build examples/embedded.ts --target riscv32imac-unknown-none-elf -o riscv.elf
+rust-ts cargo examples/embedded.ts -o firmware
+cargo build --manifest-path firmware/Cargo.toml --release --target thumbv7em-none-eabi
+```
+
+Chaque fonction `@interrupt` expose un symbole C portant son nom. Le démarrage matériel, la pile, le placement en mémoire et le raccordement à la table des vecteurs ou au répartiteur de traps dépendent de la carte. Les ELF génériques servent à vérifier la compilation avant cette intégration.
+
+Dans un bloc `unsafe` justifié, `new Volatile<u32>(ptr)` accepte un `MutPtr<u32>` valide ou une adresse matérielle alignée de type `usize`. Les méthodes `read()` et `write(value)` utilisent des accès volatils. Vérifiez auprès du fabricant les adresses, les largeurs et les droits d’accès du périphérique. Les opérations volatiles ne garantissent aucune synchronisation entre threads ou interruptions.
+
+Le mode embarqué accepte un module synchrone autonome. Il utilise `core` et importe `alloc` si nécessaire. Les types alloués nécessitent un allocateur global fourni par la plateforme. Préférez `FixedArray` pour un stockage de taille connue.
+
+### Calculer sur quatre valeurs avec SIMD
+
+Sur Rust stable, `f32x4.of(a, b, c, d)` regroupe quatre flottants de 32 bits. `f32x4.splat(x)` répète la même valeur quatre fois. Les méthodes `add`, `sub` et `mul` calculent composante par composante. `lane` prend un indice littéral de 0 à 3. Cargo ajoute la bibliothèque `wide` pour ces vecteurs.
+
+```ts
+// SAFETY: Les quatre composantes sont initialisées et l’indice 2 est valide.
+unsafe(() => {
+  const values = f32x4.of(1, 2, 3, 4);
+  const doubled = values.mul(f32x4.splat(2));
+  console.log(doubled.lane(2)); // 6
+});
+```
+
+[simd.ts](examples/simd.ts) compare ce calcul aux instructions SSE sur x86-64. L’import `import { X86_64 } from "rust:std/arch/x86_64"` expose `addPs`, `subPs` et `mulPs`. Sur cette même architecture, `asmU32("add", a, b)` accepte les opérations littérales `"add"`, `"sub"` et `"xor"` avec deux opérandes `u32`. Les résultats sont calculés modulo 2³². Chaque opération SIMD ou assembleur exige un bloc `unsafe` précédé d’un commentaire `// SAFETY:`.
+
+### Échanger des octets avec TCP et UDP
+
+[nativeSockets.ts](examples/nativeSockets.ts) utilise les sockets bloquantes de `std::net` sur la cible Rust. Lancez `rust-ts run examples/nativeSockets.ts` pour tester les deux protocoles sur la boucle locale. Avec `127.0.0.1:0`, le système choisit le port. `localAddress()` renvoie l’adresse retenue et `using` ferme la socket en fin de bloc.
+
+| Protocole | Opérations |
+| --- | --- |
+| TCP | `tcpListen(address)`, `accept()`, `tcpConnect(address)`, `peerAddress()`, `writeAll(bytes)`, `readExact(count)` |
+| UDP | `udpBind(address)`, `sendTo(bytes, address)`, `receive()`, `receiveFrom()` |
+
+Les données sont des `Uint8Array`. En UDP, `const [data, from] = socket.receiveFrom()` récupère aussi l’adresse à laquelle répondre. En TCP, `readExact` attend le nombre d’octets demandé. Sur une connexion TCP ou une socket UDP, `setReadTimeout(ms)` fixe un délai de lecture strictement positif. Ce délai ne couvre ni la connexion ni `accept()`. Une erreur réseau, une expiration ou une fin de flux prématurée provoque une panique.
+
+### Interroger le système avec libc
+
+[libc.ts](examples/libc.ts) utilise `libc.getpid()` et `libc.isatty(fd)` dans un bloc `unsafe` justifié. Le second appel accepte uniquement les descripteurs standard ouverts `0`, `1` et `2`. Sa valeur est non nulle pour un terminal. Sous Windows ces numéros désignent les flux de la bibliothèque C et se distinguent des `HANDLE` renvoyés par `file.descriptor()`.
+
+### Lire un fichier mappé en mémoire
+
+Sur la cible Rust, `openReadOnly(path)` ouvre un fichier en lecture seule. `file.size()` donne sa taille en octets. `file.descriptor()` renvoie un descripteur Unix ou un `HANDLE` Windows sous forme de `usize`. Ce numéro est emprunté. Ne le fermez pas séparément et ne l’utilisez plus après la fermeture du fichier.
+
+Dans [mappedFiles.ts](examples/mappedFiles.ts), `using` libère automatiquement la vue puis ferme le fichier. La vue lit les octets directement, sans copier le fichier dans un tableau.
+
+```ts
+using file = openReadOnly("examples/cInterop.h");
+// SAFETY: Le fichier reste inchangé pendant toute la durée de vie de la vue.
+unsafe(() => {
+  using view = file.mapReadOnly();
+  if (view.byteLength() > 0) console.log(view.byteAt(0));
+});
+```
+
+Le mappage exige un bloc `unsafe` justifié. Garantissez qu’aucun autre accès ne modifie ou ne tronque le fichier tant que la vue existe. Une erreur d’ouverture ou de mappage, ou un indice hors limites, provoque une panique. Cargo ajoute `memmap2` pour les vues mappées.
+
+### Attendre un signal système
+
+Dans une fonction asynchrone, `await waitForSignal("SIGINT", 5000)` attend Ctrl+C pendant cinq secondes. La valeur vaut `true` si le signal arrive et `false` si le délai expire. Le nom du signal doit être une chaîne littérale et le délai un entier en millisecondes. Lancez [signals.ts](examples/signals.ts) avec `rust-ts run examples/signals.ts`.
+
+| Signal | Plateformes |
+| --- | --- |
+| `SIGINT` | Windows et Unix |
+| `SIGBREAK` | Windows uniquement |
+| `SIGTERM` | Unix uniquement |
+
+Le programme Rust utilise Tokio. Sous Unix, après la première écoute, le gestionnaire du signal reste installé même si le délai expire. Si le programme continue, prévoyez une nouvelle attente pour traiter les signaux suivants. La version Node.js retire son écouteur après réception ou expiration.
+
+### Exécuter un processus enfant
+
+`runProcess(program, args?, input?)` lance un exécutable sans demander de shell, écrit le texte UTF-8 sur son entrée standard et attend sa fin. Voir [processes.ts](examples/processes.ts).
+
+```ts
+const result = runProcess("node", ["-e", "process.stdin.pipe(process.stdout)"], "bonjour");
+console.log(result.status, result.ok, result.stdout);
+```
+
+`ProcessOutput` expose cinq champs en lecture seule. `stdout` et `stderr` conservent les deux sorties séparées. `ok` indique une sortie avec le code zéro. `status` vaut le code de sortie ou `-1` si aucun code n’est disponible. Consultez `error` pour les erreurs de lancement ou d’entrée-sortie. Un enfant qui termine avec le code 7 peut ainsi avoir un champ `error` vide.
+
+L’appel est synchrone, sans délai maximal. Il conserve les sorties en mémoire et remplace les séquences UTF-8 invalides. Pour enchaîner deux commandes, passez `result.stdout` au troisième argument de la suivante. La seconde démarre après la fin de la première.
+
+### Appeler du C et produire une bibliothèque
+
+[cInterop.ts](examples/cInterop.ts) appelle la fonction C `abs` et expose une fonction à C. Une déclaration `declare function` demande `/** @extern("C") */`. Ajoutez `@link("nom")` dans le même commentaire si l’éditeur de liens doit charger une bibliothèque supplémentaire. Chaque appel importé exige un bloc `unsafe` justifié. Vérifiez la signature et les préconditions dans l’en-tête C.
+
+Pour créer une bibliothèque, placez ce code dans `api.ts`.
+
+```ts
+/** @extern("C") */
+export function larger(a: i32, b: i32): i32 {
+  if (a > b) return a;
+  return b;
+}
+```
+
+```sh
+rust-ts build api.ts --cdylib
+rust-ts build api.ts --staticlib
+```
+
+Sous Windows, les commandes produisent `api.dll` et `api.lib`. L’option `-o` fixe le chemin de sortie. Les bibliothèques acceptent un seul module sans exécution au niveau supérieur ni dépendances Cargo. Les signatures acceptent les entiers de 8 à 64 bits, `isize`, `usize`, `f32`, `f64`, les pointeurs bruts et les retours `void`.
+
+#### Chaînes, callbacks et en-têtes C
+
+Dans [cStrings.ts](examples/cStrings.ts), `new CString("café")` possède les octets UTF-8 terminés par zéro. Dans un bloc `unsafe`, `greeting.asPtr()` fournit un `Ptr<i8>` en lecture seule. Gardez le propriétaire vivant pendant tous les accès. `CStr.read(ptr)` copie le texte dans une chaîne Rust. Le pointeur doit être non nul et lisible jusqu’au zéro inclus dans la même allocation. Un zéro interne à la construction ou des octets UTF-8 invalides à la lecture provoquent une panique.
+
+Pour passer un callback à C, déclarez son type dans le prototype et fournissez une fonction nommée exportée avec la même signature. Les fermetures ne sont pas acceptées.
+
+```ts
+/** @extern("C") */
+declare function apply_once(n: i32, callback: (x: i32) => i32): i32;
+/** @extern("C") */
+export function identity(x: i32): i32 { return x; }
+// SAFETY: La bibliothèque appelle la fonction une fois avec un entier 32 bits.
+unsafe(() => { console.log(apply_once(42, identity)); });
+```
+
+Cet exemple nécessite une bibliothèque qui définit `apply_once`. La commande suivante traduit les prototypes de [cInterop.h](examples/cInterop.h) en déclarations TypeScript.
+
+```sh
+rust-ts bindgen examples/cInterop.h -o declarations.ts
+```
+
+Sans `-o`, la commande écrit sur la sortie standard. Le générateur intégré accepte les prototypes simples, les entiers de largeur fixe, les flottants, les pointeurs simples et les callbacks directs. Il suppose un `int` de 32 bits et traduit `const char *` en `Ptr<i8>`. Vérifiez l’ABI de la cible avant utilisation. Les macros, les structures, les alias personnalisés, les fonctions variadiques et le prétraitement conditionnel nécessitent des déclarations manuelles.
+
+### Utiliser des pointeurs bruts
+
+Les opérations de [rawPointers.ts](examples/rawPointers.ts) s’exécutent sur la cible Rust. Placez un commentaire `// SAFETY:` immédiatement avant chaque bloc `unsafe(() => { ... })`. Expliquez pourquoi les accès sont valides. Le compilateur vérifie la présence de cette explication. La validité des pointeurs reste à votre charge.
+
+```ts
+// SAFETY: Le tableau reste alloué et l’écriture exclusive vise le deuxième élément initialisé.
+unsafe(() => {
+  let values: int[] = [10, 20];
+  const p: MutPtr<int> = mutPtrOf(values);
+  p.offset(1).write(42);
+  console.log(p.offset(1).read());
+});
+```
+
+`ptrOf` donne un pointeur en lecture seule. `offset` compte les éléments. Restez dans la même allocation et ne déréférencez jamais un pointeur nul ou situé après le dernier élément. Gardez les données alignées et initialisées, sans réallocation ni accès concurrent incompatible. Les lectures et écritures exigent des éléments `Copy`. `transmute<From, To>` accepte uniquement des types numériques de largeur fixe identique.
+
+### Contrôler la disposition mémoire
+
+Dans [memoryLayout.ts](examples/memoryLayout.ts), `@repr("C")` fixe l’ordre des champs selon les conventions C de la cible. `@packed` réduit l’alignement et exige des champs `Copy`. `@align(16)` impose un alignement minimal de 16 octets. Ces deux dernières annotations sont incompatibles. Pour une énumération numérique, `@repr("u8")` limite les valeurs explicites et implicites à 0–255.
+
+Les fonctions natives `sizeOf<T>()` et `alignOf<T>()` donnent des mesures en octets sur la cible Rust. Pour initialiser une valeur plus tard dans le même bloc, utilisez une seule écriture suivie d’une seule lecture.
+
+```ts
+const slot = new MaybeUninit<u32>();
+slot.write(42);
+const value = slot.assumeInit();
+```
+
+La lecture doit initialiser une variable ou être renvoyée directement par `return`. Le compilateur produit une variable locale Rust sans bloc `unsafe`.
+
+### Lire et écrire des octets avec Uint8Array et DataView
+
+`new Uint8Array(n)` crée un tableau de `n` octets à zéro. Avec une liste ou un autre tableau d’octets, le constructeur copie les valeurs. La longueur reste fixe.
+
+```ts
+let packet = new Uint8Array(7);
+const view = new DataView(packet.buffer, 1, 6);
+view.setUint16(0, 0x1234);
+view.setFloat32(2, -1.5, true);
+console.log(view.getUint16(0), view.getFloat32(2, true)); // 4660 -1.5
+console.log(packet[1], packet[2]); // 18 52
+```
+
+Les positions sont en octets et partent du début de la vue. Les méthodes `get` et `set` acceptent les formats `Int8`, `Uint8`, `Int16`, `Uint16`, `Int32`, `Uint32`, `Float32` et `Float64`. Pour les valeurs sur plusieurs octets, l’ordre par défaut est big-endian. Passe `true` en dernier argument pour lire ou écrire en little-endian.
+
+Rust stocke le tableau dans un `Vec<u8>`. Une vue locale emprunte une tranche `&[u8]` ou `&mut [u8]` sans copier le paquet. Construis-la sur le tableau d’origine et donne le décalage et la longueur au constructeur. Pour une vue en écriture, attends sa dernière utilisation avant de relire le tableau. Passe le tableau aux fonctions et crée la vue sur place. Un accès hors limites arrête le programme Rust. Voir [binaryData.ts](examples/binaryData.ts).
+
 ### Lire des fichiers binaires avec Buffer
 
 Sans argument d’encodage, `await readFile(path)` renvoie un `Buffer` représenté en Rust par un `Vec<u8>`. Les octets sont conservés tels quels, y compris les zéros. Pour afficher la taille et le contenu hexadécimal d’un petit fichier, lance cet [exemple](examples/cli/bytes.ts).
@@ -1778,9 +1980,10 @@ println!("nickname: {}", crate::rust_ts_shown(&account.nickname));
 - `console.log(x)` et `${x}` affichent la valeur ou `undefined`, comme Node.js, au lieu de `Some(...)` / `None`, même pour une `Option<T>` écrite avec `Some(1)`. L'enveloppe `rust_ts_shown` (module `rust_ts/optional.rs`) n'alloue rien.
 - `res.json` omet la clé d'une valeur `undefined`, comme `JSON.stringify` : les champs optionnels d'une interface reçoivent `#[serde(skip_serializing_if = "Option::is_none")]`, et un littéral objet ajoute la clé seulement quand la valeur est présente, dans l'ordre des clés. Dans un tableau, `undefined` devient `null`, comme en JavaScript. Une réponse entière optionnelle (`res.json(u?.name)`) reste refusée.
 - `a || b` hors d'une condition donne une valeur, comme en JavaScript : `a` quand il est vrai, sinon `b`. `name || "anonyme"` avec `name: string | undefined` est un `string` (`match name { Some(value) if !value.is_empty() => value, _ => String::from("anonyme") }`) ; `n || 50` remplace 0, `x || 1.5` remplace 0 et NaN ; `a || b || "z"` essaie `a`, puis `b`, puis `"z"`. `b` n'est évalué que si `a` est faux. Un tableau ou un objet qui n'est pas optionnel est toujours vrai : `||` y est refusé. Entre booléens, `||` garde son sens.
-- Reste à venir : le rétrécissement d'un champ (`if (req.user) { req.user.id }`) : copie-le d'abord dans une constante (`const user = req.user;`).
+- Un champ se rétrécit comme une variable : après `if (!req.user) return ...;`, `req.user.id` lit la valeur (`let Some(user) = req.user.as_ref() else { ... };`), et `if (u.home !== undefined && u.home.city !== undefined)` donne deux `if let`. Deux valeurs testées ensemble donnent `if let (Some(a), Some(b)) = (a, b)`. Si le champ change ensuite (`u.nick = undefined;`, `this.clear()`), la valeur lue avant le changement est une copie.
+- Reste à venir : lire un champ rétréci après l'avoir modifié (`if (this.cache === undefined) { this.cache = load(); } return this.cache;`), modifier sur place un tableau facultatif (`u.tags.push("x")`), et un champ lu dans une fonction fléchée, que TypeScript ne rétrécit pas non plus.
 
-Essaie `rust-ts run examples/truthiness.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/truthiness.ts`. `examples/http/accounts.ts` teste un compte absent, une requête vide et des champs `undefined` dans des routes Express ; `tests/truthiness.test.ts` compare les deux exemples à Node.js.
+Essaie `rust-ts run examples/truthiness.ts` et `rust-ts run examples/optionalFields.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/truthiness.ts`. `examples/http/accounts.ts` teste un compte absent, une requête vide et des champs `undefined` dans des routes Express ; `tests/truthiness.test.ts` compare les deux exemples à Node.js.
 
 ### Erreurs et try/catch
 
@@ -2900,6 +3103,74 @@ Pour les structures internes, le compilateur déduit `Debug`, `Clone` et `Partia
 
 Sans fabrique explicite, le Rust généré implémente aussi `Default` si le constructeur public peut être appelé sans argument. Il réutilise alors les initialisations de la classe et les valeurs par défaut du constructeur.
 
+## Dérivations choisies avec `@derive`
+
+rust-ts choisit déjà les traits dérivés dont ton programme a besoin. Pour en demander d'autres, écris-les dans un commentaire JSDoc, sur une interface de données, une classe, un enum ou une union :
+
+```ts
+/** @derive(Debug, Copy, Default, Eq, Hash, Ord) */
+interface GridPoint {
+  row: int;
+  column: int;
+}
+
+let points = new Map<GridPoint, int>(); // GridPoint sert de clé
+```
+
+- Les traits acceptés sont `Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`, `Hash`, `PartialOrd` et `Ord`. Ceux dont ils dépendent sont ajoutés (`Ord` ajoute `Eq` et `PartialOrd`).
+- Une dérivation impossible est refusée avant rustc : `Copy` avec un champ `string`, `Eq` avec un `double`, un nom inconnu ou répété.
+- Les macros de trois crates s'importent par leur nom :
+
+```ts
+import { Serialize, Deserialize } from "rust:serde";
+import { Error as ErrorDerive } from "rust:thiserror";
+import { Parser } from "rust:clap";
+
+/** @derive(Serialize, Deserialize) @serde(rename_all = "camelCase") */
+export interface RecordData { item_count: int }
+
+/** @derive(ErrorDerive) @error("invalid item {code}") */
+export interface InvalidItem { code: int }
+
+/** @derive(Parser) @command(name = "inventory") */
+export interface CommandLine { count: int }
+```
+
+Voir [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts) et `tests/derives.test.ts`.
+
+## Fonctions exécutées à la compilation (`@const`)
+
+Une fonction marquée `@const` devient un `const fn` : rustc calcule les constantes de module qui l'appellent, et le programme démarre avec le résultat. Une table ou une taille calculée ne coûte rien à l'exécution.
+
+```ts
+/** @const */
+function kilobytes(n: int): int {
+  if (n < 0) throw new Error("a size cannot be negative");
+  return n * 1024;
+}
+
+const BUFFER = kilobytes(64);
+```
+
+```rust
+const BUFFER: i32 = kilobytes(64);
+
+const fn kilobytes(n: i32) -> i32 {
+    if n < 0 {
+        panic!("{}", "a size cannot be negative");
+    }
+    n * 1024
+}
+```
+
+- Un `throw` atteint pendant le calcul arrête la compilation : `const BUFFER = kilobytes(-1);` ne compile pas.
+- Un `FixedArray` calculé devient un `static` sans `LazyLock` : `static CRC_STATIC: [u32; 256] = crc_table();`.
+- La fonction manipule des nombres, des booléens et des `FixedArray`. Elle peut utiliser `if`, `switch`, les ternaires, `while`, `for (let i = ...)`, les méthodes des entiers, les constantes connues à la compilation et les autres fonctions `@const`. Un texte, un tableau qui grandit, `for...of`, `Math`, `console.log` ou une fonction sans `@const` sont refusés avec un message.
+- La même fonction s'appelle aussi pendant l'exécution, et le programme tourne tel quel sous Node.js.
+- Une constante qui appelle une fonction ordinaire reste calculée au démarrage.
+
+Voir [compileTime.ts](examples/compileTime.ts), comparé à Node.js par `tests/constFunctions.test.ts`.
+
 ## Enums et switch
 
 ```ts
@@ -3232,6 +3503,19 @@ Ces méthodes donnent les mêmes résultats que sous Node.js :
 
 Lance [arrayMethods.ts](examples/arrayMethods.ts) avec `rust-ts run examples/arrayMethods.ts`.
 
+### Réserver de la place dans un tableau
+
+Quand tu connais le nombre approximatif de valeurs à ajouter, utilise `withCapacity<T>(n)`. Rust crée un `Vec<T>` vide avec de la place pour au moins `n` éléments.
+
+```ts
+let values = withCapacity<int>(2);
+console.log(values.length); // 0
+values.push(10, 20, 30);
+console.log(values.length); // 3
+```
+
+La capacité doit être un entier positif ou nul. Le tableau peut grandir au-delà de la capacité initiale. Sous Node.js, `prelude/node.mjs` vérifie l'argument et renvoie un tableau vide. JavaScript ne permet pas de réserver explicitement la mémoire. Voir [withCapacity.ts](examples/withCapacity.ts).
+
 ### Tableaux de taille fixe (`FixedArray`)
 
 `FixedArray<int, 4>` est un tableau dont la longueur ne change jamais. Il devient `[i32; 4]` en Rust, sans allocation sur le tas. La taille peut être un paramètre de type, `N extends number` : le compilateur vérifie alors que les tailles correspondent.
@@ -3453,10 +3737,23 @@ names.write(list => list.push("Grace"));    // verrou exclusif
 ```
 
 - **Canaux** : `channel<T>()` renvoie un `Sender<T>` et un `Receiver<T>`. Chaque thread qui capture le `Sender` reçoit sa propre copie. `tx.send(v)` déplace le message, ou le clone s’il sert encore ensuite. `rx.recv()` attend le message suivant et renvoie `None` une fois tous les `Sender` fermés. `rx.tryRecv()` n’attend pas : il renvoie `None` si aucun message n’est déjà arrivé. Une boucle `for (const m of rx)` lit les messages jusqu’à la fermeture de tous les `Sender`. Ferme celui du thread courant avec `tx.close()` avant cette boucle, sinon elle ne s’arrête jamais. Un `Receiver` appartient à un seul thread : le partager est refusé, et utiliser `tx` après `close()` aussi.
-- **Atomiques** : `AtomicI32`, `AtomicI64`, `AtomicUsize` et `AtomicBool` deviennent `Arc<AtomicI32>`... Leurs méthodes sont `load`, `store`, `swap` et `compareExchange(actuelle, nouvelle)`, qui renvoie `Ok(précédente)` ou `Err(valeur réelle)`. Les entiers ont aussi `fetchAdd`, `fetchSub`, `fetchMax` et `fetchMin`. Toutes utilisent `Ordering::SeqCst`, et `fetchAdd` reboucle en cas de dépassement, comme en Rust.
+- **Atomiques**. `AtomicI32`, `AtomicI64`, `AtomicUsize` et `AtomicBool` proposent `load`, `store`, `swap` et `compareExchange`. Les entiers ont aussi `fetchAdd`, `fetchSub`, `fetchMax` et `fetchMin`. Sans ordre explicite, les opérations utilisent `SeqCst`.
 - **RwLock** : `new RwLock(v)` devient `Arc<RwLock<T>>`. `get`, `set` et `update` fonctionnent comme sur un `Mutex`. `read(f)` prend un verrou partagé, donc plusieurs lecteurs peuvent travailler en même temps, mais le callback ne peut pas modifier la valeur. `write(f)` prend le verrou exclusif.
 
-Comme `Mutex`, ces valeurs ne peuvent pas encore être des champs d’objet, et elles ne s’exécutent que compilées. Voir [channels.ts](examples/channels.ts).
+Les atomiques, `Mutex`, `RwLock` et `SpinLock` peuvent être des champs directs d’un objet partagé entre threads. Les extrémités de canaux restent locales. Voir [channels.ts](examples/channels.ts) et [atomicOrders.ts](examples/atomicOrders.ts).
+
+| Opération | Ordres acceptés sous forme de chaînes littérales |
+| --- | --- |
+| `load`, échec de `compareExchange` | `Relaxed`, `Acquire`, `SeqCst` |
+| `store` | `Relaxed`, `Release`, `SeqCst` |
+| `swap`, `fetch*`, succès de `compareExchange` | `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst` |
+| `atomicFence(order)` | `Acquire`, `Release`, `AcqRel`, `SeqCst` |
+
+Avec `n.compareExchange(0, 1, "AcqRel", "Acquire")`, le troisième argument règle le succès et le quatrième l’échec. Si seul le succès est indiqué, l’échec reprend cet ordre avec deux adaptations. `Release` devient `Relaxed` et `AcqRel` devient `Acquire`.
+
+`SpinLock<T>` utilise la bibliothèque Rust `spin` et expose `get`, `set`, `update` et `lock`. Réservez-le aux sections critiques courtes. Une attente active consomme du temps processeur. Évitez de reprendre le même verrou dans son callback.
+
+`UnsafeCell<T>` reste local au thread et accepte des valeurs `Copy`. Ses méthodes `read()` et `write(value)` exigent un bloc `unsafe` avec un commentaire `// SAFETY:` justifiant l’absence d’accès incompatibles. La cellule seule ne synchronise aucun accès.
 
 ## Propriété partagée : Rc, Weak, RefCell et Arc
 

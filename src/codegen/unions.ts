@@ -1,3 +1,4 @@
+import { layoutAttribute } from "../layout.js";
 // Discriminated unions: `type Shape = { kind: "circle"; r: double } | Rect;` → Rust `enum` with data.
 // Inline members become struct variants (`Circle { r: f64 }`), named interfaces tuple variants (`Rect(Rect)`).
 // `switch (s.kind)` and `if (s.kind === "circle")` narrow `s` to one variant: `match` / `if let` with bindings.
@@ -59,6 +60,7 @@ export function unionInfo(decl: UnionDecl, ctx: Ctx): UnionInfo {
   return { tag, variants, constructed: new Set() };
 }
 
+import { explicitDerives } from "./derives.js";
 const DERIVE = "#[derive(Debug, Clone, PartialEq)]";
 
 export function emitUnion(decl: UnionDecl, ctx: Ctx, comments?: Comment[]): string[] {
@@ -70,7 +72,13 @@ export function emitUnion(decl: UnionDecl, ctx: Ctx, comments?: Comment[]): stri
   const hasTrait = variants.some(v => v.struct
     ? [...(ctx.types.get(v.struct)?.fields.values() ?? [])].some(f => containsTrait(f.ty))
     : [...v.fields.values()].some(f => containsTrait(f.ty)));
+  if (decl.layout) lines.push(layoutAttribute(decl.layout));
   if (!hasTrait) lines.push(DERIVE);
+  const extra = explicitDerives(decl, ctx);
+  if (hasTrait && extra.traits.size) fail("cannot derive on trait object variants", decl.pos);
+  const additional = [...extra.traits].filter(t => !["Debug", "Clone", "PartialEq"].includes(t));
+  if (additional.length) lines.push(`#[derive(${additional.join(", ")})]`);
+  lines.push(...extra.attrs);
   lines.push(`${decl.exported ? "pub " : ""}enum ${decl.name} {`);
   decl.members.forEach((m, i) => {
     const v = variants[i]!;

@@ -1,3 +1,4 @@
+import { DATA_VIEW, dataViewSource } from "./binaryData.js";
 import { movesArguments } from "./arrayMethods.js";
 import { isLikeMatch, matchSubjectType, shapeBindings } from "./likePatterns.js";
 import { unifyTraits } from "./traits.js";
@@ -112,7 +113,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         uses.push(live => { for (const b of entry) live.add(b); });
       }
     }
-    const viewSources = new Map<object, object>();
+    const viewSources = new Map<object, { decl: object; param?: ParamInfo }>();
     function bind(name: string, ty: Ty, decl: object, param?: ParamInfo) {
       const v = { rustName: name, ty, mutable: true };
       bindings.set(v, { name, decl, param, depth });
@@ -188,7 +189,14 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (mode === "mut") {
             ctx.mutated.add(b.decl);
             const source = viewSources.get(b.decl);
-            if (source) ctx.mutated.add(source);
+            if (source) {
+              ctx.mutated.add(source.decl);
+              const param = source.param;
+              if (param && !param.fixed && !param.input && param.mode !== "mut") {
+                param.mode = "mut";
+                changed = true;
+              }
+            }
           }
           if (mode === "owned") ctx.consumed.add(b.decl);
           if (mode === "mut") for (const closure of closures) {
@@ -324,7 +332,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             }
             // res.status(...), res.json(...) in a middleware: the reply of the request, a &mut ExpressResponse.
             const mut = fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
-              (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property);
+              (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property) ||
+              (recvTy.name === "RustTsArena" && (property === "alloc" || property === "reset")) ||
+              (recvTy === DATA_VIEW && property.startsWith("set"));
             // Joining a thread consumes its handle.
             const consumes = consumingMethods.has(property) || wrapperConsumes(recvTy, property) || syncConsumes(recvTy, property) || (property === "join" && recvTy.name === "JoinHandle") ||
               (property === "release" && recvTy.name === PG_CLIENT.name);
@@ -474,11 +484,16 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               s.init.callee.property === "subarray" && s.init.callee.object.kind === "Identifier") {
             const source = ctx.lookup(s.init.callee.object.name);
             const binding = source && bindings.get(source);
-            if (binding && source.ty.name === "Vec") viewSources.set(s, binding.decl);
+            if (binding && source.ty.name === "Vec") viewSources.set(s, binding);
+          }
+          const bytes = dataViewSource(s.init, ctx);
+          if (bytes) {
+            const binding = bindings.get(ctx.lookup(bytes.name)!);
+            if (binding) viewSources.set(s, binding);
           }
           const place = s.pattern && s.init && ["Identifier", "MemberExpr", "IndexExpr", "ThisExpr"].includes(s.init.kind);
           if (s.init) visit(s.init, place ? "ref" : "owned");
-          const t = s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
+          const t = bytes ? DATA_VIEW : s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
           if (s.pattern) patternTypes(s.pattern, t, ctx).forEach(([b, bt]) => bind(b.name, bt, b));
           else bind(s.name, t, s);
           break;

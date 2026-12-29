@@ -52,6 +52,9 @@ interface Index<Key, Value> { get(index: Key): Value; set?(index: Key, value: Va
  */
 interface FixedArray<T, N extends number> extends Array<T> { readonly length: N; }
 
+/** Empty growable array. Rust reserves space for at least capacity elements. */
+declare function withCapacity<T>(capacity: number): T[];
+
 // Kinds (P8-5c2). A type constructor given to an interface: Rust's generic associated types.
 /**
  * A type that waits for its argument, `this["T"]`:
@@ -75,6 +78,47 @@ declare module "rust:uuid" {
   }
 }
 
+declare class Arena<T> {
+  constructor(capacity: usize);
+  alloc(value: T): usize;
+  read(index: usize): T;
+  len(): usize;
+  reset(): void;
+}
+interface StaticRef<T> { read(): T }
+declare function leakStatic<T>(value: T): StaticRef<T>;
+declare function allocationCount(): usize;
+
+declare class Volatile<T> {
+  constructor(address: usize | MutPtr<T>);
+  read(): T;
+  write(value: T): void;
+}
+declare class f32x4 {
+  private constructor();
+  static of(a: f32, b: f32, c: f32, d: f32): f32x4;
+  static splat(value: f32): f32x4;
+  add(other: f32x4): f32x4;
+  sub(other: f32x4): f32x4;
+  mul(other: f32x4): f32x4;
+  lane(index: 0 | 1 | 2 | 3): f32;
+}
+declare module "rust:std/arch/x86_64" {
+  export class X86_64 {
+    private constructor();
+    static addPs(a: f32x4, b: f32x4): f32x4;
+    static subPs(a: f32x4, b: f32x4): f32x4;
+    static mulPs(a: f32x4, b: f32x4): f32x4;
+  }
+}
+declare function asmU32(op: "add" | "sub" | "xor", left: u32, right: u32): u32;
+
+declare module "rust:serde" {
+  export const Serialize: unique symbol;
+  export const Deserialize: unique symbol;
+}
+declare module "rust:thiserror" { export const Error: unique symbol; }
+declare module "rust:clap" { export const Parser: unique symbol; }
 declare module "rust:std/time" {
   export class Duration {
     private constructor();
@@ -274,52 +318,68 @@ declare class RefCell<T> {
 /** A channel between threads: `const [tx, rx] = channel<int>()`. → `mpsc::channel::<T>()` */
 declare function channel<T>(): [Sender<T>, Receiver<T>];
 
-/** An integer shared between threads without a lock (sequentially consistent). → Rust `Arc<AtomicI32>` */
+type LoadOrder = "Relaxed" | "Acquire" | "SeqCst";
+type StoreOrder = "Relaxed" | "Release" | "SeqCst";
+type MemoryOrder = LoadOrder | StoreOrder | "AcqRel";
+declare function atomicFence(order: Exclude<MemoryOrder, "Relaxed">): void;
+declare class UnsafeCell<T> {
+  constructor(value: T);
+  read(): T;
+  write(value: T): void;
+}
+declare class SpinLock<T> {
+  constructor(value: T);
+  get(): T;
+  set(value: T): void;
+  update(fn: (value: T) => T): void;
+  lock<R>(fn: (value: T) => R): R;
+}
+/** An integer shared between threads without a lock (SeqCst by default). → Rust `Arc<AtomicI32>` */
 declare class AtomicI32 {
   constructor(value: i32);
-  load(): i32;
-  store(value: i32): void;
+  load(order?: LoadOrder): i32;
+  store(value: i32, order?: StoreOrder): void;
   /** Stores `value` and gives the previous value. */
-  swap(value: i32): i32;
+  swap(value: i32, order?: MemoryOrder): i32;
   /** Stores `next` if the value is `current`: Ok(previous), otherwise Err(actual value). */
-  compareExchange(current: i32, next: i32): Result<i32, i32>;
+  compareExchange(current: i32, next: i32, success?: MemoryOrder, failure?: LoadOrder): Result<i32, i32>;
   /** Adds and gives the previous value (wraps around on overflow). */
-  fetchAdd(value: i32): i32;
-  fetchSub(value: i32): i32;
-  fetchMax(value: i32): i32;
-  fetchMin(value: i32): i32;
+  fetchAdd(value: i32, order?: MemoryOrder): i32;
+  fetchSub(value: i32, order?: MemoryOrder): i32;
+  fetchMax(value: i32, order?: MemoryOrder): i32;
+  fetchMin(value: i32, order?: MemoryOrder): i32;
 }
 /** → Rust `Arc<AtomicI64>` */
 declare class AtomicI64 {
   constructor(value: i64);
-  load(): i64;
-  store(value: i64): void;
-  swap(value: i64): i64;
-  compareExchange(current: i64, next: i64): Result<i64, i64>;
-  fetchAdd(value: i64): i64;
-  fetchSub(value: i64): i64;
-  fetchMax(value: i64): i64;
-  fetchMin(value: i64): i64;
+  load(order?: LoadOrder): i64;
+  store(value: i64, order?: StoreOrder): void;
+  swap(value: i64, order?: MemoryOrder): i64;
+  compareExchange(current: i64, next: i64, success?: MemoryOrder, failure?: LoadOrder): Result<i64, i64>;
+  fetchAdd(value: i64, order?: MemoryOrder): i64;
+  fetchSub(value: i64, order?: MemoryOrder): i64;
+  fetchMax(value: i64, order?: MemoryOrder): i64;
+  fetchMin(value: i64, order?: MemoryOrder): i64;
 }
 /** → Rust `Arc<AtomicUsize>` */
 declare class AtomicUsize {
   constructor(value: usize);
-  load(): usize;
-  store(value: usize): void;
-  swap(value: usize): usize;
-  compareExchange(current: usize, next: usize): Result<usize, usize>;
-  fetchAdd(value: usize): usize;
-  fetchSub(value: usize): usize;
-  fetchMax(value: usize): usize;
-  fetchMin(value: usize): usize;
+  load(order?: LoadOrder): usize;
+  store(value: usize, order?: StoreOrder): void;
+  swap(value: usize, order?: MemoryOrder): usize;
+  compareExchange(current: usize, next: usize, success?: MemoryOrder, failure?: LoadOrder): Result<usize, usize>;
+  fetchAdd(value: usize, order?: MemoryOrder): usize;
+  fetchSub(value: usize, order?: MemoryOrder): usize;
+  fetchMax(value: usize, order?: MemoryOrder): usize;
+  fetchMin(value: usize, order?: MemoryOrder): usize;
 }
 /** A boolean shared between threads without a lock. → Rust `Arc<AtomicBool>` */
 declare class AtomicBool {
   constructor(value: boolean);
-  load(): boolean;
-  store(value: boolean): void;
-  swap(value: boolean): boolean;
-  compareExchange(current: boolean, next: boolean): Result<boolean, boolean>;
+  load(order?: LoadOrder): boolean;
+  store(value: boolean, order?: StoreOrder): void;
+  swap(value: boolean, order?: MemoryOrder): boolean;
+  compareExchange(current: boolean, next: boolean, success?: MemoryOrder, failure?: LoadOrder): Result<boolean, boolean>;
 }
 
 // ---------- Numeric types (number → int by default) ----------
@@ -349,6 +409,93 @@ type u32 = number;
 type u64 = number;
 type u128 = number;
 type usize = number;
+/** Size in bytes on the native target, including padding. */
+/** Owns a NUL-terminated UTF-8 buffer. Interior NUL bytes are rejected. */
+declare class CString {
+  constructor(text: string);
+  asPtr(): Ptr<i8>;
+}
+declare class CStr {
+  private constructor();
+  static read(pointer: Ptr<i8>): string;
+}
+/** Explain bounds, alignment, initialization and aliasing in a preceding // SAFETY: comment. */
+declare function unsafe(body: () => void): void;
+interface Ptr<T> {
+  read(): T;
+  offset(elements: int): Ptr<T>;
+  isNull(): boolean;
+}
+interface MutPtr<T> extends Ptr<T> {
+  write(value: T): void;
+  offset(elements: int): MutPtr<T>;
+}
+declare function ptrOf<T>(values: T[]): Ptr<T>;
+declare function mutPtrOf<T>(values: T[]): MutPtr<T>;
+declare function nullPtr<T>(): Ptr<T>;
+declare function nullMutPtr<T>(): MutPtr<T>;
+declare function transmute<From extends number, To extends number>(value: From): To;
+interface TcpListener {
+  localAddress(): string;
+  accept(): TcpStream;
+  [Symbol.dispose](): void;
+}
+interface TcpStream {
+  localAddress(): string;
+  peerAddress(): string;
+  setReadTimeout(ms: int): void;
+  writeAll(bytes: Uint8Array): void;
+  readExact(count: int): Uint8Array;
+  [Symbol.dispose](): void;
+}
+interface UdpSocket {
+  localAddress(): string;
+  setReadTimeout(ms: int): void;
+  sendTo(bytes: Uint8Array, address: string): usize;
+  receive(): Uint8Array;
+  receiveFrom(): [Uint8Array, string];
+  [Symbol.dispose](): void;
+}
+declare function tcpListen(address: string): TcpListener;
+declare function tcpConnect(address: string): TcpStream;
+declare function udpBind(address: string): UdpSocket;
+declare const libc: {
+  getpid(): i32;
+  isatty(fd: 0 | 1 | 2): i32;
+};
+
+interface ReadOnlyFile {
+  /** Borrowed Unix fd or Windows HANDLE. Never close it separately. */
+  descriptor(): usize;
+  size(): u64;
+  /** The file must stay unchanged for the lifetime of the mapping. */
+  mapReadOnly(): MappedBytes;
+  [Symbol.dispose](): void;
+}
+interface MappedBytes {
+  byteLength(): usize;
+  byteAt(index: usize): u8;
+  [Symbol.dispose](): void;
+}
+declare function openReadOnly(path: string): ReadOnlyFile;
+
+interface ProcessOutput {
+  readonly status: int;
+  readonly ok: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error: string;
+}
+declare function waitForSignal(signal: "SIGINT" | "SIGTERM" | "SIGBREAK", timeoutMs: int): Promise<boolean>;
+declare function runProcess(program: string, args?: string[], input?: string): ProcessOutput;
+
+declare function sizeOf<T>(): usize;
+declare class MaybeUninit<T> {
+  write(value: T): void;
+  assumeInit(): T;
+}
+/** Required alignment in bytes on the native target. */
+declare function alignOf<T>(): usize;
 type f32 = number;
 type f64 = number;
 

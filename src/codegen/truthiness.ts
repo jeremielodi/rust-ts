@@ -11,7 +11,8 @@
 import type { BinaryExpr, Expr, IfStmt, Stmt } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx, type VarInfo } from "./context.js";
 import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
-import { binding, narrowed, noneTest, writes } from "./optional.js";
+import { binding, narrowed, noneTest, presentValue, writes, type OptionNarrowing } from "./optional.js";
+import { openFields } from "./narrowing.js";
 import { isCopy, isFloat, isInt, isKnown, isString, renderType, type Ty } from "./types.js";
 
 /** The value type of an optional operand. */
@@ -116,10 +117,11 @@ function reads(name: string, exprs: Expr[]): boolean {
 }
 
 /** The value of a narrowed variable seen by a closure: a copy, a `&str` or a reference. */
-function closureValue(name: string, inner: Ty): { source: string; info: (v: VarInfo) => VarInfo } {
-  if (isCopy(inner)) return { source: name, info: v => ({ rustName: v.rustName, ty: inner, mutable: false }) };
+function closureValue(variable: VarInfo, inner: Ty): { source: string; info: (v: VarInfo) => VarInfo } {
+  const source = presentValue(variable, inner);
+  if (isCopy(inner)) return { source, info: v => ({ rustName: v.rustName, ty: inner, mutable: false }) };
   return {
-    source: `${name}.${isString(inner) ? "as_deref" : "as_ref"}()`,
+    source,
     info: v => ({ rustName: v.rustName, ty: inner, mutable: false, mode: "ref" }),
   };
 }
@@ -153,21 +155,44 @@ function logical(e: BinaryExpr, ctx: Ctx): string {
  */
 export function narrowedChain(e: Expr, ctx: Ctx): string | undefined {
   if (!isLogical(e)) return undefined;
+  // `u.age !== undefined && u.age > 17`: the field is a variable in the chain (narrowing.ts).
+  ctx.pushScope();
+  const close = openFields(e, [], ctx);
+  try {
+    return openChain(e, ctx);
+  } finally {
+    close();
+    ctx.popScope();
+  }
+}
+
+function openChain(e: BinaryExpr, ctx: Ctx): string | undefined {
   const op = e.op as "&&" | "||";
   const [first, ...rest] = flatten(e, op);
   const p0 = presence(first!, op);
   const n = p0 ? narrowed({ subject: p0.subject }, ctx) : undefined;
   if (n && p0 && rest.length && reads(n.name, rest)) {
     const p = n.v.rustName;
-    const value = closureValue(p, n.inner);
+    const value = closureValue(n.v, n.inner);
     const test = p0.truthy ? valueTest(n.inner, p, op === "||") : undefined;
     ctx.pushScope();
     ctx.declare(n.name, value.info(n.v));
-    const body = [...(test ? [test] : []), ...rest.map(x => operand(x, op, ctx))].join(` ${op} `);
+    const body = [...(test ? [test] : []), ...operands(rest, op, ctx)].join(` ${op} `);
     ctx.popScope();
     return `${value.source}.${op === "&&" ? "is_some_and" : "is_none_or"}(|${p}| ${body})`;
   }
   return undefined;
+}
+
+/** The operands after a narrowed one: `a !== undefined && b !== undefined && a < b` narrows `b` too. */
+function operands(rest: Expr[], op: "&&" | "||", ctx: Ctx): string[] {
+  const [first, ...more] = rest;
+  if (!first) return [];
+  if (more.length) {
+    const chain = narrowedChain(rest.reduce((left, right): Expr => ({ kind: "BinaryExpr", op, left, right, pos: left.pos })), ctx);
+    if (chain) return [chain];
+  }
+  return [operand(first, op, ctx), ...operands(more, op, ctx)];
 }
 
 /** A variable narrowed by a truthy test, with the tests that follow it in the `&&` chain. */
@@ -213,34 +238,106 @@ function presentHead(n: Narrowing, ctx: Ctx): { head: string; declare: () => voi
   const name = n.v.rustName;
   const plain = !(n.truthy && valueTest(n.inner, name, false)) && !n.rest.length;
   // A copy, a `&str`, or a reference to the value: `&x` alone, `x.as_ref()` before `.filter`.
-  const source = plain || isCopy(n.inner) || isString(n.inner) ? b.source : `${name}.as_ref()`;
-  const code = plain ? "" : filter(n, b.info, ctx, () => n.rest.map(x => operand(x, "&&", ctx)), true);
+  // The copy of a field is filtered by reference.
+  const cloned = !!n.v.place?.clone;
+  const source = plain || cloned || isCopy(n.inner) || isString(n.inner) ? b.source : presentValue(n.v, n.inner);
+  const seen: VarInfo = cloned ? { ...b.info, mode: "ref" } : b.info;
+  const code = plain ? "" : filter(n, seen, ctx, () => operands(n.rest, "&&", ctx), !cloned);
   return { head: `let Some(${name}) = ${source}${code}`, declare: () => ctx.declare(n.name, b.info) };
 }
 
 /** `if (x) { ... }` (and `if (x && cond)`) where the branch reads `x`: `if let Some(x) = ...`. */
 export function truthyBranch(s: IfStmt, ctx: Ctx): { head: string; declare: () => void } | undefined {
+  const all = presentValues(s.test, [s.then], ctx);
+  if (all) return all;
   const n = narrowing(s.test, [s.then], ctx);
   return n && presentHead(n, ctx);
 }
 
 /** `x ? a : b` where `a` reads `x`: `if let Some(x) = ... { a } else { b }`. */
 export function truthyTernary(test: Expr, then: Expr, ctx: Ctx): { head: string; declare: () => void } | undefined {
+  const all = presentValues(test, [{ kind: "ExprStmt", expr: then, pos: then.pos }], ctx);
+  if (all) return all;
   const n = narrowing(test, [{ kind: "ExprStmt", expr: then, pos: then.pos }], ctx);
   return n && presentHead(n, ctx);
 }
 
 /** The type of `then` in `x ? then : other`, where `x` holds its value. */
 export function narrowedType(test: Expr, then: Expr, ctx: Ctx, typeOf: () => Ty): Ty {
-  const n = narrowing(test, [{ kind: "ExprStmt", expr: then, pos: then.pos }], ctx);
-  if (!n) return typeOf();
+  const body: Stmt[] = [{ kind: "ExprStmt", expr: then, pos: then.pos }];
+  const all = presentValues(test, body, ctx);
+  const n = all ? undefined : narrowing(test, body, ctx);
+  if (!all && !n) return typeOf();
   ctx.pushScope();
-  ctx.declare(n.name, binding(n, false).info);
+  if (all) all.declare();
+  else if (n) ctx.declare(n.name, binding(n, false).info);
   try {
     return typeOf();
   } finally {
     ctx.popScope();
   }
+}
+
+type Narrowed = { head: string; declare: () => void };
+
+/** The variables that every operand of a chain tests, when the code reads two of them or more. */
+function several(test: Expr, op: "&&" | "||", body: Stmt[], ctx: Ctx): (OptionNarrowing & { truthy: boolean })[] | undefined {
+  const parts = flatten(test, op);
+  if (parts.length < 2) return undefined;
+  const found: (OptionNarrowing & { truthy: boolean })[] = [];
+  let used = 0;
+  for (const part of parts) {
+    const p = presence(part, op);
+    const n = p && narrowed({ subject: p.subject }, ctx);
+    if (!p || !n || (p.truthy && n.inner.name === "bool") || found.some(f => f.name === n.name)) return undefined;
+    if (writes(n.name, body, ctx) || (n.v.decl && op === "||" && ctx.mutated.has(n.v.decl))) return undefined;
+    let read = false;
+    forEachExpr(body, e => { if (e.kind === "Identifier" && e.name === n.name) read = true; });
+    if (read) used++;
+    found.push({ ...n, truthy: p.truthy });
+  }
+  return used > 1 ? found : undefined;
+}
+
+const tuple = (parts: string[]): string => `(${parts.join(", ")})`;
+
+/** `if (a !== undefined && b) { ... }` → `if let (Some(a), Some(b)) = (a, b.filter(...)) { ... }`. */
+function presentValues(test: Expr, body: Stmt[], ctx: Ctx): Narrowed | undefined {
+  const found = several(test, "&&", body, ctx);
+  if (!found) return undefined;
+  const heads = found.map(n => ({ n, ...presentHead({ ...n, rest: [] }, ctx) }));
+  const prefix = (n: OptionNarrowing) => `let Some(${n.v.rustName}) = `;
+  const names = found.map(n => reads(n.name, expressions(body)) ? `Some(${n.v.rustName})` : "Some(_)");
+  return { head: `let ${tuple(names)} = ${tuple(heads.map(h => h.head.slice(prefix(h.n).length)))}`, declare: () => heads.forEach(h => h.declare()) };
+}
+
+/** `if (a === undefined || !b) { return; }` → `let (Some(a), Some(b)) = (a, b.filter(...)) else { return; };`. */
+export function absentValues(s: IfStmt, ctx: Ctx, leaves: (body: Stmt[]) => boolean): Narrowed | undefined {
+  if (s.else || !leaves(s.then.kind === "Block" ? s.then.body : [s.then])) return undefined;
+  const after = ctx.following.get(s) ?? [];
+  const found = several(s.test, "||", after, ctx);
+  if (!found) return undefined;
+  const names = found.map(n => reads(n.name, expressions(after)) ? `Some(${n.v.rustName})` : "Some(_)");
+  const values = found.map(n => keptValue({ ...n, rest: [] }, [], ctx));
+  return { head: `let ${tuple(names)} = ${tuple(values)} else {`, declare: () => found.forEach(n => ctx.declare(n.name, binding(n, true).info)) };
+}
+
+function expressions(body: Stmt[]): Expr[] {
+  const found: Expr[] = [];
+  forEachExpr(body, e => { found.push(e); });
+  return found;
+}
+
+/** The value that a guard keeps: `x`, or `x.filter(|x| ...)` with the tests that it passes. */
+function keptValue(n: Narrowing, rest: Expr[], ctx: Ctx): string {
+  const b = binding(n, true);
+  const place = n.v.place;
+  const byRef = place ? !place.clone : n.v.mode === "ref" || n.v.mode === "mut";
+  const copy = isCopy(n.inner);
+  // The closure sees the value by reference (a copy for Copy types).
+  const info: VarInfo = { rustName: n.v.rustName, ty: n.inner, mutable: false, ...(!copy && { mode: "ref" as const }) };
+  const code = filter(n, info, ctx, c => rest.map(x => keep(x, c)), copy || byRef);
+  return (code && byRef && !copy && !place ? `${n.v.rustName}.as_ref()` : b.source) + code;
 }
 
 /**
@@ -263,15 +360,7 @@ export function truthyGuard(s: IfStmt, ctx: Ctx, leaves: (body: Stmt[]) => boole
   if (n.v.decl && ctx.mutated.has(n.v.decl)) fail(`\`${n.name}\` is modified: it cannot be narrowed after this test`, subject.pos,
     `declare it with const, or read it with ${n.name} ?? defaultValue`);
   const b = binding(n, true);
-  const name = n.v.rustName;
-  const byRef = n.v.mode === "ref" || n.v.mode === "mut";
-  const copy = isCopy(n.inner);
-  const narrowingOf: Narrowing = { ...n, rest: [], truthy: true };
-  // The closure sees the value by reference (a copy for Copy types).
-  const info: VarInfo = { rustName: name, ty: n.inner, mutable: false, ...(!copy && { mode: "ref" as const }) };
-  const code = filter(narrowingOf, info, ctx, c => rest.map(x => keep(x, c)), copy || byRef);
-  const source = code && byRef && !copy ? `${name}.as_ref()` : b.source;
-  return { head: `let Some(${name}) = ${source}${code} else {`, declare: () => ctx.declare(n.name, b.info) };
+  return { head: `let Some(${n.v.rustName}) = ${keptValue({ ...n, rest: [], truthy: true }, rest, ctx)} else {`, declare: () => ctx.declare(n.name, b.info) };
 }
 
 /** A test of `if (!x || test) { return; }` turned into the condition the value keeps. */

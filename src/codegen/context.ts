@@ -22,6 +22,9 @@ export interface ParamInfo {
 }
 
 export interface FnSig {
+  foreignC?: boolean;
+  /** A @const function: rustc can call it (constFunctions.ts). */
+  constant?: boolean;
   /** The declared signature that this one specializes: both share their inferred bounds. */
   origin?: FnSig;
   async?: boolean;
@@ -48,6 +51,8 @@ export interface FieldInfo {
 
 /** Field interface (→ struct) or class (→ struct + impl). */
 export interface TypeInfo {
+  derive?: import("../ast.js").DeriveOptions;
+  layout?: import("../ast.js").Layout;
   /** A kind: its type, with this["T"] as argument (kinds.ts). */
   kindBody?: Ty;
   /** The Rust path of a kind parameter in scope: `Self::F`, `M::F`. */
@@ -197,10 +202,13 @@ export interface HandlerGuard {
 }
 
 export interface VarInfo {
+  byteOffset?: string;
   /** The value that a loop condition found in this optional variable, which the body assigns (loopNarrowing.ts). */
   outer?: VarInfo;
   using?: boolean;
   sliceView?: boolean;
+  /** An optional field read as a variable (narrowing.ts): its code, a recursive link, a value to copy. */
+  place?: { code: string; boxed: boolean; clone: boolean };
   mode?: ParamInfo["mode"];
   rustName: string;
   ty: Ty;
@@ -235,6 +243,10 @@ export function rustName(name: string): string {
 }
 
 export class Ctx {
+  countingAllocator = false;
+  unsafeBlock = false;
+  /** Inside a `const fn`: no `for` over a range. */
+  inConst = false;
   readonly borrowedFields = new Map<string, string>();
   readonly borrowedReturns = new Map<string, import("./borrows.js").BorrowedReturn>();
   borrowedCalls = new WeakMap<CallExpr, import("./borrows.js").BorrowedReturn>();
@@ -266,6 +278,7 @@ export class Ctx {
   eventLoop?: { loops: number; armDepth: number; tries: number; labeled: boolean };
   initializer?: string;
   startup?: string;
+  readonly deriveImports = new Map<string, string>();
   readonly derives = new Map<string, Set<string>>();
   readonly finishStructs: (() => void)[] = [];
   readonly namespaces = new Map<string, { module: string; name: string; source?: string; functions: Map<string, FnSig> }>();

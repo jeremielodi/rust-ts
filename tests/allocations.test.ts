@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { compileAndRun, hasRustc, runRust, rust } from "./helpers.js";
+import { compileAndRun, hasRustc, rust } from "./helpers.js";
 
 const pipeline = `
   let xs = ["ccc", "b", "aa"];
@@ -27,31 +27,13 @@ it.skipIf(!hasRustc())("keeps live sources and evaluates bounds before draining"
 });
 
 // Count heap calls only between input construction and printing, in a single-threaded binary.
-const counter = `
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-struct Counter;
-#[global_allocator]
-static ALLOC: Counter = Counter;
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        CALLS.fetch_add(1, SeqCst);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-`;
-
 it.skipIf(!hasRustc())("measures zero allocations for a small last-use sort and slice", () => {
   for (const live of [false, true]) {
-    const code = rust(pipeline + (live ? "console.log(xs.join(), ys.join());" : ""))
-      .replace("let ys =", "CALLS.store(0, SeqCst); let ys =")
-      .replace("println!", 'eprintln!("{}", CALLS.load(SeqCst)); println!');
-    const result = runRust(code + counter, "debug");
-    expect(result.stdout.trim().split(/\r?\n/)[0]).toBe("aa,ccc");
-    expect(result.stderr.trim()).toBe(live ? "7" : "0");
+    const measured = pipeline.replace("const ys", "const before = allocationCount(); const ys")
+      .replace("console.log", "const after = allocationCount(); console.log(after - before); console.log");
+    const result = compileAndRun('/** @globalAllocator("counting") */' + measured +
+      (live ? "console.log(xs.join(), ys.join());" : ""), "debug");
+    expect(result.stdout.trim().split(/\r?\n/).slice(0, 2)).toEqual([live ? "7" : "0", "aa,ccc"]);
+    expect(result.warnings).toBe("");
   }
 });

@@ -36,7 +36,7 @@ describe("threads: generated Rust", () => {
     expect(out).toContain("let m = Arc::new(Mutex::new(0));");
     expect(out).toContain("*m.lock().unwrap() = 2;");
     expect(out).toContain("{\n        let mut guard = m.lock().unwrap();\n        let n = *guard;\n        *guard = n + 1;\n    }");
-    expect(out).toContain("*m.lock().unwrap() * 2");
+    expect(out).toContain("{ let snapshot = *m.lock().unwrap(); snapshot } * 2");
     expect(out).toContain("{\n        let mut guard = xs.lock().unwrap();\n        let items = &mut *guard;\n        items.push(1);\n    }");
     expect(out).toContain("let guard = xs.lock().unwrap();\n        let items = &*guard;\n        items.len() as i32");
   });
@@ -65,7 +65,7 @@ describe("threads: diagnostics", () => {
     ["const h = spawn(() => 1);\nconsole.log(h.join(), h.join());", /`h` is joined, but it is still used afterwards/],
     ["const m = new Mutex<int>(0);\nconsole.log(m);", /a Mutex cannot be printed/],
     ["const h = spawn(() => 1);\nconsole.log(h);", /a thread handle cannot be printed/],
-    ["interface S { m: Mutex<int> }", /cannot be stored in a field yet: `S.m`/],
+    ["interface S { m: JoinHandle<int> }", /cannot be stored in a field yet: `S.m`/],
     ["const h = spawn((x: int) => x);", /takes no parameters/],
     ["const h = spawn(1);", /`spawn` expects an arrow function/],
     ["const m = new Mutex<int>(0);\nm.push(1);", /`Mutex` has no method `push`/],

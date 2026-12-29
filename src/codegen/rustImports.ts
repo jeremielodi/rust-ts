@@ -1,4 +1,5 @@
 // Explicit bindings only. Never interpolate arbitrary import paths into Rust.
+import { macroBindings } from "./derives.js";
 import type { CallExpr, ImportDecl } from "../ast.js";
 import { fail, type Ctx, type FnSig } from "./context.js";
 import { ATOM, emitExpr, inferType, wrap } from "./expr.js";
@@ -15,6 +16,9 @@ interface Binding {
 }
 
 const bindings = new Map<string, Binding>([
+  ["rust:std/arch/x86_64", {
+    name: "X86_64", type: ty("$X86_64"), factories: new Map(), queries: new Map(),
+  }],
   ["rust:std/time", {
     name: "Duration", type: DURATION, argument: "u64",
     factories: new Map([
@@ -35,6 +39,16 @@ const bindings = new Map<string, Binding>([
 ]);
 
 export function importRust(imp: ImportDecl, ctx: Ctx): void {
+  const macros = macroBindings.get(imp.source);
+  if (macros) {
+    if (!imp.bindings.length) fail("import a named derive macro", imp.pos);
+    for (const b of imp.bindings) {
+      if (!macros.includes(b.name) || b.typeOnly) fail("expected a derive macro from " + imp.source, b.pos);
+      if (!ctx.unbound(b.local) || ctx.deriveImports.has(b.local)) fail("duplicate import " + b.local, b.pos);
+      ctx.deriveImports.set(b.local, imp.source.slice(5) + "::" + b.name);
+    }
+    return;
+  }
   const binding = bindings.get(imp.source);
   if (!binding) fail("unsupported Rust module " + imp.source, imp.pos, "supported: " + [...bindings.keys()].join(", "));
   const [b] = imp.bindings;

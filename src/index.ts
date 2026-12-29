@@ -6,6 +6,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { compileProject } from "./compiler.js";
+import { allocationSites } from "./allocations.js";
+import { cDeclarations } from "./cHeaders.js";
 import { CompileError, formatError } from "./diagnostics.js";
 import { parse } from "./parser.js";
 import { runTests } from "./testRunner.js";
@@ -18,6 +20,9 @@ import { compileFolder } from "./folders.js";
 const USAGE = `Usage: rust-ts <file.ts> [-o output.rs | --ast | --typed-ast]
         rust-ts [build | run] <folder> [-o rust-folder] [--native] [--dev]
         rust-ts build <file.ts> --wasm [-o module.wasm] [--dev]
+        rust-ts build <file.ts> --target thumbv7em-none-eabi|riscv32imac-unknown-none-elf [-o firmware.elf]
+        rust-ts bindgen <header.h> [-o declarations.ts]
+        rust-ts build <file.ts> [--cdylib | --staticlib] [-o library] [--dev]
         rust-ts build <file.ts> [-o executable] [--native] [--dev]
         rust-ts cargo <file.ts> [-o directory]
         rust-ts run <file.ts> [-o executable] [--native] [--dev] [-- arguments...]
@@ -29,6 +34,7 @@ Options:
   --native      optimize the binary for this machine's processor
   --dev         compile without optimization, with debug assertions and overflow checks
   --ast         print the syntax tree (AST) as JSON instead of generating Rust
+  --allocations list potential allocation sites in generated Rust as JSON
   --typed-ast   print the entry AST with resolved function calls, types and passing modes
 
 verify proves the contracts (requires/ensures) of pure int/bool functions,
@@ -69,12 +75,13 @@ function writeRuntime(rs: string, runtime: RuntimeFile[]): void {
   }
 }
 
-function build(rs: string, exe: string, rust: string, native: boolean, dev: boolean, features: Features, runtime: RuntimeFile[]): void {
+function build(rs: string, exe: string, rust: string, native: boolean, dev: boolean, features: Features, runtime: RuntimeFile[], library?: "cdylib" | "staticlib"): void {
   const flags = dev ? ["opt-level=0", "debug-assertions=yes", "overflow-checks=yes"]
     : ["opt-level=3", "codegen-units=1", "lto=fat", needsUnwind(rust, runtime) ? "panic=unwind" : "panic=abort"];
   if (native) flags.push("target-cpu=native");
   // An explicit crate name also accepts input paths containing spaces and dots.
   const args = [rs, "--edition=2021", "--crate-name", "rust_ts_app", ...flags.flatMap(flag => ["-C", flag]), "-o", exe];
+  if (library) args.push("--crate-type=" + library);
   if (features.size) {
     const dir = mkdtempSync(join(tmpdir(), "rust-ts-async-"));
     let result;
@@ -99,7 +106,7 @@ function build(rs: string, exe: string, rust: string, native: boolean, dev: bool
     if (result.error || result.status !== 0) fail(result.error?.message ?? "Cargo build failed", "check Cargo and the Rust dependencies");
     return;
   }
-  const cache = buildCache([rust, ...runtime.map(f => f.path + "\n" + f.code)].join("\n"), exe, args, native);
+  const cache = library ? undefined : buildCache([rust, ...runtime.map(f => f.path + "\n" + f.code)].join("\n"), exe, args, native);
   if (cache?.hit) return;
   const code = invoke("rustc", args, "install Rust and check that rustc is in the PATH");
   if (code !== 0) fail(`rustc failed on the generated file: ${rs}`);
@@ -115,20 +122,44 @@ export function main(argv: string[]): void {
     return;
   }
 
+  if (args[0] === "bindgen") {
+    const header = args[1];
+    if (!header?.endsWith(".h") || !(args.length === 2 || (args.length === 4 && args[2] === "-o" && args[3]?.endsWith(".ts"))))
+      fail("expected rust-ts bindgen <header.h> [-o declarations.ts]");
+    try {
+      const declarations = cDeclarations(readFileSync(header, "utf8"));
+      compileProject(declarations);
+      if (args[3]) writeFileSync(args[3], declarations, { flag: "wx" });
+      else process.stdout.write(declarations);
+    } catch (err) { fail(err instanceof Error ? err.message : String(err)); }
+    return;
+  }
   const command = ["build", "run", "cargo", "verify", "test"].includes(args[0]!) ? args.shift() : "emit";
   let input: string | undefined;
   let output: string | undefined;
   let wasm = false;
+  let embeddedTarget: string | undefined;
+  let library: "cdylib" | "staticlib" | undefined;
   let native = false;
   let dev = false;
-  let showAst: "--ast" | "--typed-ast" | undefined;
+  let showAst: "--ast" | "--typed-ast" | "--allocations" | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "--ast" || arg === "--typed-ast") {
+    if (arg === "--ast" || arg === "--typed-ast" || arg === "--allocations") {
       if (showAst) fail("choose one AST output mode");
       showAst = arg;
     }
     else if (arg === "--wasm") wasm = true;
+    else if (arg === "--target") {
+      if (embeddedTarget) fail("duplicate --target");
+      embeddedTarget = args[++i];
+      if (embeddedTarget !== "thumbv7em-none-eabi" && embeddedTarget !== "riscv32imac-unknown-none-elf")
+        fail("--target expects thumbv7em-none-eabi or riscv32imac-unknown-none-elf");
+    }
+    else if (arg === "--cdylib" || arg === "--staticlib") {
+      if (library) fail("choose one C library output");
+      library = arg === "--cdylib" ? "cdylib" : "staticlib";
+    }
     else if (arg === "--native") native = true;
     else if (arg === "--dev") dev = true;
     else if (arg === "-o") {
@@ -139,7 +170,10 @@ export function main(argv: string[]): void {
     else if (input) fail(`unexpected argument: ${arg}`, "rust-ts run app.ts -- arguments");
     else input = arg;
   }
+  if (embeddedTarget && (command !== "build" || native || wasm || library))
+    fail("--target requires a standalone embedded build");
   if (wasm && (command !== "build" || native)) fail("--wasm requires build without --native");
+  if (library && (command !== "build" || wasm)) fail("C libraries require build without --wasm");
   if (dev && command !== "build" && command !== "run") fail("--dev requires build or run");
   if (command === "test") {
     if (native || output || showAst) fail("test accepts a file or directory and test arguments after --");
@@ -160,6 +194,8 @@ export function main(argv: string[]): void {
   if (!existsSync(path)) fail(`file not found: ${input}`, "check the path of the .ts file");
   // A Node.js folder → a Rust folder with the same tree (folders.ts).
   if (statSync(path).isDirectory()) {
+    if (embeddedTarget) fail("--target requires a single .ts file");
+    if (library) fail("C libraries require a single .ts file");
     if (wasm) fail("--wasm requires a single .ts file");
     if (command !== "emit" && command !== "build" && command !== "run" || showAst)
       fail(`a folder is compiled with rust-ts <folder>, build or run`, "rust-ts build node-app/ -o rust-app/");
@@ -184,7 +220,30 @@ export function main(argv: string[]): void {
       console.log(astToJson(parse(source, input)));
       return;
     }
-    const { rust, files, program, features, runtime } = compileProject(source, path);
+    const { rust, files, program, features, runtime } = compileProject(source, path, { cLibrary: !!library });
+    if (embeddedTarget && !program.noStd) fail("--target requires an @noStd program");
+    if (program.noStd && (command === "run" || command === "build" && !embeddedTarget))
+      fail("@noStd requires build --target or cargo");
+    if (embeddedTarget) {
+      const elf = output ? resolve(output) : path.slice(0, -3) + ".elf";
+      if (!elf.endsWith(".elf") || sameFile(elf, path)) fail("embedded output must end in .elf");
+      const dir = mkdtempSync(join(tmpdir(), "rust-ts-embedded-"));
+      try {
+        const rs = join(dir, "main.rs");
+        writeFileSync(rs, rust);
+        const status = invoke("rustc", [rs, "--edition=2021", "--target", embeddedTarget,
+          "-C", "panic=abort", "-C", "link-dead-code=yes", "-C", dev ? "opt-level=0" : "opt-level=s",
+          "-o", elf], "check rustc and the installed target");
+        if (status !== 0) throw new Error("embedded build failed for " + embeddedTarget);
+        console.log("rust-ts: " + elf);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+      return;
+    }
+    if (library && features.size) fail("C library output currently requires a standalone Rust build without Cargo dependencies");
+    if (showAst === "--allocations") {
+      console.log(JSON.stringify(allocationSites(rust), null, 2));
+      return;
+    }
     if (showAst === "--typed-ast") {
       console.log(astToJson(program));
       return;
@@ -239,11 +298,13 @@ export function main(argv: string[]): void {
       return;
     }
     const target = output ? resolve(output) : path.slice(0, -3);
-    const exe = process.platform === "win32" && !/\.exe$/i.test(target) ? target + ".exe" : target;
+    const win = process.platform === "win32";
+    const ext = library === "staticlib" ? (win ? ".lib" : ".a") : win ? ".dll" : process.platform === "darwin" ? ".dylib" : ".so";
+    const exe = library ? (output ? target : target + ext) : win && !/\.exe$/i.test(target) ? target + ".exe" : target;
     if (files.some(file => sameFile(file, exe)) || sameFile(rs, exe)) fail("the executable would overwrite a source file");
     writeFileSync(rs, rust);
     writeRuntime(rs, runtime);
-    build(rs, exe, rust, native, dev, features, runtime);
+    build(rs, exe, rust, native, dev, features, runtime, library);
     if (command === "run") process.exitCode = invoke(exe, programArgs);
     else console.log(`rust-ts: ${input} → ${exe}`);
   } catch (e) {

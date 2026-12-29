@@ -27,6 +27,7 @@ import { isCopy, isKnown, isNumeric, isString, renderType, resolveType, type Ty 
 import { isLiteralArithmetic } from "./numbers.js";
 import { regexConstant } from "./regex.js";
 import { readAtCompileTime } from "./constantText.js";
+import { callsConst, isConstInit } from "./constFunctions.js";
 
 export interface ModuleConstant {
   /** Its name in the source of this module (the local name of an import). */
@@ -39,6 +40,8 @@ export interface ModuleConstant {
   decl?: LetDecl;
   /** A number or a boolean written in place: a Rust const, read without LazyLock. */
   literal?: boolean;
+  /** A fixed array that rustc computes: a static without LazyLock (constFunctions.ts). */
+  computed?: boolean;
   /** The comments of its declaration, on the static. */
   comments?: Comment[];
   /** The static of a variable that the route handlers share (express.ts emits it). */
@@ -164,7 +167,8 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
   // The constants read by the initializers of other constants, from the last one up.
   const chosen = new Set<LetDecl>();
   for (const decl of [...tops].reverse()) {
-    if (!library && !decl.exported && !decl.patternConstant && !read.has(decl.name)) continue;
+    // const TABLE = crcTable(): rustc computes it, also when only main reads it.
+    if (!library && !decl.exported && !decl.patternConstant && !read.has(decl.name) && !(decl.init && !decl.mutable && !decl.using && callsConst(decl.init, ctx))) continue;
     chosen.add(decl);
     if (decl.init) for (const name of names([{ kind: "ExprStmt", expr: decl.init, pos: decl.pos }])) read.add(name);
   }
@@ -184,9 +188,10 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
     const literal = init.kind === "Literal" && (isCopy(t) && (init.litKind === "number" || init.litKind === "boolean") ||
       init === decl.init && init.litKind === "string" && isString(t)) ||
       // const DAY_MS = 24 * 3600 * 1000: a Rust const too (numbers.ts).
-      (isNumeric(t) && isLiteralArithmetic(decl.init));
+      (isNumeric(t) && isLiteralArithmetic(decl.init)) || (isCopy(t) && !t.size && isConstInit(decl.init, t, ctx));
+    const computed = !literal && isConstInit(decl.init, t, ctx);
     const staticName = staticNameOf(decl, taken, literal);
-    constants.set(decl.name, { name: decl.name, path: staticName, staticName, ty: t, decl, ...(literal && { literal }) });
+    constants.set(decl.name, { name: decl.name, path: staticName, staticName, ty: t, decl, ...(literal && { literal }), ...(computed && { computed }) });
     // The importers call the methods of its class.
     if (decl.exported) {
       const cls = program.body.find((s): s is ClassDecl => s.kind === "ClassDecl" && s.name === t.name);
@@ -198,12 +203,13 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
 }
 
 /** Runs `emit` with the constants declared as their references, for the types and the initializers. */
-function withConstants<T>(ctx: Ctx, emit: () => T, only?: Set<string>): T {
+function withConstants<T>(ctx: Ctx, emit: () => T, only?: Set<string>, inPlace = false): T {
   ctx.pushScope();
   try {
     for (const c of registry(ctx).values()) {
       if (only && !only.has(c.name)) continue;
-      ctx.declare(c.name, { rustName: rustName(c.name), ty: c.ty, mutable: false, ...(!isCopy(c.ty) && { mode: "ref" as const }) });
+      // A Rust const reads the other one by its path: no reference comes before it.
+      ctx.declare(c.name, { rustName: inPlace ? c.path : rustName(c.name), ty: c.ty, mutable: false, ...(!isCopy(c.ty) && { mode: "ref" as const }) });
     }
     return emit();
   } finally {
@@ -220,6 +226,7 @@ function alias(c: ModuleConstant, ctx?: Ctx): string {
   // The reference keeps the name of the source (NAMES), which is not snake case.
   const allow = /[A-Z]/.test(rustName(c.name)) ? "#[allow(non_snake_case)]\n" : "";
   if (c.literal) return `${allow}let ${rustName(c.name)} = ${c.path};`;
+  if (c.computed) return `${allow}let ${rustName(c.name)} = &${c.path};`;
   return isCopy(c.ty) ? `${allow}let ${rustName(c.name)} = *${c.path};` : `${allow}let ${rustName(c.name)} = &*${c.path};`;
 }
 
@@ -245,7 +252,7 @@ export function emitConstantAliases(block: Block | Stmt[], out: Out, ctx: Ctx): 
       if (read.has(c.name)) {
         if (alias(c, ctx)) out.line(alias(c, ctx));
         declareAlias(c, ctx);
-      } else if (!c.literal) {
+      } else if (!c.literal && !c.computed) {
         out.line(`${imported("LazyLock", "std::sync::LazyLock", ctx)}::force(&${c.path});`);
       }
     }
@@ -282,7 +289,7 @@ export function emitConstantDecl(s: LetDecl, out: Out, ctx: Ctx): boolean {
   if (readAfter.has(s)) {
     if (alias(c, ctx)) out.line(alias(c, ctx));
     declareAlias(c, ctx);
-  } else if (!c.literal) {
+  } else if (!c.literal && !c.computed) {
     out.line(`${imported("LazyLock", "std::sync::LazyLock", ctx)}::force(&${c.path});`);
   }
   return true;
@@ -300,7 +307,7 @@ export function emitConstantStatics(ctx: Ctx): string[] {
     const reads = names([{ kind: "ExprStmt", expr: decl.init!, pos: decl.pos }]);
     const others = [...registry(ctx).values()].filter(o => o !== c && reads.has(o.name));
     // const SLUG = /[^a-z0-9]+/g: the static compiles the pattern itself (regex.ts).
-    const init = regexConstant(decl.init!, ctx) ?? withConstants(ctx, () => emitOwned(decl.init!, ctx, c.ty), new Set(others.map(o => o.name)));
+    const init = regexConstant(decl.init!, ctx) ?? withConstants(ctx, () => emitOwned(decl.init!, ctx, c.ty), new Set(others.map(o => o.name)), c.literal || c.computed);
     const vis = decl.exported ? "pub(crate) " : "";
     const type = renderType(c.ty, ctx.uses);
     if (decl.patternConstant) lines.push("#[allow(dead_code)]");
@@ -312,6 +319,10 @@ export function emitConstantStatics(ctx: Ctx): string[] {
     }
     if (c.literal) {
       lines.push(`${vis}const ${c.staticName}: ${type} = ${init};`);
+      continue;
+    }
+    if (c.computed) {
+      lines.push(`${vis}static ${c.staticName}: ${type} = ${init};`);
       continue;
     }
     if (!others.length) {

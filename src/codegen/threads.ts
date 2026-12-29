@@ -147,6 +147,7 @@ export function emitSpawn(e: CallExpr, ctx: Ctx): string {
     if (r.kind !== "Identifier" || local.has(r.name)) continue;
     const v = varOf(r, ctx);
     if (!v) continue;
+    if (v.ty.name === "UnsafeCell") fail("UnsafeCell stays local to its thread", r.pos);
     if (ctx.writes.has(r)) {
       fail(`a thread cannot modify the captured variable \`${r.name}\``, r.pos,
         `share it with a Mutex: const ${r.name} = new Mutex(...); then ${r.name}.update(...) or ${r.name}.lock(...)`);
@@ -218,13 +219,15 @@ function indent(code: string): string {
 /** Mutex methods: `get()`, `set(v)`, `update(v => ...)`, `lock(v => ...)`. */
 export function emitMutexCall(e: CallExpr, c: MemberExpr, recv: string, t: Ty, ctx: Ctx): string {
   const inner = t.args[0] ?? UNKNOWN;
-  const lock = `${recv}.lock().unwrap()`;
+  const lock = t.name === "SpinLock" ? `${recv}.lock()` : `${recv}.lock().unwrap()`;
   switch (c.property) {
     case "get":
       if (e.args.length) fail("`get` takes no arguments", e.pos);
       if (containsTrait(inner)) fail("cannot copy a trait object out of a Mutex", c.pos);
       requireBound(inner, "Clone", ctx);
-      return isCopy(inner) ? `*${lock}` : `${lock}.clone()`;
+      // End the guard before evaluating another argument, including a second get on this lock.
+      const snapshot = isCopy(inner) ? `*${lock}` : `${lock}.clone()`;
+      return `{ let snapshot = ${snapshot}; snapshot }`;
     case "set": {
       const [value] = e.args;
       if (e.args.length !== 1 || !value) fail("`set` expects the new value", e.pos, "m.set(value)");
