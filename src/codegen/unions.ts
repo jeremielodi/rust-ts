@@ -61,6 +61,7 @@ export function unionInfo(decl: UnionDecl, ctx: Ctx): UnionInfo {
 }
 
 import { explicitDerives } from "./derives.js";
+import { holdsClosed } from "./closedTraits.js";
 const DERIVE = "#[derive(Debug, Clone, PartialEq)]";
 
 export function emitUnion(decl: UnionDecl, ctx: Ctx, comments?: Comment[]): string[] {
@@ -70,8 +71,8 @@ export function emitUnion(decl: UnionDecl, ctx: Ctx, comments?: Comment[]): stri
   if (!u) return lines;
   const variants = [...u.variants.values()];
   const hasTrait = variants.some(v => v.struct
-    ? [...(ctx.types.get(v.struct)?.fields.values() ?? [])].some(f => containsTrait(f.ty))
-    : [...v.fields.values()].some(f => containsTrait(f.ty)));
+    ? [...(ctx.types.get(v.struct)?.fields.values() ?? [])].some(f => containsTrait(f.ty) || holdsClosed(f.ty))
+    : [...v.fields.values()].some(f => containsTrait(f.ty) || holdsClosed(f.ty)));
   if (decl.layout) lines.push(layoutAttribute(decl.layout));
   if (!hasTrait) lines.push(DERIVE);
   const extra = explicitDerives(decl, ctx);

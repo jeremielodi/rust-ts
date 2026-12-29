@@ -73,7 +73,7 @@ it.each([
   [base + helper + "class Both implements Show, Print { show(): int {return 1;} print(): int {return 2;} }", /already implements/],
   [base + helper + "\n/** @blanket Show */ function show<T extends Print>(x:T):int{return x.print();}", /cyclic/],
   [base + helper.replace("x: T", "x: int"), /first @blanket argument/],
-  [base + helper.replace("extends Show", ""), /one bound/],
+  [base + helper.replace("extends Show", ""), /one bounded type parameter/],
   [base + helper.replace("print<T", "wrong<T"), /no method/],
   [base + helper.replace("x: T", "x: T, y: int"), /signature incompatible/],
   [base.replace("print(): int;", "print(): int; more(): int;") + helper, /missing blanket method/],

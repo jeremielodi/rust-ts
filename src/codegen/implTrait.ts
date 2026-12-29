@@ -11,19 +11,21 @@ import { forEachNode } from "./lending.js";
 import type { Ty } from "./types.js";
 
 /** The class created by a returned value, and undefined when it is not known. */
-function created(e: Expr, locals: Map<string, LetDecl>): string | undefined {
+function created(e: Expr, locals: Map<string, LetDecl>, forwarded: (name: string) => string | undefined): string | undefined {
+  // return make(n * 2): the class that make creates.
+  if (e.kind === "CallExpr" && e.callee.kind === "Identifier") return forwarded(e.callee.name);
   if (e.kind === "ConditionalExpr") {
-    const then = created(e.then, locals);
-    return then === created(e.else, locals) ? then : undefined;
+    const then = created(e.then, locals, forwarded);
+    return then === created(e.else, locals, forwarded) ? then : undefined;
   }
   if (e.kind === "Identifier") {
     const decl = locals.get(e.name);
-    return decl?.init && !decl.type && !decl.pattern && decl.init.kind === "NewExpr" ? created(decl.init, locals) : undefined;
+    return decl?.init && !decl.type && !decl.pattern && decl.init.kind === "NewExpr" ? created(decl.init, locals, forwarded) : undefined;
   }
   return e.kind === "NewExpr" && !(e as NewExpr).typeArgs?.length ? e.className : undefined;
 }
 
-function returnsOneClass(fn: FnDecl, ctx: Ctx): boolean {
+function returnsOneClass(fn: FnDecl, ctx: Ctx, forwarded: (name: string) => string | undefined): string | undefined {
   const locals = new Map<string, LetDecl>();
   const values: Expr[] = [];
   let clear = true;
@@ -37,19 +39,30 @@ function returnsOneClass(fn: FnDecl, ctx: Ctx): boolean {
     if (s.kind === "ReturnStmt" && s.value) values.push(s.value);
     return undefined;
   });
-  const classes = new Set(values.map(v => created(v, locals)));
+  const classes = new Set(values.map(v => created(v, locals, forwarded)));
   const [name] = classes;
-  return clear && classes.size === 1 && !!name && !!ctx.types.get(name)?.isClass && !ctx.types.get(name)!.typeParams;
+  return clear && classes.size === 1 && !!name && !!ctx.types.get(name)?.isClass && !ctx.types.get(name)!.typeParams ? name : undefined;
 }
 
 /** Marks the functions whose result is one hidden type. */
 export function discoverImplReturns(program: Program, ctx: Ctx): void {
   const candidates = new Map<string, FnDecl>();
+  const functions = new Map<string, FnDecl>();
   for (const s of program.body) {
-    if (s.kind !== "FnDecl" || s.exported || s.async || s.generator || s.typeParams || s.testName || s.body.contracts?.length) continue;
+    if (s.kind !== "FnDecl" || s.exported || s.generator || s.testName || s.body.contracts?.length) continue;
     const ret = ctx.fns.get(s.name)?.ret;
-    if (ret?.trait && !ret.closed && returnsOneClass(s, ctx)) candidates.set(s.name, s);
+    if (ret?.trait && !ret.closed) functions.set(s.name, s);
   }
+  // The class of each function, through the functions that it forwards (a cycle has none).
+  const classes = new Map<string, string | undefined>();
+  const classOf = (name: string): string | undefined => {
+    if (classes.has(name)) return classes.get(name);
+    classes.set(name, undefined);
+    const fn = functions.get(name);
+    if (fn) classes.set(name, returnsOneClass(fn, ctx, classOf));
+    return classes.get(name);
+  };
+  for (const [name, fn] of functions) if (classOf(name)) candidates.set(name, fn);
   if (!candidates.size) return;
 
   const boxed = new Set<string>();
@@ -68,6 +81,12 @@ export function discoverImplReturns(program: Program, ctx: Ctx): void {
   const accepts = (e: Expr): boolean => {
     const parent = parents.get(e) as Expr | Stmt | undefined;
     if (parent?.kind === "ExprStmt") return true;
+    // return make(n): the hidden type of the function around, or its Box<dyn Shape>.
+    if (parent?.kind === "ReturnStmt") {
+      let scope: object | undefined = parent;
+      while (scope && !["FnDecl", "ArrowExpr"].includes((scope as Stmt).kind)) scope = parents.get(scope);
+      return (scope as Stmt | undefined)?.kind === "FnDecl" && ctx.fns.get((scope as FnDecl).name)?.ret.name === result(e)!.name;
+    }
     if (parent?.kind === "MemberExpr") {
       const call = parents.get(parent) as Expr | undefined;
       return call?.kind === "CallExpr" && call.callee === parent && !!ctx.types.get(result(e)!.name)?.methods.has(parent.property);

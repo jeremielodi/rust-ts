@@ -10,7 +10,7 @@ import type { Expr, TypeNode, TypeParam } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { fail, type Ctx } from "./context.js";
 import { hasSpread } from "./arraySpread.js";
-import { emitOwned, inferType } from "./expr.js";
+import { emitExpr, emitOwned, inferType } from "./expr.js";
 import { isCopy, isKnown, renderType, resolveType, ty, type Ty } from "./types.js";
 
 const HINT = "FixedArray<int, 4>, or FixedArray<int, N> with <N extends number>";
@@ -65,11 +65,14 @@ export function emitFilled(e: Expr & { kind: "CastExpr" }, to: Ty, ctx: Ctx): st
   const made = fill.kind === "CallExpr" && fill.callee.kind === "MemberExpr" && fill.callee.property === "fill" ? fill.callee.object : undefined;
   const [value] = fill.kind === "CallExpr" ? fill.args : [];
   const count = made?.kind === "NewExpr" && made.className === "Array" && made.args.length === 1 ? made.args[0] : undefined;
-  if (!value || fill.kind !== "CallExpr" || fill.args.length !== 1 || count?.kind !== "Literal" || count.litKind !== "number")
+  // new Array<int>(xs.length) with xs: FixedArray<int, N>: the size N itself.
+  const sized = count?.kind === "MemberExpr" && count.property === "length" && inferType(count.object, ctx).size?.name === to.size.name;
+  if (!value || fill.kind !== "CallExpr" || fill.args.length !== 1 || !sized && (count?.kind !== "Literal" || count.litKind !== "number"))
     return fail("a FixedArray is made of a literal or of a filled array", e.pos, "new Array<int>(64).fill(0) as FixedArray<int, 64>");
-  checkSize(Number(count.value), to, count.pos);
+  if (count?.kind === "Literal") checkSize(Number(count.value), to, count.pos);
   const item = to.args[0]!;
+  const array = (code: string) => count?.kind === "MemberExpr" && count.object.kind === "Identifier" ? `{ let _ = &${emitExpr(count.object, ctx)}; ${code} }` : code;
   const code = emitOwned(value, ctx, item);
   const typed = /^\d+$/.test(code) && item.name !== "i32" ? code + renderType(item) : code; // [0u8; 64]
-  return isCopy(item) ? `[${typed}; ${to.size.name}]` : `std::array::from_fn::<_, ${to.size.name}, _>(|_| ${code})`;
+  return array(isCopy(item) ? `[${typed}; ${to.size.name}]` : `std::array::from_fn::<_, ${to.size.name}, _>(|_| ${code})`);
 }

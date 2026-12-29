@@ -888,6 +888,8 @@ Les positions sont en octets et partent du début de la vue. Les méthodes `get`
 
 Rust stocke le tableau dans un `Vec<u8>`. Une vue locale emprunte une tranche `&[u8]` ou `&mut [u8]` sans copier le paquet. Construis-la sur le tableau d’origine et donne le décalage et la longueur au constructeur. Pour une vue en écriture, attends sa dernière utilisation avant de relire le tableau. Passe le tableau aux fonctions et crée la vue sur place. Un accès hors limites arrête le programme Rust. Voir [binaryData.ts](examples/binaryData.ts).
 
+Une vue se passe à une fonction (`function lire(vue: DataView): int`), qui la reçoit comme `&[u8]`, ou `&mut [u8]` si elle écrit. `new ArrayBuffer(n)` crée les octets, lus par un `DataView` ou donnés à un `Uint8Array`. En JavaScript, les deux partagent leur mémoire : rust-ts refuse donc d'utiliser le tampon après l'avoir donné au tableau. `new DataView(part.buffer, part.byteOffset, part.byteLength)` lit un `subarray`. Une vue ne peut pas être stockée dans un champ ni renvoyée. Voir [examples/byteViews.ts](examples/byteViews.ts).
+
 ### Lire des fichiers binaires avec Buffer
 
 Sans argument d’encodage, `await readFile(path)` renvoie un `Buffer` représenté en Rust par un `Vec<u8>`. Les octets sont conservés tels quels, y compris les zéros. Pour afficher la taille et le contenu hexadécimal d’un petit fichier, lance cet [exemple](examples/cli/bytes.ts).
@@ -3135,6 +3137,8 @@ Sous Node.js, le commentaire ne modifie aucun prototype. Utilise `print(value)` 
 
 Cette version accepte une seule contrainte, deux traits sans paramètres génériques, une cible locale et des fonctions synchrones à arguments obligatoires. Elle refuse les cycles et les implémentations qui se chevauchent. Voir [blankets.ts](examples/blankets.ts).
 
+La contrainte peut nommer plusieurs interfaces : `T extends Show & Named`.
+
 ## Traits standards Rust
 
 Le compilateur reconnaît ces méthodes publiques sur les classes.
@@ -3227,7 +3231,7 @@ const fn kilobytes(n: i32) -> i32 {
 
 - Un `throw` atteint pendant le calcul arrête la compilation : `const BUFFER = kilobytes(-1);` ne compile pas.
 - Un `FixedArray` calculé devient un `static` sans `LazyLock` : `static CRC_STATIC: [u32; 256] = crc_table();`.
-- La fonction manipule des nombres, des booléens et des `FixedArray`. Elle peut utiliser `if`, `switch`, les ternaires, `while`, `for (let i = ...)`, les méthodes des entiers, les constantes connues à la compilation et les autres fonctions `@const`. Un texte, un tableau qui grandit, `for...of`, `Math`, `console.log` ou une fonction sans `@const` sont refusés avec un message.
+- La fonction manipule des nombres, des booléens, des `FixedArray` et des objets sans méthode dont les champs ont ces types. Elle peut recevoir une taille `N extends number`. Elle peut utiliser `if`, `switch`, les ternaires, `while`, `for (let i = ...)`, les méthodes des entiers, les constantes connues à la compilation et les autres fonctions `@const`. Un texte, un tableau qui grandit, `for...of`, `Math`, `console.log` ou une fonction sans `@const` sont refusés avec un message.
 - La même fonction s'appelle aussi pendant l'exécution, et le programme tourne tel quel sous Node.js.
 - Une constante qui appelle une fonction ordinaire reste calculée au démarrage.
 
@@ -3649,11 +3653,14 @@ console.log(sum(row), sum([10, 20]), zeros.length);
 
 En Rust : `fn sum<const N: usize>(values: &[i32; N]) -> i32`, `struct Matrix<const R: usize, const C: usize>` et `let zeros = [0; 64];`.
 
-- Un `FixedArray` se lit comme un tableau ordinaire : boucles, `map`, `filter`, `slice`, spread. Là où un `int[]` est attendu, il est copié.
+- Un `FixedArray` se lit comme un tableau ordinaire : boucles, `map`, `filter`, `slice`, spread. Une fonction privée qui lit un `int[]` le reçoit sans copie (`&[i32]`). Ailleurs, là où un `int[]` est attendu, il est copié.
+- Pour créer un tableau de taille `N`, pars d'un autre : `new Array<int>(xs.length).fill(0) as FixedArray<int, N>`.
 - Un `int[]` ne devient pas un `FixedArray` : sa longueur n’est connue qu’à l’exécution. `push`, `pop` et les autres méthodes qui changent la longueur sont refusées.
 - `N` est une taille, pas une valeur. Dans la fonction, lis `values.length`.
 
 Lance [fixedArrays.ts](examples/fixedArrays.ts) avec `rust-ts run examples/fixedArrays.ts`.
+
+Une fonction générique, asynchrone, ou qui renvoie le résultat d'une autre fonction (`return make(n * 2)`) reçoit aussi `impl Shape`.
 
 ## Types récursifs
 

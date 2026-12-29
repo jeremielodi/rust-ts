@@ -5,7 +5,8 @@ import { declareParam } from "./stmt.js";
 
 /** A single blanket impl applies to every type satisfying its source bound. */
 export interface Blanket {
-  source: string;
+  /** The bounds of the implementation: `T extends Show & Named`. */
+  sources: string[];
   target: string;
   pos: number;
   functions: FnDecl[];
@@ -19,12 +20,12 @@ export function collectBlankets(program: Program, ctx: Ctx): void {
     const target = fn.blanket;
     const trait = ctx.types.get(target);
     const param = fn.typeParams?.[0];
-    const source = param?.bounds?.[0];
-    if (!param || !source || fn.typeParams!.length !== 1 || param.bounds!.length !== 1 ||
+    const sources = param?.bounds ?? [];
+    if (!param || !sources.length || fn.typeParams!.length !== 1 ||
         fn.async || fn.generator || fn.params.some(p => p.optional || p.defaultValue || p.rest))
-      fail("@blanket expects a synchronous function with one bound", fn.pos, "function print<T extends Show>(x: T): void");
-    const bound = ctx.types.get(source);
-    if (!trait?.isTrait || trait.typeParams || ctx.importedTypes.has(target) || !bound?.isTrait || bound.typeParams)
+      fail("@blanket expects a synchronous function with one bounded type parameter", fn.pos, "function print<T extends Show>(x: T): void");
+    if (!trait?.isTrait || trait.typeParams || ctx.importedTypes.has(target) ||
+        sources.some(source => !ctx.types.get(source)?.isTrait || ctx.types.get(source)!.typeParams))
       fail("@blanket requires a local target trait and non-generic traits", fn.pos);
     const sig = ctx.fns.get(fn.name)!;
     if (sig.params[0]?.ty.name !== param.name) fail("the first @blanket argument must have type " + param.name, fn.pos);
@@ -33,8 +34,8 @@ export function collectBlankets(program: Program, ctx: Ctx): void {
     if (method.params.length !== sig.params.length - 1 || renderType(method.ret) !== renderType(sig.ret) ||
         method.params.some((p, i) => p.input || p.rest || renderType(p.ty) !== renderType(sig.params[i + 1]!.ty)))
       fail("signature incompatible with " + target + "." + fn.name, fn.pos);
-    const group = groups.get(target) ?? { source, target, pos: fn.pos, functions: [] as FnDecl[] };
-    if (group.source !== source) fail("overlapping blanket implementations of " + target, fn.pos);
+    const group = groups.get(target) ?? { sources, target, pos: fn.pos, functions: [] as FnDecl[] };
+    if ([...group.sources].sort().join() !== [...sources].sort().join()) fail("overlapping blanket implementations of " + target, fn.pos);
     group.functions.push(fn);
     groups.set(target, group);
   }
@@ -74,7 +75,7 @@ export function unifyBlankets(ctx: Ctx): boolean {
 
 export function emitBlanket(rule: Blanket, ctx: Ctx): string[] {
   const type = rule.functions[0]!.typeParams![0]!.name;
-  const lines = [`impl<${type}: ${rule.source}> ${rule.target} for ${type} {`];
+  const lines = [`impl<${type}: ${rule.sources.join(" + ")}> ${rule.target} for ${type} {`];
   for (const fn of rule.functions) {
     const sig = ctx.fns.get(fn.name)!;
     if (ctx.inferredBounds.get(sig)?.get(fn.typeParams![0]!.name)?.size || ctx.errors.results.has(sig) || ctx.borrowedReturns.has(fn.name))
@@ -107,8 +108,10 @@ export function orderBlankets<T extends Blanket>(rules: T[]): T[] {
     if (done.has(rule)) return;
     if (visiting.has(rule)) fail("cyclic blanket implementation of " + rule.target, rule.pos);
     visiting.add(rule);
-    const prerequisite = byTarget.get(rule.source);
-    if (prerequisite) visit(prerequisite);
+    for (const source of rule.sources) {
+      const prerequisite = byTarget.get(source);
+      if (prerequisite) visit(prerequisite);
+    }
     visiting.delete(rule);
     done.add(rule);
     ordered.push(rule);
@@ -120,7 +123,7 @@ export function orderBlankets<T extends Blanket>(rules: T[]): T[] {
 /** Include derived bounds in method lookup without adding explicit impls. */
 export function applyBlankets(info: TypeInfo, ctx: Ctx): void {
   for (const rule of ctx.blankets) {
-    if (!info.traits.has(rule.source)) continue;
+    if (!rule.sources.every(source => info.traits.has(source))) continue;
     if (info.traits.has(rule.target)) {
       if (info.parameter) continue;
       fail(info.name + " already implements " + rule.target, rule.pos);

@@ -83,11 +83,36 @@ it.each([
 });
 
 it("keeps borrowed views local", () => {
-  expect(compileError("function f(v: DataView): int { return v.byteLength; }").message).toMatch(/local borrow/);
+  expect(compileError("class A { v: DataView; constructor(v: DataView) { this.v = v; } }").message).toMatch(/local borrow/);
+  expect(compileError("function f(v: DataView): int { return v.byteOffset; }").message).toMatch(/position of this view/);
+  expect(compileError("const b = new ArrayBuffer(4); const a = new Uint8Array(b); console.log(a[0], b.byteLength);").message).toMatch(/share their bytes/);
   expect(compileError("const a = new Uint8Array(4); const v = new DataView(a.buffer); const alias = v;").message).toMatch(/local borrow/);
 });
 
 it("requires the original buffer rather than silently discarding a slice offset", () => {
   const code = "const a = new Uint8Array(8); const part = a.subarray(2, 4); const v = new DataView(part.buffer);";
   expect(compileError(code).message).toMatch(/before subarray/);
+});
+
+it.skipIf(!hasRustc())("passes views to functions, over an ArrayBuffer or a subarray", () => {
+  expect(compileAndRun(`
+function read(v: DataView, at: int): int { return v.getInt32(at, true) + v.byteLength; }
+function write(v: DataView, at: int, n: int): void { v.setInt32(at, n, true); }
+let buf = new ArrayBuffer(16);
+const view = new DataView(buf);
+write(view, 4, 77);
+console.log(read(view, 4), buf.byteLength);
+let bytes = new Uint8Array(buf);
+console.log(bytes[4], bytes.length);
+let all = new Uint8Array([1, 0, 0, 0, 2, 0, 0, 0]);
+const part = all.subarray(4);
+const v2 = new DataView(part.buffer, part.byteOffset, part.byteLength);
+console.log(v2.getInt32(0, true), v2.byteLength);
+`)).toMatchObject({ code: 0, warnings: "", stdout: "93 16\n77 16\n2 4\n" });
+});
+
+native("prints what Node.js prints for examples/byteViews.ts", () => {
+  const views = "examples/byteViews.ts";
+  const stdout = execFileSync(process.execPath, ["--import", "tsx", "--import", "./prelude/node.mjs", views], { encoding: "utf8" });
+  expect(compileAndRun(readFileSync(views, "utf8"))).toMatchObject({ code: 0, stdout, warnings: "" });
 });

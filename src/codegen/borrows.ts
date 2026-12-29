@@ -1,15 +1,18 @@
 // P8-1b: borrowed returns and fields, with the lifetimes inferred. A private function that
 // returns a slice or a field of its argument returns a reference into it, and a private
 // record built by one factory keeps a borrowed string field.
-import type { CallExpr, Expr, FnDecl, LetDecl, Program, TypeRef } from "../ast.js";
+import type { CallExpr, Expr, FnDecl, LetDecl, Program, Stmt, TypeRef } from "../ast.js";
 import { fail, rustName, type Ctx } from "./context.js";
 import { emitCall, emitExpr, emitSlice, emitStringOperation, inferType } from "./expr.js";
-import { isString, renderType, type Ty } from "./types.js";
+import { forEachNode } from "./lending.js";
+import { UNKNOWN, isString, renderType, type Ty } from "./types.js";
 
 export interface BorrowedReturn {
   kind: "array" | "text" | "struct" | "field";
   param: number;
   value: Expr;
+  /** The other returns of the function: a field or an element of the same argument (P8-1). */
+  others?: Set<Expr>;
 }
 
 // Only change private signatures whose callers are known. In particular a function
@@ -18,7 +21,9 @@ export function inferBorrows(program: Program, ctx: Ctx): void {
   const candidates = program.body.filter((s): s is FnDecl => s.kind === "FnDecl" && !s.exported &&
     !s.async && !s.generator && !s.typeParams?.length && !s.body.contracts?.length &&
     s.body.body.length === 1 && s.body.body[0]?.kind === "ReturnStmt");
-  if (!candidates.length) return;
+  const branching = program.body.filter((s): s is FnDecl => s.kind === "FnDecl" && !s.exported && !s.async && !s.generator && !s.typeParams?.length &&
+    !s.body.contracts?.length && !s.blanket && !s.cAbi && !s.constant && !candidates.includes(s) && isString(ctx.fns.get(s.name)?.ret ?? UNKNOWN));
+  if (!candidates.length && !branching.length) return;
   const calls = new Map<string, CallExpr[]>();
   const refs = new Map<string, TypeRef[]>();
   const locals = new Map<Expr, LetDecl>();
@@ -65,7 +70,15 @@ export function inferBorrows(program: Program, ctx: Ctx): void {
     ctx.borrowedReturns.set(fn.name, plan);
     for (const call of calls.get(fn.name)!) ctx.borrowedCalls.set(call, plan);
   }
+  for (const fn of [...branching, ...functions]) {
+    if (indirect.has(fn.name) || !calls.has(fn.name) || ctx.borrowedReturns.has(fn.name)) continue;
+    const plan = branches(fn, ctx);
+    if (!plan) continue;
+    ctx.borrowedReturns.set(fn.name, plan);
+    for (const call of calls.get(fn.name)!) ctx.borrowedCalls.set(call, plan);
+  }
   for (const fn of functions) {
+    if (ctx.borrowedReturns.get(fn.name)?.others) continue;
     const stmt = fn.body.body[0];
     if (stmt?.kind !== "ReturnStmt" || !stmt.value) continue;
     const value = stmt.value;
@@ -115,6 +128,36 @@ export function inferBorrows(program: Program, ctx: Ctx): void {
   }
 }
 
+/** Every return reads a string field, or a string of an array, of the same argument: `p.a`, `names[i]`. */
+function branches(fn: FnDecl, ctx: Ctx): BorrowedReturn | undefined {
+  const sig = ctx.fns.get(fn.name);
+  if (!sig || !isString(sig.ret) || ctx.errors.results.has(sig) || sig.params.some(p => p.input || p.rest)) return undefined;
+  const values: Expr[] = [];
+  let clear = true;
+  forEachNode(fn.body, n => {
+    if (n.kind === "ArrowExpr" || n.kind === "TryStmt" || n.kind === "MatchExpr" || n.kind === "SwitchStmt") clear = false;
+    if (n.kind === "LetDecl" && fn.params.some(p => p.name === (n as LetDecl).name)) clear = false;
+    if (n.kind === "ReturnStmt") {
+      const value = (n as Stmt & { kind: "ReturnStmt" }).value;
+      if (value) values.push(value);
+    }
+    return undefined;
+  });
+  const [first] = values;
+  if (!clear || !first) return undefined;
+  const base = (e: Expr): string | undefined => {
+    if (e.kind !== "MemberExpr" && e.kind !== "IndexExpr" || e.object.kind !== "Identifier" || (e.kind === "MemberExpr" && (e.nonNull || e.optional))) return undefined;
+    const p = sig.params.find(p => p.name === (e.object as { name?: string }).name);
+    if (!p || p.mode !== "ref") return undefined;
+    if (e.kind === "IndexExpr") return p.ty.name === "Vec" && !p.ty.size && isString(p.ty.args[0]!) ? p.name : undefined;
+    const field = ctx.types.get(p.ty.name)?.fields.get(e.property);
+    return field && isString(field.ty) && !field.optional && !ctx.types.get(p.ty.name)!.typeParams ? p.name : undefined;
+  };
+  const name = base(first);
+  if (!name || values.some(v => base(v) !== name)) return undefined;
+  return { kind: "field", param: sig.params.findIndex(p => p.name === name), value: first, others: new Set(values) };
+}
+
 /** A call of a function that returns a borrow, used as a value: an owned copy. */
 export function borrowedCallCode(e: CallExpr, code: string, ctx: Ctx): string {
   const borrow = ctx.borrowedCalls.get(e);
@@ -151,6 +194,8 @@ export function borrowedParam(rn: string, t: Ty, type: string, borrow: BorrowedR
 /** The returned value of a function that returns a borrow; undefined for the other returns. */
 export function emitBorrowedReturn(value: Expr, ret: Ty, ctx: Ctx): string | undefined {
   const borrow = ctx.borrowedReturns.get(ctx.currentFn);
+  if (borrow?.others?.has(value) && (value.kind === "IndexExpr" || value.kind === "MemberExpr"))
+    return value.kind === "MemberExpr" && ctx.borrowedFields.get(inferType(value.object, ctx).name) === value.property ? emitExpr(value, ctx) : "&" + emitExpr(value, ctx);
   if (borrow?.value === value && borrow.kind === "field" && value.kind === "MemberExpr") {
     const alreadyBorrowed = ctx.borrowedFields.get(inferType(value.object, ctx).name) === value.property;
     return (alreadyBorrowed ? "" : "&") + emitExpr(value, ctx);

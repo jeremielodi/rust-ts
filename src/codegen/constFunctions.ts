@@ -15,30 +15,44 @@ import { integerMethod } from "./integers.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { isFloat, isInt, isKnown, isNumeric, renderType, resolveType, type Ty } from "./types.js";
 
-const HINT = "a @const function works on numbers, booleans and fixed arrays of them";
+const HINT = "a @const function works on numbers, booleans, and fixed arrays and objects of them";
 
 /** A type that rustc can compute: a number, a boolean, or a FixedArray of them. */
 const isConstType = (t: Ty): boolean => t.name === "Vec" ? !!t.size && isConstType(t.args[0]!) : isNumeric(t) || t.name === "bool";
 
-function checkType(t: Ty, what: string, pos: number): void {
-  if (!isConstType(t)) fail(`${what} cannot be computed at compile time${isKnown(t) ? `: \`${renderType(t)}\`` : ""}`, pos, HINT);
+/** An object of numbers and booleans, without methods: `{ from: 1, to: 2 }`. */
+function isConstStruct(t: Ty, ctx: Ctx): boolean {
+  const info = ctx.types.get(t.name);
+  return !!info && !info.isClass && !info.isTrait && !info.enumInfo && !info.unionInfo && !info.parameter && !info.typeParams &&
+    info.fields.size > 0 && [...info.fields.values()].every(f => !f.boxedLink && !f.optional && (isConstType(f.ty) || isConstStruct(f.ty, ctx)));
+}
+
+/** An object that would be copied: a `const fn` cannot call clone(). */
+function refuseCopy(e: Expr | undefined, ctx: Ctx): void {
+  if (!e || !isConstStruct(inferType(e, ctx), ctx) || e.kind === "ObjectExpr" || e.kind === "CallExpr") return;
+  const v = e.kind === "Identifier" ? ctx.lookup(e.name) : undefined;
+  if (e.kind !== "Identifier" || ctx.reused.has(e) || !v?.decl || !("init" in v.decl)) fail("the copy of an object cannot run at compile time", e.pos, "build a new object from its fields");
+}
+
+function checkType(t: Ty, what: string, pos: number, ctx: Ctx): void {
+  if (!isConstType(t) && !isConstStruct(t, ctx)) fail(`${what} cannot be computed at compile time${isKnown(t) ? `: \`${renderType(t)}\`` : ""}`, pos, HINT);
 }
 
 /** Checks the body of a @const function: what is left is valid in a Rust `const fn`. */
 export function checkConstFunction(fn: FnDecl, ctx: Ctx): void {
   const sig = ctx.fns.get(fn.name);
   if (!sig) return;
-  if (fn.async || fn.generator || fn.typeParams?.length || fn.cAbi || fn.testName || fn.blanket || fn.name === "main")
+  if (fn.async || fn.generator || fn.typeParams?.some(p => !p.const) || fn.cAbi || fn.testName || fn.blanket || fn.name === "main")
     fail(`\`${fn.name}\` cannot be a @const function`, fn.pos, "@const applies to a plain function: not async, generic, extern or main");
   if (fn.body.contracts?.length) fail("a @const function has no contracts yet", fn.pos, "throw an error in the body");
   ctx.pushScope();
   fn.params.forEach((p, i) => {
     const param = sig.params[i]!;
     if (p.rest || p.defaultValue || p.optional || p.pattern) fail("a parameter of a @const function is a plain name", p.pos);
-    checkType(param.ty, `the parameter \`${p.name}\``, p.pos);
+    checkType(param.ty, `the parameter \`${p.name}\``, p.pos, ctx);
     ctx.declare(p.name, { rustName: p.name, ty: param.ty, mutable: false });
   });
-  if (sig.ret.name !== "()") checkType(sig.ret, "the result", fn.pos);
+  if (sig.ret.name !== "()") checkType(sig.ret, "the result", fn.pos, ctx);
   const stmts = (list: Stmt[]): void => list.forEach(stmt);
   const scoped = (run: () => void): void => {
     ctx.pushScope();
@@ -51,11 +65,12 @@ export function checkConstFunction(fn: FnDecl, ctx: Ctx): void {
         if (s.pattern || s.using) fail("a variable of a @const function is a plain name", s.pos);
         if (s.init) expr(s.init);
         const t = s.type ? resolveType(s.type, ctx.types) : inferType(s.init!, ctx);
-        checkType(t, `\`${s.name}\``, s.pos);
+        checkType(t, `\`${s.name}\``, s.pos, ctx);
+        refuseCopy(s.init, ctx);
         ctx.declare(s.name, { rustName: s.name, ty: t, mutable: s.mutable, decl: s });
         return;
       }
-      case "ReturnStmt": if (s.value) expr(s.value); return;
+      case "ReturnStmt": if (s.value) { expr(s.value); refuseCopy(s.value, ctx); } return;
       case "ExprStmt": expr(s.expr, true); return;
       case "Block": return scoped(() => stmts(s.body));
       case "IfStmt": expr(s.test); scoped(() => stmt(s.then)); if (s.else) scoped(() => stmt(s.else!)); return;
@@ -112,14 +127,16 @@ function checkExpr(e: Expr, ctx: Ctx, statement = false): void {
       if (e.optional) refuse("`?.`");
       visit(e.object);
       return visit(e.index);
+    case "ObjectExpr": e.fields.forEach(f => { visit(f.value); refuseCopy(f.value, ctx); }); return;
     case "ArrayExpr": e.items.forEach(i => visit(i.value)); return;
     case "MemberExpr":
+      if (!e.optional && !e.nonNull && isConstStruct(inferType(e.object, ctx), ctx)) return visit(e.object);
       if (e.property !== "length" || !inferType(e.object, ctx).size) refuse(`\`${e.property}\``);
       return visit(e.object);
     case "CastExpr": {
       if (isNonNull(e)) return refuse("the assertion !");
       const filled = filledItem(e.value);
-      checkType(resolveType(e.target, ctx.types), "this type", e.pos);
+      checkType(resolveType(e.target, ctx.types), "this type", e.pos, ctx);
       return visit(filled ?? e.value);
     }
     case "CallExpr": {

@@ -20,6 +20,7 @@ import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, varia
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { isIterator, iteratorMode } from "./classIterators.js";
+import { lendSlices, usedAsValue } from "./lentSlices.js";
 import { isNonNull } from "./nonNull.js";
 import { readsIterator } from "./lazyChains.js";
 import { mergeTypeofExit } from "./primitiveUnions.js";
@@ -173,6 +174,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const v = ctx.lookup(e.name);
           // A function used as a value: its errors would come from a callback.
           if (v && ctx.fns.has(e.name)) ctx.shadowedFunctions.add(e);
+          if (!v && ctx.fns.has(e.name)) usedAsValue(ctx.fns.get(e.name));
           if (!v && ctx.fns.has(e.name) && !ctx.importedFns.has(e.name)) site(e, "value", e.pos, ctx.fns.get(e.name));
           const b = v && bindings.get(v);
           if (!b) return;
@@ -344,6 +346,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               (property === "release" && recvTy.name === PG_CLIENT.name);
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
+          if (e.kind === "CallExpr" && e.callee.kind === "Identifier") lendSlices(e.args, fn, e.callee.name, ctx);
           const consumesArg = e.kind === "CallExpr" && (
             (e.callee.kind === "Identifier" && e.callee.name === "drop" && ctx.unbound("drop")) ||
             (e.callee.kind === "Identifier" && ctx.unbound(e.callee.name) && ["Some", "Ok", "Err"].includes(e.callee.name)) ||

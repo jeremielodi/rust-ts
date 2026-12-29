@@ -253,6 +253,8 @@ export class Ctx {
   /** Inside a `const fn`: no `for` over a range. */
   inConst = false;
   readonly borrowedFields = new Map<string, string>();
+  /** The functions of this module that no other module calls (lentSlices.ts). */
+  readonly privateFns = new Set<string>();
   readonly borrowedReturns = new Map<string, import("./borrows.js").BorrowedReturn>();
   borrowedCalls = new WeakMap<CallExpr, import("./borrows.js").BorrowedReturn>();
   lastCallInputs = new WeakSet<Expr>();

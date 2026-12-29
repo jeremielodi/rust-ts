@@ -6,7 +6,7 @@ import { applyBlankets } from "./blankets.js";
 import { resolveSize } from "./constGenerics.js";
 import { bindProjections, leaveProjections, projectionParams } from "./projections.js";
 import { sizeBound, takesUnsized } from "./unsizedParams.js";
-import { satisfies } from "./closedTraits.js";
+import { closedBounds, satisfies } from "./closedTraits.js";
 import { callbackType } from "./expr.js";
 import { applyKind, isKindTy, kindPaths, OpaqueBounds } from "./kinds.js";
 
@@ -87,7 +87,7 @@ export function linkBounds(sig: FnSig, params: TypeParam[] | undefined, args: Ty
   }
   params?.forEach((p, i) => {
     function link(t: Ty): void {
-      const target = ctx.types.get(t.name)?.bounds ?? ctx.derives.get(t.name);
+      const target = ctx.types.get(t.name)?.bounds ?? closedBounds(t, ctx) ?? ctx.derives.get(t.name);
       if (target) ctx.boundLinks.push({ source: boundSet(sig, p.name, ctx), target });
       t.args.forEach(link);
     }
@@ -114,6 +114,7 @@ export function requireBound(t: Ty, bound: string, ctx: Ctx): void {
   // Copies of a shared pointer share its value: they never clone it.
   if (bound === "Clone" && ["Rc", "Arc", "Weak"].includes(t.name)) return;
   ctx.derives.get(t.name)?.add(bound);
+  closedBounds(t, ctx)?.add(bound);
   ctx.types.get(t.name)?.bounds?.add(bound);
   for (const arg of t.args) requireBound(arg, bound, ctx);
 }

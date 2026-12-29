@@ -17,6 +17,8 @@ import { SQL_VALUE } from "../sqlUnion.js";
 /** Structured Rust type: `i32`, `String`, `Vec<i32>`, `Option<String>`, `Point`, `()`, `_` (unknown). */
 export interface Ty {
   typedBytes?: boolean;
+  /** `new ArrayBuffer(n)`: bytes that are read through a view. */
+  buffer?: boolean;
   name: string;
   args: Ty[];
   trait?: boolean;
@@ -50,6 +52,7 @@ export const BOOL = ty("bool");
 export const STRING = ty("String");
 export const BYTES = ty("Vec", ty("u8"));
 export const UINT8_ARRAY: Ty = { ...BYTES, typedBytes: true };
+export const ARRAY_BUFFER: Ty = { ...UINT8_ARRAY, buffer: true };
 export const RESPONSE = ty("crate::RustTsFetchResponse");
 /** The handle of setTimeout / setInterval (timers.ts): a number, Copy. */
 export const TIMER = ty("crate::RustTsTimer");
@@ -233,7 +236,8 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
     return UINT8_ARRAY;
   }
   if (name === "DataView" && !userTypes.has(name))
-    throw new CompileError("DataView is a local borrow", pos, "pass a Uint8Array and construct the view in the function");
+    throw new CompileError("DataView is a local borrow", pos, "keep it in a variable or a parameter: construct the view where it is used");
+  if (name === "ArrayBuffer" && !userTypes.has(name) && !args.length) return ARRAY_BUFFER;
   if (name === "Buffer" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("Buffer takes no type arguments", pos);
     return BYTES;
@@ -421,5 +425,6 @@ export function isCopy(t: Ty): boolean {
 export const isBoxed = (t: Ty): boolean => !!t.trait && !t.closed;
 
 export function containsTrait(t: Ty): boolean {
-  return !!t.trait || !!t.impl || t.args.some(containsTrait);
+  // The enum of a closed interface can be copied when its classes can (closedTraits.ts).
+  return (!!t.trait && !t.closed) || !!t.impl || t.args.some(containsTrait);
 }

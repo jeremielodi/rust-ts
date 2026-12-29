@@ -12,7 +12,7 @@ import { asyncPrefix } from "./asyncMethods.js";
 import { fail, rustName, type Ctx, type MethodInfo, type TypeInfo } from "./context.js";
 import { genericList } from "./generics.js";
 import { declareParam, methodHeader, Out } from "./stmt.js";
-import { renderType, type Ty } from "./types.js";
+import { containsTrait, renderType, type Ty } from "./types.js";
 
 export interface ClosedTrait {
   /** The enum: `AnyStore`. */
@@ -23,6 +23,16 @@ export interface ClosedTrait {
   classes: Set<TypeInfo>;
   /** The headers of the methods of `impl Store for AnyStore`, and the call given to each class. */
   methods: { header: string[]; call: string; names: string[] }[];
+  /** What the program asks of the enum: Clone, for a copy. */
+  bounds: Set<string>;
+}
+
+/** A type that holds the enum of an interface. */
+export const holdsClosed = (t: Ty): boolean => !!t.closed || t.args.some(holdsClosed);
+
+/** The traits asked of the enum; its classes need them too. */
+export function closedBounds(t: Ty, ctx: Ctx): Set<string> | undefined {
+  return t.closed ? ctx.closedTraits?.get(t.closed)?.closed?.bounds : undefined;
 }
 
 const marker = (closed: ClosedTrait): string => "// rust-ts:closed " + closed.name;
@@ -49,7 +59,7 @@ export function discoverClosedTraits(program: Program, ctx: Ctx): void {
       if (s.typeParams?.length || !ctx.closedTraits) continue;
       let name = "Any" + s.name;
       for (let i = 2; ctx.types.has(name) || ctx.closedTraits.has(name); i++) name = `Any${s.name}${i}`;
-      info.closed = { name, module: "", classes: new Set(), methods: [] };
+      info.closed = { name, module: "", classes: new Set(), methods: [], bounds: new Set() };
       ctx.closedTraits.set(name, info);
     }
   }
@@ -64,6 +74,8 @@ export function closedVariant(actual: Ty, expected: Ty, pos: number, ctx: Ctx): 
     fail(`a value of type ${renderType(actual)} cannot be stored as ${expected.name}: ${expected.name} ${trait.undynamic}, and its classes must be known`,
       pos, cls.parameter ? `take a ${expected.name} instead of a type parameter` : "use a class without type parameters");
   closed.classes.add(cls);
+  const derived = ctx.derives.get(cls.name);
+  if (derived) ctx.boundLinks.push({ source: closed.bounds, target: derived });
   return `${closed.name}::${cls.name}`;
 }
 
@@ -149,6 +161,11 @@ function emitEnum(info: TypeInfo, decl: InterfaceDecl, variants: TypeInfo[], hom
   const path = (c: TypeInfo) => home.get(c) === own ? c.name : ["crate", home.get(c), c.name].filter(Boolean).join("::");
   const lines = [`/// Any class used as a \`${info.name}\`.`];
   if (decl.exported) lines.push("#[allow(private_interfaces)]");
+  if (info.closed!.bounds.has("Clone")) {
+    const fixed = variants.find(c => c.methods.has("[Symbol.dispose]") || [...c.fields.values()].some(f => containsTrait(f.ty)));
+    if (fixed) fail(`a value of type ${info.name} is copied, but a ${fixed.name} cannot be`, decl.pos, "borrow the value, or move it at its last use");
+    lines.push("#[derive(Clone)]");
+  }
   lines.push(`${decl.exported ? "pub " : ""}enum ${name} {`, ...variants.map(c => `    ${c.name}(${path(c)}),`), "}", "",
     `impl ${info.name} for ${name} {`);
   methods.forEach(({ header, call, names }, i) => {

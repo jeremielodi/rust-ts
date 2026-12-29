@@ -90,3 +90,22 @@ export function main(): void { console.log(depth, PAIR[1], WIDTH); }
     }
   }, 60_000);
 });
+
+it.skipIf(!hasRustc())("computes objects and sizes at compile time", () => {
+  const source = `
+interface Range { from: int; to: int; }
+/** @const */
+function range(a: int, b: int): Range { return { from: a < b ? a : b, to: a < b ? b : a }; }
+/** @const */
+function width(r: Range): int { return r.to - r.from; }
+/** @const */
+function fill<N extends number>(like: FixedArray<int, N>): int { let t = 0; for (let i = 0; i < like.length; i++) t += like[i]; return t; }
+const W = width(range(9, 4)) * 2;
+const ZERO = range(3, 1);
+const row: FixedArray<int, 3> = [1, 2, 3];
+console.log(W, ZERO.from, ZERO.to, fill(row));
+`;
+  expect(rust(source)).toContain("const W: i32 = width(&range(9, 4)) * 2;");
+  expect(rust(source)).toContain("const fn fill<const N: usize>(like: &[i32; N]) -> i32 {");
+  expect(compileAndRun(source)).toMatchObject({ code: 0, warnings: "", stdout: "10 1 3 6\n" });
+});

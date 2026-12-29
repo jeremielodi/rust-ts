@@ -35,7 +35,6 @@ describe("impl Trait", () => {
     ["an array", "return new Square(n);", "let all: Shape[] = [];\nall.push(make(1));\nconsole.log(all[0].area());"],
     ["a field", "return new Square(n);", "interface Holder { shape: Shape; }\nconst h: Holder = { shape: make(1) };\nconsole.log(h.shape.area());"],
     ["a variable that changes class", "return new Square(n);", "let s = make(1);\ns = new Line(2);\nconsole.log(s.area());"],
-    ["another function that returns it", "return new Square(n);", "function other(): Shape { return make(1); }\nconsole.log(other().area());"],
   ])("keeps a Box for %s", (_, body, use) => {
     expect(rust(SHAPES + `function make(n: int): Shape { ${body} }\n${use}`)).toContain("fn make(n: i32) -> Box<dyn Shape> {");
   });

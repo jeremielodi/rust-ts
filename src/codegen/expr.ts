@@ -6,6 +6,7 @@ import { arithmeticType, emitArithmeticOperator, emitIndexOperator, emitNegOpera
 import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from "./dispose.js";
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
+import { lentSlice } from "./lentSlices.js";
 import { emitNonNull, isNonNull, nonNullValue } from "./nonNull.js";
 import { emitAssignCall } from "./assignOperators.js";
 import { emitOperatorCall, operatorCallPrecedence } from "./operatorInterfaces.js";
@@ -22,7 +23,7 @@ import { emitFileMethod, emitOpenFile, fileMethod, openFileSig } from "./mappedF
 import { emitProcess, emitSignalWait, processField, processSig } from "./processes.js";
 import { rawSig, emitRaw, pointerSig, emitPointer } from "./rawPointers.js";
 import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Array } from "./binaryData.js";
-import { BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
+import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { unhandledErrors } from "./expressErrors.js";
@@ -133,6 +134,11 @@ function precOf(e: Expr, ctx: Ctx): number {
   if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && e.callee.property === "get" && !e.args.length) {
     const t = inferType(e.callee.object, ctx);
     if ((t.name === "Mutex" || t.name === "RwLock" || t.name === "RefCell") && isCopy(t.args[0] ?? UNKNOWN)) return UNARY;
+  }
+  // A block: `{ let at = ...; i32::from_le_bytes(...) }`, `{ xs.push(x); xs.len() as i32 }`.
+  if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && (e.callee.property === "push" || e.callee.property.startsWith("get"))) {
+    const t = inferType(e.callee.object, ctx);
+    if (t === DATA_VIEW || (e.callee.property === "push" && t.name === "Vec")) return 0;
   }
   if (e.kind === "AssignExpr") return 1;
   if (e.kind === "MatchExpr") return 0; // `match x { ... }`: parenthesized when used as an operand
@@ -293,6 +299,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "NewExpr": {
       if (ctx.express && ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) return ERROR;
       if (e.className === "Uint8Array" && ctx.unbound(e.className)) return UINT8_ARRAY;
+      if (e.className === "ArrayBuffer" && ctx.unbound(e.className)) return ARRAY_BUFFER;
       if (e.className === "DataView" && ctx.unbound(e.className)) return DATA_VIEW;
       if (e.className === "MaybeUninit" && ctx.unbound(e.className) && e.typeArgs?.length === 1)
         return ty("$slot", resolveType(e.typeArgs[0]!, ctx.types));
@@ -576,7 +583,9 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   function cloneValue(): string {
     refuseDisposableClone(actual, e.pos, ctx);
     requireBound(actual, "Clone", ctx);
-    if (containsTrait(actual)) fail("cannot copy a trait object", e.pos, "borrow the value, or move it at its last use");
+    // A parameter `&impl Store` is not the enum.
+    const borrowedStore = !!actual.closed && e.kind === "Identifier" && !!varOf(e, ctx)?.decl && "ty" in varOf(e, ctx)!.decl!;
+    if (containsTrait(actual) || borrowedStore) fail("cannot copy a trait object", e.pos, "borrow the value, or move it at its last use");
     return code + ".clone()";
   }
   // A field of a narrowed variant is borrowed from the matched value.
@@ -786,7 +795,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         return `crate::RustTsError::new(${rustStringLiteral(e.className)}, ${msg ? emitOwned(msg, ctx, STRING) : "String::new()"})`;
       }
       // new Date(...): dates.ts.
-      if (e.className === "Uint8Array" && ctx.unbound(e.className)) return emitUint8Array(e, ctx);
+      if ((e.className === "Uint8Array" || e.className === "ArrayBuffer") && ctx.unbound(e.className)) return emitUint8Array(e, ctx);
       if (e.className === "DataView" && ctx.unbound(e.className)) fail("declare DataView as a local variable", e.pos);
       if (e.className === "MaybeUninit" && ctx.unbound(e.className)) fail("declare MaybeUninit as a local", e.pos);
       if (e.className === "CString" && ctx.unbound(e.className)) {
@@ -1172,6 +1181,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     if (e.property === "byteLength") return obj + ".len() as i32";
     if (e.property === "byteOffset") {
       const info = varOf(e.object, ctx);
+      if (objTy === DATA_VIEW && !info?.byteOffset) fail("the position of this view in its buffer is not known here", e.pos, "pass the offset beside the view");
       if (info?.sliceView) fail("byteOffset requires the original Uint8Array", e.pos);
       return info?.byteOffset ? info.byteOffset + " as i32" : "0i32";
     }
@@ -1430,7 +1440,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
     // count(/a/g, s): a reference to the static of the literal (regex.ts).
     const regex = !p.genericRef && p.mode === "ref" ? regexBorrow(a, ctx) : undefined;
     if (regex) return regex;
-    if (p.mode === "mut" && root && !root.mutable && !isIterator(p.ty, ctx))
+    if (p.mode === "mut" && root && !root.mutable && !isIterator(p.ty, ctx) && p.ty !== DATA_VIEW)
       fail("cannot modify a constant: " + root.name, a.pos, "declare it with let");
     if (root && a.kind === "Identifier") {
       borrowed.set(root.name, p.mode);
@@ -1448,6 +1458,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
         return code + (p.mode === "mut" ? ".as_mut()" : ".as_ref()");
     }
     checkFixed(a, p.ty, ctx);
+    if (lentSlice(p) && (widens(inferType(a, ctx), p.ty) || (a.kind === "Identifier" && varOf(a, ctx)?.sliceView))) return mode === "ref" || mode === "mut" ? code : "&" + code;
     if (p.mode === "ref" && widens(inferType(a, ctx), p.ty)) return `&${code}.to_vec()`;
     // A view of an array where the function takes `&Vec<T>`.
     if (a.kind === "Identifier" && varOf(a, ctx)?.sliceView && p.mode === "ref") return `&${code}.to_vec()`;

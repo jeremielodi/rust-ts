@@ -8,7 +8,7 @@ import { checkDisposableClone, checkUsing, declaresDispose, DISPOSE, emitDropImp
 import { arenaRuntime } from "./arenas.js";
 import { processOutput } from "./processes.js";
 import { forEachNode } from "./lending.js";
-import { DATA_VIEW, emitDataViewLet } from "./binaryData.js";
+import { DATA_VIEW, emitDataViewLet, viewParam } from "./binaryData.js";
 import { emitViewLet } from "./views.js";
 import { discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
 import { discoverIterators, emitIteratorImpl, isIterator, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
@@ -18,6 +18,8 @@ import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
 import { lazyForOf } from "./lazyChains.js";
 import { emitAssignImpls } from "./assignOperators.js";
+import { closedBounds, holdsClosed } from "./closedTraits.js";
+import { lentSlice, sliceParam } from "./lentSlices.js";
 import { rowHeader } from "./iteration.js";
 import { readIteratorResults } from "../iteratorResults.js";
 import { iteratedField } from "./iterables.js";
@@ -292,14 +294,15 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
             fail("a default can only refer to earlier parameters", e.pos);
         });
       }
-      const input = p.type ? resolveType(p.type, names) : p.defaultValue ? inferType(p.defaultValue, ctx) : UNKNOWN;
+      const view = p.type?.kind === "TypeRef" && p.type.name === "DataView" && !names.has("DataView") && !p.optional && !p.defaultValue;
+      const input = view ? DATA_VIEW : p.type ? resolveType(p.type, names) : p.defaultValue ? inferType(p.defaultValue, ctx) : UNKNOWN;
       if (!isKnown(input)) fail(`parameter \`${p.name}\` has no type`, p.pos, `${p.name}: int`);
       const t = p.optional ? ty("Option", input) : input;
       ctx.declare(p.name, { ty: t, rustName: rustName(p.name), mutable: true });
       return p.optional || p.defaultValue
         ? { name: p.name, ty: t, input, defaultValue: p.defaultValue, mode: "owned" }
         // `name: string | undefined`: owned like an optional parameter.
-        : t.name === "Option" ? { name: p.name, ty: t, mode: "owned" } : { name: p.name, ty: t };
+        : view ? { name: p.name, ty: t, mode: "ref" } : t.name === "Option" ? { name: p.name, ty: t, mode: "owned" } : { name: p.name, ty: t };
     });
     // ...xs: int[]: the calls gather the remaining arguments (arraySpread.ts).
     params.forEach((p, i) => {
@@ -409,6 +412,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   collectModuleConstants(program, ctx);
   discoverLending(program, ctx);
   discoverImplReturns(program, ctx);
+  for (const s of program.body) if (s.kind === "FnDecl" && !s.exported && !s.cAbi && !s.generator && !s.blanket) ctx.privateFns.add(s.name);
   analyzeOwnership(program, ctx);
   inferBorrows(program, ctx);
 }
@@ -563,6 +567,11 @@ export function declareParam(name: string, param: ParamInfo, ctx: Ctx, borrow?: 
   }
   const type = t.trait && mode !== "owned" ? (t.closed ? "impl " : "dyn ") + traitPath(t, ctx.uses) : renderType(t, ctx.uses);
   if (borrow) return borrowedParam(rn, t, type, borrow, ctx);
+  if (t === DATA_VIEW) return viewParam(name, param, ctx);
+  if (lentSlice(param)) {
+    ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode, decl: param, sliceView: true });
+    return sliceParam(rn, param, ctx);
+  }
   if (t.name === "Fn") return rn + ": " + type;
   if (mode === "ref") return rn + ": &" + (type === "String" ? "str" : type);
   if (mode === "mut") return rn + ": &mut " + type;
@@ -2177,7 +2186,7 @@ function prepareDerives(program: Program, ctx: Ctx): void {
   for (const [name, info] of ctx.types) {
     const source = ctx.derives.get(name);
     function link(t: Ty): void {
-      const target = ctx.derives.get(t.name);
+      const target = closedBounds(t, ctx) ?? ctx.derives.get(t.name);
       if (target && source) ctx.boundLinks.push({ source, target });
       t.args.forEach(link);
     }
@@ -2247,7 +2256,13 @@ function emitStruct(
     // The ExpressRequest of the layers of app.use starts empty (expressLayers.ts).
     const all = new Set([...traits.map(b => b.replace("std::fmt::", "")), ...derives.filter(d => !serde.includes(d))]);
     if (!all.size) return;
-    if ([...info.fields.values()].some(f => containsTrait(f.ty))) {
+    // The enum of an interface only derives Clone, for the copies of a private struct.
+    const closed = [...info.fields.values()].some(f => holdsClosed(f.ty));
+    if (closed && !exported && !info.derive && all.has("Clone")) {
+      all.clear();
+      all.add("Clone");
+    }
+    if ((closed && (exported || !all.has("Clone") || info.derive)) || [...info.fields.values()].some(f => containsTrait(f.ty))) {
       if (info.derive) fail("cannot derive on trait object fields", decls[0]?.pos ?? 0);
       return;
     }

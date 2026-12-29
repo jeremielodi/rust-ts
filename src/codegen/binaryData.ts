@@ -1,7 +1,7 @@
 import type { CallExpr, Expr, LetDecl, MemberExpr, NewExpr } from "../ast.js";
-import { fail, rustName, type Ctx } from "./context.js";
+import { fail, rustName, type Ctx, type ParamInfo } from "./context.js";
 import { integer } from "../patternInteger.js";
-import { ATOM, emitExpr, inferType, wrap } from "./expr.js";
+import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { isBytes, isFloat, isInt, ty, UNIT, type Ty } from "./types.js";
 
 export const DATA_VIEW = ty("DataView");
@@ -34,6 +34,7 @@ export function binaryValue(arg: Expr, name: string, ctx: Ctx): string {
 }
 
 export function emitUint8Array(e: NewExpr, ctx: Ctx): string {
+  if (e.className === "ArrayBuffer" && (e.args.length !== 1 || !isInt(inferType(e.args[0]!, ctx)))) fail("expected new ArrayBuffer(length)", e.pos);
   if (e.typeArgs || e.args.length > 1) fail("expected new Uint8Array(length or values)", e.pos);
   const arg = e.args[0];
   if (!arg || (arg.kind === "ArrayExpr" && !arg.items.length)) return "Vec::<u8>::new()";
@@ -41,6 +42,11 @@ export function emitUint8Array(e: NewExpr, ctx: Ctx): string {
     return "vec![" + arg.items.map(i => binaryValue(i.value, "u8", ctx)).join(", ") + "]";
   const t = inferType(arg, ctx);
   if (isInt(t)) return `vec![0u8; ${index(arg, ctx)}]`;
+  // new Uint8Array(buffer) shares the bytes in JavaScript: here the array takes them.
+  if (t.buffer) {
+    if (arg.kind !== "Identifier" || ctx.reused.has(arg)) fail("the Uint8Array and its ArrayBuffer share their bytes: only one of them can be used", arg.pos, "create the Uint8Array first, and read the buffer through bytes.buffer");
+    return emitOwned(arg, ctx, t);
+  }
   if (isBytes(t)) return wrap(arg, ctx, ATOM) + ".to_vec()";
   if (t.name === "Vec" && t.args[0] && isInt(t.args[0]))
     return wrap(arg, ctx, ATOM) + ".iter().map(|&n| n as u8).collect::<Vec<u8>>()";
@@ -50,9 +56,24 @@ export function emitUint8Array(e: NewExpr, ctx: Ctx): string {
 export function dataViewSource(e: Expr | undefined, ctx: Ctx) {
   if (e?.kind !== "NewExpr" || e.className !== "DataView" || !ctx.unbound("DataView")) return;
   const buffer = e.args[0];
+  // new DataView(buffer), with const buffer = new ArrayBuffer(16).
+  if (buffer?.kind === "Identifier" && ctx.lookup(buffer.name)?.ty.buffer) return buffer;
   if (buffer?.kind !== "MemberExpr" || buffer.property !== "buffer" || buffer.object.kind !== "Identifier")
     return fail("expected new DataView(bytes.buffer, offset?, length?)", e.pos);
   return buffer.object;
+}
+
+/** `new DataView(part.buffer, part.byteOffset, part.byteLength)`: the view of the subarray itself. */
+function partOffset(args: Expr[], name: string): { start: string } | undefined {
+  const reads = (e: Expr | undefined, property: string) => e?.kind === "MemberExpr" && e.property === property && e.object.kind === "Identifier" && e.object.name === name;
+  return args.length === 3 && reads(args[1], "byteOffset") && reads(args[2], "byteLength") ? { start: "0usize" } : undefined;
+}
+
+/** The parameter `view: DataView` → `view: &[u8]`, or `&mut [u8]` when the function writes. */
+export function viewParam(name: string, param: ParamInfo, ctx: Ctx): string {
+  const mode = param.mode === "mut" ? "mut" : "ref";
+  ctx.declare(name, { rustName: rustName(name), ty: DATA_VIEW, mutable: false, mode, decl: param });
+  return `${rustName(name)}: ${mode === "mut" ? "&mut " : "&"}[u8]`;
 }
 
 export function emitDataViewLet(s: LetDecl, declared: Ty | undefined, ctx: Ctx): string | undefined {
@@ -60,21 +81,23 @@ export function emitDataViewLet(s: LetDecl, declared: Ty | undefined, ctx: Ctx):
   const root = dataViewSource(e, ctx);
   if (!root || e?.kind !== "NewExpr") return;
   const source = ctx.lookup(root.name);
-  if (!source?.ty.typedBytes || source.sliceView)
+  const part = source?.sliceView ? partOffset(e.args, root.name) : undefined;
+  if (!source?.ty.typedBytes || (source.sliceView && !part))
     return fail("DataView needs the buffer of a Uint8Array, before subarray slicing", root.pos);
   if (e.typeArgs || e.args.length > 3 || (declared && declared.name !== DATA_VIEW.name))
     fail("expected new DataView(bytes.buffer, offset?, length?)", e.pos);
   const writable = ctx.mutated.has(s);
   if (writable && source.mode === "ref") fail("a writable DataView requires a mutable buffer", root.pos);
   const [, offset, length] = e.args;
-  const start = offset ? index(offset, ctx) : "0usize";
-  const size = length ? index(length, ctx) : undefined;
+  const start = part ? part.start : offset ? index(offset, ctx) : "0usize";
+  const size = !part && length ? index(length, ctx) : undefined;
   const name = rustName(s.name);
   const off = ctx.freshName("_byte_offset", [name]);
   const borrow = writable ? "&mut " : "&";
   const bytes = source.rustName;
-  ctx.declare(s.name, { rustName: name, ty: DATA_VIEW, mutable: false, mode: writable ? "mut" : "ref", decl: s, byteOffset: off });
+  ctx.declare(s.name, { rustName: name, ty: DATA_VIEW, mutable: false, mode: writable ? "mut" : "ref", decl: s, byteOffset: part ? undefined : off });
   // Evaluate arguments before borrowing. Two slices avoid overflow in offset + length.
+  if (part) return `let ${name}: ${borrow}[u8] = ${borrow}${bytes}[..];`;
   return `let (${name}, ${off}): (${borrow}[u8], usize) = {
     let (start, ${size ? "size, " : ""}bytes) = (${start}, ${size ? size + ", " : ""}${borrow}${bytes}[..]);
     (${borrow}bytes[start..]${size ? "[..size]" : ""}, start)
@@ -96,7 +119,7 @@ export function dataViewMethod(c: MemberExpr) {
 export function emitDataViewCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
   const { name, write, width } = dataViewMethod(c);
   const view = c.object.kind === "Identifier" && ctx.lookup(c.object.name);
-  if (!view || !view.byteOffset) return fail("DataView methods need a local view", c.pos);
+  if (!view || view.ty !== DATA_VIEW) return fail("DataView methods need a local view", c.pos);
   const min = write ? 2 : 1;
   if (e.args.length < min || e.args.length > min + (width === 1 ? 0 : 1))
     fail("invalid arguments to DataView." + c.property, e.pos);

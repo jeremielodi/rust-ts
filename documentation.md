@@ -2207,9 +2207,9 @@ A generator runs only when the loop asks for a value. `yield*` yields the values
 | C ABI | `@extern("C")` on declared or exported functions, optional `@link("name")` on imports, numeric and raw pointer signatures. Imported calls require a documented unsafe block. Build standalone, declaration-only modules with `--cdylib` or `--staticlib`. | [cInterop.ts](examples/cInterop.ts) |
 | Raw pointers | Native standalone `unsafe(() => { ... })` with an immediately preceding `// SAFETY:` explanation. Named arrays support `ptrOf` and `mutPtrOf`. Use `nullPtr<T>()`, `nullMutPtr<T>()`, `isNull()`, element offsets and Copy reads or writes. Numeric `transmute` requires equal fixed widths. | [rawPointers.ts](examples/rawPointers.ts) |
 | Chosen derives | JSDoc `@derive(Eq, Hash, Ord, ...)` on data interfaces, classes, enums and unions, with the standard traits. Derive macros of `rust:serde`, `rust:thiserror` and `rust:clap` are imported by name, with `@serde(rename_all = "...")`, `@error("...")` and `@command(name = "...")`. | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts) |
-| Compile-time functions | JSDoc `@const` on a function gives a `const fn`. Module constants that call it are computed by rustc, fixed arrays included, and a `throw` it reaches stops the build. Numbers, booleans and `FixedArray` only. | [compileTime.ts](examples/compileTime.ts) |
+| Compile-time functions | JSDoc `@const` on a function gives a `const fn`. Module constants that call it are computed by rustc, fixed arrays included, and a `throw` it reaches stops the build. Numbers, booleans, `FixedArray` and plain objects of them only. | [compileTime.ts](examples/compileTime.ts) |
 | Native layout | JSDoc `@repr("C")`, integer enum representations, `@packed` for Copy fields and `@align(n)`. Native-only `sizeOf<T>()` and `alignOf<T>()`. Local `new MaybeUninit<T>()` requires one write and one consuming read in a binding or return in the same straight-line block. | [memoryLayout.ts](examples/memoryLayout.ts) |
-| Binary packets | `Uint8Array` and local `DataView` slices over the original buffer. Signed and unsigned 8/16/32-bit integers and 32/64-bit floats in either byte order | [binaryData.ts](examples/binaryData.ts) |
+| Binary packets | `Uint8Array`, `ArrayBuffer` and `DataView` slices over the original buffer, kept in a variable or passed to a function. Signed and unsigned 8/16/32-bit integers and 32/64-bit floats in either byte order | [binaryData.ts](examples/binaryData.ts) |
 | JSON | `JSON.parse` into a declared type or `JsonValue`, `res.json` | [config.ts](examples/cli/config.ts) |
 | HTTP client | `fetch(url)`: GET, `status`, `ok`, `url`, `text()`, `json()` | [fetch.ts](examples/cli/fetch.ts) |
 | System | `node:os`, `__dirname`, `import.meta.dirname` | [builtins.ts](examples/cli/builtins.ts) |
@@ -3632,7 +3632,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, derive macros of other crates, `macro_rules!` |
-| Systems programming | standalone `ArrayBuffer`, BigInt views, escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |
+| Systems programming | BigInt views, escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |
 
 The [roadmap](next_steps.md) follows each of these points.
 
