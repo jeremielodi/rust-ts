@@ -58,6 +58,8 @@ export function markLibrary(ctx: Ctx): void {
   libraries.add(ctx);
 }
 
+export const isLibrary = (ctx: Ctx): boolean => libraries.has(ctx);
+
 function registry(ctx: Ctx): Map<string, ModuleConstant> {
   let found = registries.get(ctx);
   if (!found) registries.set(ctx, found = new Map());
@@ -75,7 +77,7 @@ export function declaresConstants(ctx: Ctx): boolean {
 }
 
 /** The names that the functions and methods of the program read from outside them, with the initializers of the class fields. */
-function freeReads(program: Program, skip = new Set<object>()): Set<string> {
+export function freeReads(program: Program, skip = new Set<object>()): Set<string> {
   const read = new Set<string>();
   const add = (params: { name: string }[], stmts: Stmt[]) => {
     const own = declared(stmts);

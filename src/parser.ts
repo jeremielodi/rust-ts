@@ -368,6 +368,15 @@ class Lowering {
         continue;
       }
       const decl = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+      if (decl?.type === "VariableDeclaration" && decl.kind === "const") for (const d of decl.declarations) {
+        const arrow = d.init;
+        const flexible = (p: O.ParamPattern) => p.type === "AssignmentPattern" || p.type === "RestElement" || (p.type === "Identifier" && !!p.optional);
+        if (arrow?.type !== "ArrowFunctionExpression" || !(arrow.async || arrow.params.some(flexible)) || d.id.type !== "Identifier" || d.id.typeAnnotation) continue;
+        const params = this.source.slice(arrow.start, arrow.body.start);
+        // The handlers of Express keep their own path.
+        if (!/\b(?:Request|Response|NextFunction)\b/.test(params) && arrow.params.every(p => p.type === "AssignmentPattern" || ("typeAnnotation" in p && p.typeAnnotation)))
+          this.topArrows.add(arrow);
+      }
       // `type SqlValue = string | int;`: no Rust declaration, the arrays name the runtime type (sqlUnion.ts).
       if (decl?.type === "TSTypeAliasDeclaration" && sqlAliases.has(decl.id.name)) {
         this.comments.take(s.end);
@@ -933,13 +942,19 @@ class Lowering {
   }
 
   private arrow(n: O.ArrowFunctionExpression): ArrowExpr {
-    if (n.async && !this.routeHandlers?.has(n))
+    if (n.async && !this.routeHandlers?.has(n) && !this.topArrows.has(n))
       fail(n, "async callbacks are not supported yet", "only route handlers can be async: app.get(path, async (req, res) => { ... })");
     this.routeHandlers = undefined;
     const comments = this.comments.take(n.start);
-    const sig = signature(n, undefined, true, e => this.expr(e));
+    const lifted = this.topArrows.has(n);
+    const sig = signature(n, lifted ? e => this.expr(e) : undefined, true, e => this.expr(e));
+    if (lifted && n.async && sig.returnType) {
+      const t = sig.returnType;
+      if (t.kind !== "TypeRef" || t.name !== "Promise" || t.args.length !== 1) fail(n, "an async function returns a Promise<T>");
+      sig.returnType = t.args[0];
+    }
     const body = n.body.type === "BlockStatement" ? this.block(n.body) : this.expr(n.body);
-    return { kind: "ArrowExpr", ...(n.async && { async: true }), ...sig, body, comments, pos: n.start };
+    return { kind: "ArrowExpr", ...(n.async && { async: true }), ...(lifted && { lifted }), ...sig, body, comments, pos: n.start };
   }
 
   private match(n: O.CallExpression): MatchExpr {
@@ -1010,6 +1025,8 @@ class Lowering {
    * middleware returned by a factory (`return async (req, res, next) => { ... }`).
    */
   private routeHandlers?: Set<O.Node>;
+  /** `const load = async (id: int): Promise<User> => ...;` at the top level: a function (topLevelArrows.ts). */
+  private readonly topArrows = new Set<O.Node>();
   private socketIO = false;
 
   private arguments(args: O.Argument[]): Expr[] {
@@ -1118,6 +1135,11 @@ class Lowering {
           ? new Set(handlers) : property === "use" ? new Set(n.arguments) : promiseArrows(n, outer);
         const args = this.arguments(n.arguments);
         this.routeHandlers = outer;
+        // xs.map(String) → xs.map(x => String(x)).
+        const only = args[0];
+        if (property === "map" && args.length === 1 && only?.kind === "Identifier" && only.name === "String")
+          args[0] = { kind: "ArrowExpr", params: [{ name: "x", type: undefined, pos: only.pos }], pos: only.pos,
+            body: { kind: "CallExpr", callee: only, args: [{ kind: "Identifier", name: "x", pos: only.pos }], pos: only.pos } };
         const last = args.at(-1);
         if (last?.kind === "ArrowExpr") last.after = this.comments.take(n.end - 1);
         // Promise.all([f(), g()]): the calls are awaited together (promises.ts).

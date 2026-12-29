@@ -160,7 +160,7 @@ describe("try/catch: diagnostics", () => {
     ["try { } catch ({ message }) { }", /destructuring a caught error/],
     ["try { } catch (e: Error) { }", /has type unknown/],
     ["const n = 1;\nconsole.log(n instanceof Error);", /instanceof tests only a caught error/],
-    ["console.log(String(1));", /String\(x\) converts a caught error/],
+    ["console.log(String(1, 2));", /String\(x\) converts one value/],
     ["try {\n  throw new Error(\"x\");\n} catch (e) {\n  console.log((e as Error).stack);\n}", /no property stack/],
     ["throw new Error(\"a\", \"b\");", /throw new Error\(message\)/],
   ])("%s", (source, message) => {

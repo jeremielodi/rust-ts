@@ -1249,7 +1249,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (c.name === "withCapacity") return { params: [], ret: ty("Vec", capacityElement(e, ctx)) };
     if (c.name === "fetch") return { async: true, params: [{name: "url", ty: STRING, mode: "ref"}], ret: RESPONSE };
     if (c.name === "assert") return { params: [], ret: UNIT };
-    if (c.name === "String" || URI_FUNCTIONS.has(c.name)) return { params: [], ret: STRING };
+    if (c.name === "String") return { params: e.args.map(a => ({ name: "value", ty: inferType(a, ctx), mode: "ref" as const })), ret: STRING };
+    if (URI_FUNCTIONS.has(c.name)) return { params: [], ret: STRING };
     if (isSpawn(e, ctx)) return spawnSig(e, ctx);
     if (isChannelCall(e, ctx)) return channelSig(e, ctx);
     if (c.name === "parseInt" || c.name === "tryInto")
@@ -1785,8 +1786,10 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     if (URI_FUNCTIONS.has(c.name)) return emitUriCall(e, ctx);
     if (c.name === "String") {
       const [value] = e.args;
-      if (!value || e.args.length !== 1 || inferType(value, ctx).name !== ERROR.name)
-        fail("String(x) converts a caught error", e.pos, "for other values, use a template: `${x}`");
+      if (!value || e.args.length !== 1) return fail("String(x) converts one value", e.pos, "for several values, use a template: `${a} ${b}`");
+      // String(n) is `${n}`, with the text of JavaScript.
+      if (inferType(value, ctx).name !== ERROR.name)
+        return emitExpr({ kind: "TemplateExpr", head: "", spans: [{ expr: value, text: "" }], pos: e.pos }, ctx, expected);
       return `${wrap(value, ctx, ATOM)}.to_string()`;
     }
     if (e.typeArgs) fail("function " + c.name + " is not generic", c.pos);

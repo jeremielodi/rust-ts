@@ -33,6 +33,7 @@ import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type Pa
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { explicitDerives } from "./derives.js";
+import { inferArrowResults, liftArrows } from "./topLevelArrows.js";
 import { checkConstFunction } from "./constFunctions.js";
 import { isAtomic } from "./syncTypes.js";
 import { isThreadType } from "./threads.js";
@@ -48,7 +49,7 @@ import { absentGuard, noneTest, presentBranch } from "./optional.js";
 import { SKIP_UNDEFINED } from "./optionalOutput.js";
 import { timerVariable, usesTimers, withTimerName } from "./timers.js";
 import { emitCondition, emitTagGuard, isTruthyCondition, letElseFilter, receiver, truthyBranch, absentValues, truthyGuard } from "./truthiness.js";
-import { openFields, presentBranchFirst, splitBranch, splitGuard } from "./narrowing.js";
+import { narrowAssigned, openFields, presentBranchFirst, splitBranch, splitGuard } from "./narrowing.js";
 import { INCOMING } from "./expressRequest.js";
 import { emitStaticLayer } from "./expressStatic.js";
 import { emitHelmetLayer } from "./expressHelmet.js";
@@ -105,6 +106,7 @@ export function prepare(program: Program, ctx = new Ctx()): Ctx {
   ctx.emitArmBlock = (block, resultTy) => emitArmBlock(block, resultTy, ctx);
   ctx.tagUnion = e => tagAccess(e, ctx)?.union;
   setOrderedCollections(new Set());
+  liftArrows(program, ctx);
   collectDeclarations(program, ctx);
   return ctx;
 }
@@ -387,6 +389,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   discoverAllOperators(program, ctx);
   discoverOperatorInterfaces(program, ctx);
   discoverIterators(program, ctx);
+  inferArrowResults(program, ctx);
   collectModuleConstants(program, ctx);
   discoverLending(program, ctx);
   discoverImplReturns(program, ctx);
@@ -562,6 +565,9 @@ function emitLetElse(s: LetDecl, ret: Ty, out: Out, ctx: Ctx): boolean {
   const t = declared ? resolveType(s.type!, ctx.types) : inferType(s.init, ctx);
   if (t.name !== "Option") return false;
   const body = guard.then.kind === "Block" ? guard.then.body : [guard.then];
+  const last = body.at(-1);
+  // `if (s === undefined) { s = "none"; }` gives the value instead of leaving (narrowing.ts).
+  if (last?.kind === "ExprStmt" && last.expr.kind === "AssignExpr" && last.expr.target.kind === "Identifier" && last.expr.target.name === s.name) return false;
   if (!alwaysReturns(body, ctx) && body.at(-1)?.kind !== "LoopControl")
     fail(`after if (!${s.name}), the block must leave: return, throw, break or continue`, guard.pos);
   const name = rustName(s.name);
@@ -1154,6 +1160,8 @@ function emitStmt(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
   out.comments(s.comments);
   emitStmtCode(s, ret, out, ctx);
   out.comments(s.after);
+  // `if (this.cache === undefined) { this.cache = load(); }`: the next statements read the value.
+  for (const line of narrowAssigned(s, ctx)) out.line(line);
 }
 
 function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {

@@ -343,7 +343,7 @@ export class Ctx {
   /** Collections the program iterates (`HashMap` / `HashSet`): rendered as insertion-ordered ones. */
   readonly iterated = new Set<string>();
   /** Statements after a destructuring `let` in its block (where its bindings live). */
-  readonly following = new WeakMap<LetDecl | IfStmt, Stmt[]>();
+  readonly following = new WeakMap<Stmt, Stmt[]>();
   /** Statements already emitted with the declaration before them (let-else guards). */
   readonly absorbed = new WeakSet<Stmt>();
   /** Liveness of the variables captured by each `spawn` (from the ownership pass). */

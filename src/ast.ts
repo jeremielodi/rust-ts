@@ -158,8 +158,10 @@ export interface TemplateExpr {
 /** Inline callback or local closure. */
 export interface ArrowExpr extends Commented {
   kind: "ArrowExpr";
-  /** `async (req, res) => ...`: only route handlers may be async. */
+  /** `async (req, res) => ...`: route handlers, and the top-level arrows. */
   async?: boolean;
+  /** A top-level arrow that only a Rust function can hold: async, or with optional parameters. */
+  lifted?: boolean;
   params: Param[];
   returnType?: TypeNode;
   body: Expr | Block;

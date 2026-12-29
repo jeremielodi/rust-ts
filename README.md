@@ -1981,7 +1981,8 @@ println!("nickname: {}", crate::rust_ts_shown(&account.nickname));
 - `res.json` omet la clé d'une valeur `undefined`, comme `JSON.stringify` : les champs optionnels d'une interface reçoivent `#[serde(skip_serializing_if = "Option::is_none")]`, et un littéral objet ajoute la clé seulement quand la valeur est présente, dans l'ordre des clés. Dans un tableau, `undefined` devient `null`, comme en JavaScript. Une réponse entière optionnelle (`res.json(u?.name)`) reste refusée.
 - `a || b` hors d'une condition donne une valeur, comme en JavaScript : `a` quand il est vrai, sinon `b`. `name || "anonyme"` avec `name: string | undefined` est un `string` (`match name { Some(value) if !value.is_empty() => value, _ => String::from("anonyme") }`) ; `n || 50` remplace 0, `x || 1.5` remplace 0 et NaN ; `a || b || "z"` essaie `a`, puis `b`, puis `"z"`. `b` n'est évalué que si `a` est faux. Un tableau ou un objet qui n'est pas optionnel est toujours vrai : `||` y est refusé. Entre booléens, `||` garde son sens.
 - Un champ se rétrécit comme une variable : après `if (!req.user) return ...;`, `req.user.id` lit la valeur (`let Some(user) = req.user.as_ref() else { ... };`), et `if (u.home !== undefined && u.home.city !== undefined)` donne deux `if let`. Deux valeurs testées ensemble donnent `if let (Some(a), Some(b)) = (a, b)`. Si le champ change ensuite (`u.nick = undefined;`, `this.clear()`), la valeur lue avant le changement est une copie.
-- Reste à venir : lire un champ rétréci après l'avoir modifié (`if (this.cache === undefined) { this.cache = load(); } return this.cache;`), modifier sur place un tableau facultatif (`u.tags.push("x")`), et un champ lu dans une fonction fléchée, que TypeScript ne rétrécit pas non plus.
+- Une valeur calculée une seule fois se relit juste après : `if (this.cache === undefined) { this.cache = this.load(); } return this.cache;`. Le Rust ajoute `let Some(cache) = self.cache.as_deref() else { unreachable!() };`. C'est pareil après `u.nick = "ada";` et pour une variable locale. Voir [cachedValues.ts](examples/cachedValues.ts).
+- Reste à venir : modifier sur place un tableau facultatif (`u.tags.push("x")`), et un champ lu dans une fonction fléchée, que TypeScript ne rétrécit pas non plus.
 
 Essaie `rust-ts run examples/truthiness.ts` et `rust-ts run examples/optionalFields.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/truthiness.ts`. `examples/http/accounts.ts` teste un compte absent, une requête vide et des champs `undefined` dans des routes Express ; `tests/truthiness.test.ts` compare les deux exemples à Node.js.
 
@@ -2811,6 +2812,26 @@ Le paramètre `f` devient `impl Fn(i32) -> i32`. Annote les paramètres d’une 
 | `forEach((x, i) => { total += x * i; })` | Exécute une action pour chaque élément. |
 
 Dans [iterators.ts](examples/iterators.ts), `values.slice(1, -1).map(scale)` emprunte une tranche du tableau. Une tranche stockée séparément garde sa propre copie. Le compilateur fusionne les chaînes simples de `map` et `filter` sur des valeurs copiables. Les blocs et les appels de fonctions conservent l’ordre d’évaluation par étape.
+
+### Fonctions fléchées en haut du fichier
+
+Une fonction fléchée déclarée en haut du fichier peut être appelée depuis une autre fonction, exportée ou importée : elle devient une fonction Rust.
+
+```ts
+const two = (n: int): string => String(n).padStart(2, "0");
+const load = async (id: int): Promise<string> => `user ${id}`;
+
+function clock(hours: int, minutes: int): string {
+  return two(hours) + ":" + two(minutes);
+}
+```
+
+- Ses paramètres ont un type. Elle accepte aussi un paramètre facultatif, une valeur par défaut et `...rest`.
+- Le type du résultat se déduit du corps. Écris-le pour une fonction `async` ou récursive.
+- Une fonction fléchée que seul le programme principal appelle reste une closure, qui peut lire les variables autour d'elle.
+- `String(x)` donne le même texte que `${x}`, et `xs.map(String)` convertit chaque élément.
+
+Voir [arrowFunctions.ts](examples/arrowFunctions.ts) et `tests/topLevelArrows.test.ts`.
 
 ### Itérateurs paresseux
 

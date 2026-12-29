@@ -434,7 +434,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         if (!armDepth) mergeTagExit(list, i, ctx);
         const s = list[i];
         if (!s) break;
-        if (s.kind === "LetDecl" || s.kind === "IfStmt") ctx.following.set(s, list.slice(i + 1));
+        if (s.kind === "LetDecl" || s.kind === "IfStmt" || s.kind === "ExprStmt") ctx.following.set(s, list.slice(i + 1));
         stmt(s);
         const next = assignedTag(s, ctx);
         if (next?.variant) {

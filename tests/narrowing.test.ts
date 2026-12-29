@@ -73,12 +73,28 @@ describe("narrowing of optional fields", () => {
       .toContain("u.age.unwrap_or(1)");
   });
 
+  it("lets the code ask again whether the value is there", () => {
+    const code = fn('function f(u: User): string { if (u.nick === undefined) return "-"; if (u.nick) return u.nick; return (u.nick ?? "x") + u.nick; }');
+    expect(code).toContain("let Some(nick) = u.nick.as_deref() else {");
+    expect(code).toContain("match u.nick.clone() {");
+    expect(fn("function f(u: User): int { if (u.nick !== undefined) { return (u.nick?.length ?? 0) + u.nick.length; } return 0; }")).toContain("if let Some(nick)");
+  });
+
+  it("reads the value that was just assigned", () => {
+    const code = fn('function f(u: User): string { if (u.nick === undefined) { u.nick = "a"; } return u.nick; }');
+    expect(code).toContain("let Some(nick) = u.nick.as_deref() else { unreachable!() };");
+    expect(fn('function f(n: string | undefined): int { let s = n; if (!s) s = "none"; return s.length; }')).toContain("let Some(s) = s.as_deref() else { unreachable!() };");
+    // Read as an optional value, or never read: nothing is added.
+    expect(rust("function g(n?: int): int { return n ?? 0; }\nlet t: int | undefined = undefined;\nt = 3;\nconsole.log(g(t));")).toContain("g(t)");
+    expect(fn('function f(u: User): string { u.nick = "a"; return u.nick ?? "b"; }')).not.toContain("unreachable");
+    expect(fn('function f(u: User): void { u.nick = "a"; }')).not.toContain("unreachable");
+  });
+
   it("still refuses a method of the optional value itself", () => {
     expect(compileError(TYPES + "function f(u: User): string { return u.nick.toUpperCase(); }").message).toContain("`Option` has no method `toUpperCase`");
   });
 
-  native("gives the output of Node.js, without warnings", () => {
-    const file = "examples/optionalFields.ts";
+  native.each(["examples/optionalFields.ts", "examples/cachedValues.ts"])("gives the output of Node.js for %s, without warnings", file => {
     const run = compileAndRun(readFileSync(file, "utf8"));
     const node = spawnSync(process.execPath, ["--import", "tsx", "--import", "./prelude/node.mjs", file], { encoding: "utf8" });
     expect(node.status).toBe(0);

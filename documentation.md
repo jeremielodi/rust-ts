@@ -299,7 +299,7 @@ Output:
 
 *Native only.*
 
-Half of a surrogate pair, which a Rust string cannot hold, becomes `�`. Available methods include `split`, `slice`, `trim`, `toUpperCase`, `toLowerCase`, `startsWith`, `endsWith`, `includes`, `charAt`, `at`, `repeat`, `padStart`, `padEnd`, `trimStart`, `trimEnd`, `indexOf`, `lastIndexOf`, and `replace` and `replaceAll` with a text or a regular expression, `match` and `search` with a regular expression. As in JavaScript, `replace` changes the first match of a text, and `$&` in the replacement is the text that was found.
+Half of a surrogate pair, which a Rust string cannot hold, becomes `�`. Available methods include `split`, `slice`, `trim`, `toUpperCase`, `toLowerCase`, `startsWith`, `endsWith`, `includes`, `charAt`, `at`, `repeat`, `padStart`, `padEnd`, `trimStart`, `trimEnd`, `indexOf`, `lastIndexOf`, and `String(value)`, `replace` and `replaceAll` with a text or a regular expression, `match` and `search` with a regular expression. As in JavaScript, `replace` changes the first match of a text, and `$&` in the replacement is the text that was found.
 
 ## 4. Functions and control flow
 
@@ -403,7 +403,7 @@ Output:
 
 *Node.js: same output.*
 
-Annotate the parameters of an arrow function stored in a variable when the context does not give their types.
+Annotate the parameters of an arrow function stored in a variable when the context does not give their types. An arrow function declared at the top level can be called from any function, exported, `async`, or have optional, default and rest parameters: it becomes a Rust function. Write the type of its result when it is `async` or recursive.
 
 ### Enums
 
@@ -1348,7 +1348,7 @@ LYON unknown nobody
 
 - Tests narrow local variables and fields as in TypeScript: `x !== undefined`, `if (x)`, `!x`, `x && ...`, a ternary, and an early `return`. After `if (!req.user) return;`, `req.user.id` reads the value.
 - Truthiness follows JavaScript: `0`, NaN and `""` are false. `name || "anonymous"` replaces an empty name, `name ?? "anonymous"` does not.
-- When a field changes after the test, the reads before the change use a copy of its value. The reads after it see an optional value again: copy the new value to a constant first. A field is not narrowed inside an arrow function, as in TypeScript.
+- When a field changes after the test, the reads before the change use a copy of its value. After `this.cache = value;`, or `if (this.cache === undefined) { this.cache = load(); }`, `this.cache` is read as its value again. A field is not narrowed inside an arrow function, as in TypeScript.
 - `T | null` and `x ??= value` are not supported.
 
 ### Result and Option
@@ -3619,7 +3619,7 @@ The [roadmap](next_steps.md) follows each of these points.
 | Feature | Section | Example |
 |---|---|---|
 | Integers and conversions | [3](#3-types-and-arithmetic) | [integers.ts](examples/integers.ts), [conversions.ts](examples/conversions.ts), [quantities.ts](examples/quantities.ts) |
-| Closures | [4](#4-functions-and-control-flow) | [iterators.ts](examples/iterators.ts) |
+| Closures, top-level arrows | [4](#4-functions-and-control-flow) | [iterators.ts](examples/iterators.ts), [arrowFunctions.ts](examples/arrowFunctions.ts) |
 | Views and borrowed returns | [5](#5-ownership-borrowing-and-mutation) | [views.ts](examples/views.ts), [borrowedReturns.ts](examples/borrowedReturns.ts) |
 | Array methods, spreads | [6](#6-arrays-and-collections) | [arrayMethods.ts](examples/arrayMethods.ts), [arraySpread.ts](examples/arraySpread.ts) |
 | String methods | [3](#3-types-and-arithmetic) | [textMethods.ts](examples/textMethods.ts) |
@@ -3627,7 +3627,7 @@ The [roadmap](next_steps.md) follows each of these points.
 | Records | [6](#6-arrays-and-collections) | [records.ts](examples/records.ts) |
 | Destructuring, object rest | [6](#6-arrays-and-collections), [7](#7-objects-interfaces-classes-and-generics) | [destructuring.ts](examples/destructuring.ts), [restProperties.ts](examples/restProperties.ts) |
 | Generics | [7](#7-objects-interfaces-classes-and-generics) | [genericMethods.ts](examples/genericMethods.ts), [genericTraits.ts](examples/genericTraits.ts), [multipleBounds.ts](examples/multipleBounds.ts) |
-| Optional values | [8](#8-optional-values-and-errors) | [optional.ts](examples/optional.ts), [optionalChain.ts](examples/optionalChain.ts), [truthiness.ts](examples/truthiness.ts), [optionalFields.ts](examples/optionalFields.ts) |
+| Optional values | [8](#8-optional-values-and-errors) | [optional.ts](examples/optional.ts), [optionalChain.ts](examples/optionalChain.ts), [truthiness.ts](examples/truthiness.ts), [optionalFields.ts](examples/optionalFields.ts), [cachedValues.ts](examples/cachedValues.ts) |
 | Option and Result | [8](#8-optional-values-and-errors) | [optionResult.ts](examples/optionResult.ts) |
 | Pattern matching | [9](#9-pattern-matching) | [matchGuards.ts](examples/matchGuards.ts), [matchLists.ts](examples/matchLists.ts), [likePatterns.ts](examples/likePatterns.ts), [unionPatterns.ts](examples/unionPatterns.ts) |
 | Union narrowing | [9](#9-pattern-matching) | [unionGuards.ts](examples/unionGuards.ts), [unionUpdates.ts](examples/unionUpdates.ts) |

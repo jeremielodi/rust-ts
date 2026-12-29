@@ -12,7 +12,7 @@
 import type { Expr, IfStmt, Stmt } from "../ast.js";
 import { rustName, type Ctx, type VarInfo } from "./context.js";
 import { inferType } from "./expr.js";
-import { noneTest } from "./optional.js";
+import { binding, isNone, narrowed, noneTest, writes } from "./optional.js";
 import { isCopy, isKnown, type Ty } from "./types.js";
 
 type Node = Expr | Stmt;
@@ -117,6 +117,8 @@ export function openFields(test: Expr, region: Node[], ctx: Ctx): () => void {
     let later = false;
     let handedOver = false;
     const names = new Set<string>();
+    const kept = new Set<object>();
+    let inTest = true;
     const visit = (n: Record<string, unknown>): boolean | void => {
       if (isDetached(n)) return false;
       // TypeScript does not narrow a field inside a function: it may run after a change.
@@ -128,6 +130,12 @@ export function openFields(test: Expr, region: Node[], ctx: Ctx): () => void {
       }
       if (typeof n.name === "string") names.add(rustName(n.name));
       const e = n as unknown as Expr;
+      // `u.nick ?? "-"`, `u.nick?.length`: the code asks again whether the value is there.
+      if (!inTest) for (const x of optionalReads(n, ctx)) kept.add(x);
+      if (e.kind === "OptionalExpr" && kept.has(e.value) && samePath(path(e.value), place)) {
+        walk(e.then, visit);
+        return false;
+      }
       if (n.kind === "LoopStmt" || n.kind === "ForOfStmt") {
         // A change at the end of the loop is seen by the reads at its start.
         const before = [changed, reads.length, updates.length] as const;
@@ -153,7 +161,7 @@ export function openFields(test: Expr, region: Node[], ctx: Ctx): () => void {
       if (samePath(p, place)) {
         if (ctx.writes.has(e)) changed = true;
         if (later) handedOver = true;
-        else if (!changed) reads.push(n);
+        else if (!changed && !kept.has(n)) reads.push(n);
         return false;
       }
       if (p.length > place.length && overlap(p, place)) return; // `u.nick.length` reads `u.nick`
@@ -169,6 +177,7 @@ export function openFields(test: Expr, region: Node[], ctx: Ctx): () => void {
     };
     walk(test, visit);
     if (changed) continue;
+    inTest = false;
     walk(region, visit);
     if (reads.length + updates.length <= tests) continue;
     const name = place.join(".");
@@ -208,6 +217,30 @@ export function openFields(test: Expr, region: Node[], ctx: Ctx): () => void {
     });
   }
   return () => undo.reverse().forEach(f => f());
+}
+
+/** What a node reads as an optional value: the tested values, and the left of `??` and `?.`. */
+function optionalReads(n: Record<string, unknown>, ctx: Ctx): Expr[] {
+  const bare = (e: Expr | undefined): Expr[] => !e ? [] : [e];
+  switch (n.kind) {
+    case "IfStmt": case "LoopStmt": case "ConditionalExpr": return bare(n.test as Expr | undefined);
+    case "OptionalExpr": return [n.value as Expr];
+    case "CallExpr": {
+      // `count(x)` with `n?: int`: the parameter takes the optional value as it is.
+      const callee = n.callee as Expr, args = n.args as Expr[];
+      if (callee.kind !== "Identifier" || ctx.lookup(callee.name)) return [];
+      if (callee.name === "clearTimeout" || callee.name === "clearInterval") return args;
+      const params = ctx.fns.get(callee.name)?.params;
+      return args.filter((_, i) => params?.[i]?.ty.name === "Option");
+    }
+    case "UnaryExpr": return n.op === "!" ? [n.operand as Expr] : [];
+    case "BinaryExpr": {
+      if (n.op === "??") return [n.left as Expr];
+      if (n.op === "&&" || n.op === "||") return [n.left as Expr, n.right as Expr];
+      return bare(noneTest(n as unknown as Expr)?.subject);
+    }
+    default: return [];
+  }
 }
 
 /** The region reads the value that an absence test looks at. */
@@ -314,4 +347,65 @@ export function splitGuard(s: IfStmt, ctx: Ctx): [IfStmt, IfStmt] | undefined {
 export function splitTernary(e: Conditional, ctx: Ctx): Conditional {
   const cut = splitNested(e.test, "&&", [e.then], ctx);
   return cut ? { ...e, test: cut[0], then: { ...e, test: cut[1] } } : e;
+}
+
+/** The place that a statement leaves with a value: `x = v;`, or `if (x === undefined) { ...; x = v; }`. */
+function assigned(s: Stmt, ctx: Ctx): Expr | undefined {
+  if (s.kind === "IfStmt") {
+    const last = s.then.kind === "Block" ? s.then.body.at(-1) : s.then;
+    const target = !s.else && last && last.kind === "ExprStmt" ? assigned(last, ctx) : undefined;
+    const place = target && path(target);
+    // The other path is the one where the value was there.
+    const absent = place && chain(s.test, "||").some(t => {
+      const none = noneTest(t);
+      const subject = none ? (none.present ? undefined : none.subject) : t.kind === "UnaryExpr" && t.op === "!" ? t.operand : undefined;
+      return subject && samePath(path(subject), place);
+    });
+    return absent ? target : undefined;
+  }
+  if (s.kind !== "ExprStmt" || s.expr.kind !== "AssignExpr" || s.expr.op !== "=" || isNone(s.expr.value, ctx)) return undefined;
+  const { target, value } = s.expr;
+  if (!path(target) || !optional(target, ctx)) return undefined;
+  const t = inferType(value, ctx);
+  return isKnown(t) && t.name !== "Option" ? target : undefined;
+}
+
+/**
+ * After `if (this.cache === undefined) { this.cache = load(); }`, TypeScript reads `this.cache` as
+ * its value: `let Some(cache) = self.cache.as_deref() else { unreachable!() };`.
+ */
+export function narrowAssigned(s: Stmt, ctx: Ctx): string[] {
+  if (s.kind !== "IfStmt" && s.kind !== "ExprStmt") return [];
+  const following = ctx.following.get(s);
+  const target = following?.length ? assigned(s, ctx) : undefined;
+  if (!following || !target) return [];
+  const bind = (name: string, owned: boolean): string[] => {
+    const n = narrowed({ subject: { kind: "Identifier", name, pos: s.pos } }, ctx);
+    if (!n) return [];
+    const b = binding(n, owned);
+    ctx.declare(name, b.info);
+    return [`let Some(${b.info.rustName}) = ${b.source} else { unreachable!() };`];
+  };
+  if (target.kind === "Identifier") return readsValue(target.name, following, ctx) ? bind(target.name, false) : [];
+  const name = path(target)!.join(".");
+  const test: Expr = { kind: "BinaryExpr", op: "!==", left: { ...target }, right: { kind: "Identifier", name: "undefined", pos: s.pos }, pos: s.pos };
+  const before = ctx.lookup(name);
+  openFields(test, following, ctx);
+  return ctx.lookup(name) === before ? [] : bind(name, true);
+}
+
+/** The statements only read a variable as its value, and never change it. */
+function readsValue(name: string, following: Stmt[], ctx: Ctx): boolean {
+  if (writes(name, following, ctx)) return false;
+  const kept = new Set<object>();
+  let value = false;
+  let optionalRead = false;
+  walk(following, n => {
+    for (const x of optionalReads(n, ctx)) kept.add(x);
+    if (n.kind === "LetDecl" && n.name === name) optionalRead = true;
+    if (!isExpr(n, "Identifier") || n.name !== name) return;
+    if (kept.has(n)) optionalRead = true;
+    else value = true;
+  });
+  return value && !optionalRead;
 }
