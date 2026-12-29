@@ -19,7 +19,7 @@ import { fail, rustName, type Ctx } from "./context.js";
 import { ATOM, arrayArrow, callbackScope, callbackType, emitAssign, emitExpr, emitOwned, inferType, usesName, wrap } from "./expr.js";
 import { requireBound } from "./generics.js";
 import { writesTo } from "./unions.js";
-import { BOOL, I32, UNIT, UNKNOWN, containsTrait, isCopy, isFloat, isInt, isKnown, isString, renderType, ty, type Ty } from "./types.js";
+import { BOOL, I32, UNIT, UNKNOWN, containsTrait, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, ty, type Ty } from "./types.js";
 
 /** The type rust-ts gives to a lazy iterator (never written in Rust: chains are consumed where they are built). */
 export const ITERATOR = "Iterator";
@@ -187,7 +187,7 @@ function elementParam(arrow: ArrowExpr, at: number, el: Element, viaRef: boolean
     x = viaRef && i ? "ref " + name : name;
     if (!viaRef) lines.push(`let ${name} = &${name};`);
   }
-  if (name && !copy && (isString(el.item) || el.item.trait)) lines.push(`let ${name} = ${name}.${el.item.trait ? "as_ref" : "as_str"}();`);
+  if (name && !copy && (isString(el.item) || isBoxed(el.item))) lines.push(`let ${name} = ${name}.${el.item.trait ? "as_ref" : "as_str"}();`);
   if (!index) return x;
   const pair = `(${i ?? "_"}, ${x})`;
   return viaRef ? "&" + pair : pair;
@@ -406,7 +406,7 @@ export function lazyForOf(s: ForOfStmt, ctx: Ctx): string | undefined {
     code = owning(code, el, s.pos, ctx);
     el = { item: el.item, owned: true };
   }
-  if (!el.owned && (isString(el.item) || el.item.trait)) code += el.item.trait ? ".map(Box::as_ref)" : ".map(String::as_str)";
+  if (!el.owned && (isString(el.item) || isBoxed(el.item))) code += el.item.trait ? ".map(Box::as_ref)" : ".map(String::as_str)";
   ctx.declare(s.name, { rustName: rn, ty: el.item, mutable: s.mutable, mode: el.owned ? undefined : "ref" });
   const pattern = !used ? "_" : (mutated ? "mut " : "") + rn;
   return `for ${pattern} in ${code}`;

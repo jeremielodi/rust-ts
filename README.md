@@ -3542,6 +3542,29 @@ La fonction garde `Box<dyn Shape>` dès qu’un seul de ses résultats est rang�
 
 Lance [returnedShapes.ts](examples/returnedShapes.ts) avec `rust-ts run examples/returnedShapes.ts`.
 
+### Interfaces avec une méthode générique (`enum AnyStore`)
+
+Rust n’a pas de `dyn Store` quand `Store` contient une méthode générique ou un callback. Tu n’as rien à écrire : rust-ts crée un enum des classes que ton programme utilise comme `Store`, et toutes les méthodes fonctionnent.
+
+```typescript
+interface Store {
+  name(): string;
+  read<T>(key: string, parse: (text: string) => T): T;
+}
+
+const stores: Store[] = [new Memory(), new Latest()]; // → vec![AnyStore::Memory(..), AnyStore::Latest(..)]
+
+function describe(store: Store): string { // → store: &impl Store
+  return store.name() + store.read("a", text => text.length);
+}
+```
+
+Un champ, un résultat ou une valeur rangée dans un tableau a le type `AnyStore`. L’enum est écrit dans le module de l’interface, même si les classes viennent d’autres fichiers. Les autres interfaces gardent `Box<dyn Shape>`.
+
+Deux limites : l’interface ne peut pas avoir elle-même de paramètre de type (`Repo<T>`), et une classe générique ne peut pas être rangée dans l’enum. Le compilateur te le signale.
+
+Lance [anyStore.ts](examples/anyStore.ts) avec `rust-ts run examples/anyStore.ts`.
+
 ### Chercher et modifier dans un tableau
 
 Ces méthodes donnent les mêmes résultats que sous Node.js :

@@ -51,13 +51,13 @@ export function linkTraitBounds(actual: MethodInfo, spec: MethodInfo, imported: 
   });
 }
 
-/** A trait with a generic method has no dynamic version: `Box<dyn Boxer>` does not exist. */
+/** `Box<dyn Boxer>` does not exist when a method is generic: closedTraits.ts replaces it, unless the trait has type parameters. */
 export function refuseGenericObjects(program: Program, ctx: Ctx): void {
   const why = (name: string): string | undefined => {
     const info = ctx.types.get(name);
     if (!info?.isTrait) return undefined;
     if (info.typeParams?.some(p => p.kind)) return "has a kind parameter";
-    return [...info.methods.values()].some(m => m.typeParams?.length) ? "has a generic method" : undefined;
+    return info.closed ? undefined : info.undynamic;
   };
   if ([...ctx.types.keys()].some(why)) refuseObjects(program, ctx, why);
 }

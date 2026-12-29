@@ -1,6 +1,7 @@
 import { DATA_VIEW, dataViewSource } from "./binaryData.js";
 import { movesArguments } from "./arrayMethods.js";
 import { isLikeMatch, matchSubjectType, shapeBindings } from "./likePatterns.js";
+import { convertsForCallback } from "./closedTraits.js";
 import { unifyTraits } from "./traits.js";
 import { ownGeneratorParams } from "./asyncStreams.js";
 import { enterGenerics, leaveGenerics } from "./generics.js";
@@ -374,6 +375,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               return;
             }
             const passing = consumesArg ? "owned" : fn?.params[i]?.mode;
+            const from = a.kind === "Identifier" ? bindings.get(ctx.lookup(a.name)!)?.param : undefined;
+            if (convertsForCallback(a, inferType(a, ctx), fn?.params[i]?.exact, !!from && from.mode !== "owned")) {
+              visit(a, "owned");
+              return;
+            }
             visit(a, passing);
             // A shared reference remains live through evaluation of sibling arguments.
             if (passing === "ref") {

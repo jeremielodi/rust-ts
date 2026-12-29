@@ -6,6 +6,7 @@ import { checkTypeBounds } from "./boundArgs.js";
 import { isKindTy, renderApply, resolveKind } from "./kinds.js";
 import { resolveFixed, resolveSize } from "./constGenerics.js";
 import { resolveReturnType } from "./projections.js";
+import { satisfies } from "./closedTraits.js";
 import { lentType } from "./lending.js";
 import { isSyncName, renderSyncType, resolveSyncType } from "./syncTypes.js";
 import { isSharedName, renderSharedType, resolveSharedType } from "./sharedTypes.js";
@@ -19,6 +20,8 @@ export interface Ty {
   name: string;
   args: Ty[];
   trait?: boolean;
+  /** The enum that holds any class of the interface, `AnyStore`: it has no `dyn` version (closedTraits.ts). */
+  closed?: string;
   /** A Vec of a fixed length, `[T; N]`: a number or a parameter (constGenerics.ts). */
   size?: Ty;
   /** The hidden type of a function result, `impl Shape` (implTrait.ts). */
@@ -112,6 +115,7 @@ type UserTypes = ReadonlyMap<string, {
   derive?: import("../ast.js").DeriveOptions;
   nativeType?: Ty;
   isTrait: boolean;
+  closed?: { name: string };
   enumInfo?: unknown;
   typeParams?: import("../ast.js").TypeParam[];
   traits?: ReadonlySet<string>;
@@ -286,7 +290,7 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
       if (info.typeParams?.[i]?.const) return resolveSize(a, userTypes);
       const actual = resolveType(a, userTypes);
       for (const bound of info.typeParams?.[i]?.bounds ?? []) {
-        if (!userTypes.get(actual.name)?.traits?.has(bound))
+        if (!satisfies(actual, bound, userTypes))
           throw new CompileError(`${renderType(actual)} does not implement ${bound} in ${name}`, a.pos);
       }
       return actual;
@@ -295,6 +299,7 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
     const result = ty(name, ...resolved);
     if (info.isTrait) {
       result.trait = true;
+      if (info.closed) result.closed = info.closed.name;
       if (info.typeParams?.some(p => p.associated))
         result.associated = info.typeParams.map(p => p.associated ? p.name : undefined);
       if (info.typeParams?.some(p => p.lends)) result.lent = info.typeParams.map(p => p.lends ? p : undefined);
@@ -379,6 +384,7 @@ export function renderType(t: Ty, uses?: Set<string>): string {
   if (applied) return applied;
   if (t.size) return `[${renderType(t.args[0]!, uses)}; ${t.size.name}]`;
   if (t.impl) return "impl " + traitPath(t, uses);
+  if (t.closed) return t.closed;
   if (t.trait) return "Box<dyn " + traitPath(t, uses) + ">";
   if (t.name === "Tuple") return `(${t.args.map(a => renderType(a, uses)).join(", ")}${t.args.length === 1 ? "," : ""})`;
   const sync = renderSyncType(t, uses) ?? renderSharedType(t, uses);
@@ -410,6 +416,9 @@ export function isCopy(t: Ty): boolean {
   return !!t.enum || isNumeric(t) || ["bool", "()", "_", TIMER.name, DATE.name, DURATION.name, UUID.name].includes(t.name) ||
     (["Option", "Result", "Tuple"].includes(t.name) && t.args.every(isCopy));
 }
+
+/** A `Box<dyn Trait>`, lent with as_ref(): the enum of closedTraits.ts is lent as any value. */
+export const isBoxed = (t: Ty): boolean => !!t.trait && !t.closed;
 
 export function containsTrait(t: Ty): boolean {
   return !!t.trait || !!t.impl || t.args.some(containsTrait);

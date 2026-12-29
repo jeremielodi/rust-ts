@@ -22,6 +22,7 @@ import { applyComments } from "./codegen/comments.js";
 import { Ctx, fail, rustName } from "./codegen/context.js";
 import { generate, prepare } from "./codegen/stmt.js";
 import { usesTimers } from "./codegen/timers.js";
+import { nameClosedTraits, writeClosedTraits } from "./codegen/closedTraits.js";
 import { reconcileTraits } from "./codegen/traitModules.js";
 import { CompileError } from "./diagnostics.js";
 import { evaluatePattern, linkPatterns } from "./patternConstants.js";
@@ -187,6 +188,7 @@ export function compileModules(source: string, file: string, program: Program, e
   const emission: Unit[] = [];
   const active = new Set<string>();
   const names = new Set<string>();
+  const closedTraits: Ctx["closedTraits"] = new Map();
   const ordered = new Set<string>();
   // Modules parsed once: the Express lowering reads the routers and controllers of the
   // imported modules before they are visited.
@@ -223,12 +225,14 @@ export function compileModules(source: string, file: string, program: Program, e
   function visit(path: string, text: string, entry?: Program): Unit {
     const unit: Unit = { path, source: text, program: entry ?? { kind: "Program", body: [] },
       name: "", ctx: new Ctx(), deps: [] };
+    unit.ctx.closedTraits = closedTraits;
     active.add(path);
     atSource(unit, () => {
       if (!entry) {
         // A module with a Rust twin: rust-ts reads its signatures only (rustTwins.ts).
         unit.twin = readTwin(path);
         unit.program = unit.twin ? parse(twinSignatures(text, path), path) : parsed.get(path)?.program ?? parse(text, path, true);
+        if (unit.twin) unit.ctx.closedTraits = undefined;
         // Directory discovery runs each source as an entry point exactly once.
         if (entryTestsOnly) unit.program.body = unit.program.body.filter(s => s.kind !== "FnDecl" || !s.testName);
         const routes = unit.program.imports?.find(i => i.source === "express" && i.bindings.some(b => !b.typeOnly));
@@ -450,6 +454,7 @@ export function compileModules(source: string, file: string, program: Program, e
           fail("duplicate namespace " + ns.name, ns.pos);
         const child: Unit = { path, source: text, program: ns.program, name: moduleName(ns.name),
           ctx: new Ctx(), deps: [] };
+        child.ctx.closedTraits = closedTraits;
         prepare(child.program, child.ctx);
         for (const kind of child.ctx.iterated) ordered.add(kind);
         const functions = new Map<string, import("./codegen/context.js").FnSig>();
@@ -504,6 +509,7 @@ export function compileModules(source: string, file: string, program: Program, e
     unit.ctx.captureTimerStores = true;
     timerWork = (unit === root ? "" : unit.name + "::") + "rust_ts_local_stores(" + timerWork + ")";
   }
+  nameClosedTraits(emission);
   const modules: string[] = [];
   let rust = "";
   // Dependencies precede their users. All modules must agree on collection
@@ -536,6 +542,10 @@ export function compileModules(source: string, file: string, program: Program, e
       }
     } else rust = code;
   }
+  const written = writeClosedTraits([rust, ...modules, ...moduleFiles.map(m => m.code)], emission);
+  rust = written[0]!;
+  modules.splice(0, modules.length, ...written.slice(1, 1 + modules.length));
+  moduleFiles.forEach((m, i) => { m.code = written[1 + modules.length + i]!; });
   if (timerWork !== "work") modules.push(captureFunction("rust_ts_capture_stores", timerWork));
   if (startup) modules.push(`fn ${startup}() {
     static INIT: std::sync::Once = std::sync::Once::new();

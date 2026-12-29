@@ -19,6 +19,8 @@ export interface ParamInfo {
   rest?: boolean;
   /** The mode is fixed: the parameter of an async generator moves into its body (asyncStreams.ts). */
   fixed?: boolean;
+  /** A callback takes a `&AnyStore`, and nothing else that implements Store (closedTraits.ts). */
+  exact?: boolean;
 }
 
 export interface FnSig {
@@ -68,6 +70,9 @@ export interface TypeInfo {
   name: string;
   isClass: boolean;
   isTrait: boolean;
+  /** Why the interface has no `dyn` version, and the enum used in its place (closedTraits.ts). */
+  undynamic?: string;
+  closed?: import("./closedTraits.js").ClosedTrait;
   traits: Set<string>;
   privateMembers: Set<string>;
   fields: Map<string, FieldInfo>;
@@ -290,6 +295,8 @@ export class Ctx {
   readonly boundLinks: { source: Set<string>; target: Set<string> }[] = [];
   readonly genericHeaders: (() => void)[] = [];
   readonly types = new Map<string, TypeInfo>();
+  /** The enums of closedTraits.ts, shared by the modules; undefined where rust-ts writes no code. */
+  closedTraits?: Map<string, TypeInfo> = new Map();
   readonly typeOnly = new Set<string>();
   readonly importedTypes = new Set<string>();
   readonly localFunctions = new Map<string, import("../ast.js").FnDecl>();

@@ -5,6 +5,7 @@ import { boundText, boundTypes, checkBoundArgs, inferFromBounds } from "./boundA
 import { applyBlankets } from "./blankets.js";
 import { resolveSize } from "./constGenerics.js";
 import { bindProjections, leaveProjections, projectionParams } from "./projections.js";
+import { satisfies } from "./closedTraits.js";
 import { callbackType } from "./expr.js";
 import { applyKind, isKindTy, kindPaths, OpaqueBounds } from "./kinds.js";
 
@@ -220,7 +221,7 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
     if (validate && !isKnown(actual)) fail("cannot infer type parameter " + p.name, call.pos, "supply explicit type arguments");
     if (validate && !!p.kind !== isKindTy(actual)) fail(`${p.name} expects a ${p.kind ? "kind" : "type"}, not ${renderType(actual)}`, call.pos);
     if (validate) for (const bound of p.bounds ?? []) {
-      if (!ctx.types.get(actual.name)?.traits.has(bound))
+      if (!satisfies(actual, bound, ctx.types))
         fail(renderType(actual) + " does not implement " + bound, call.pos);
     }
     bindings.set(p.name, actual);
@@ -233,5 +234,6 @@ export function instantiate(sig: FnSig, params: TypeParam[] | undefined,
 
 export function turbofish(args: Ty[], ctx: Ctx): string {
   args = args.filter(t => !isKindTy(t));
-  return args.length ? "::<" + args.map(t => renderType(t, ctx.uses)).join(", ") + ">" : "";
+  // A parameter `s: Store` is a `&impl Store`: only rustc knows its type.
+  return args.length ? "::<" + args.map(t => t.closed ? "_" : renderType(t, ctx.uses)).join(", ") + ">" : "";
 }

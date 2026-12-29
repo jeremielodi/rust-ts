@@ -48,7 +48,7 @@ export function discoverImplReturns(program: Program, ctx: Ctx): void {
   for (const s of program.body) {
     if (s.kind !== "FnDecl" || s.exported || s.async || s.generator || s.typeParams || s.testName || s.body.contracts?.length) continue;
     const ret = ctx.fns.get(s.name)?.ret;
-    if (ret?.trait && returnsOneClass(s, ctx)) candidates.set(s.name, s);
+    if (ret?.trait && !ret.closed && returnsOneClass(s, ctx)) candidates.set(s.name, s);
   }
   if (!candidates.size) return;
 

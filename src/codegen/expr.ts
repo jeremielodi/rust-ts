@@ -30,6 +30,7 @@ import { fieldType, instantiate, linkBounds, methodSig, requireBound, specialize
 import {
   checkChaining, collectionCallSig, collectionMemberType, collectionNewType, emitCollectionCall, emitCollectionNew, isCollection, isCollectionNew,
 } from "./collections.js";
+import { closedVariant } from "./closedTraits.js";
 import { checkImplementation } from "./traits.js";
 import { iterSource, patternTypes } from "./iteration.js";
 import { emitJoin, emitMutexCall, emitMutexNew, emitSpawn, isMutexNew, isSpawn, isThreadType, mutexNewType, spawnSig, threadMethodSig } from "./threads.js";
@@ -83,7 +84,7 @@ import { textMethodSig } from "./textMethods.js";
 import { openFields, presentFirst, splitTernary } from "./narrowing.js";
 import { emitSqlValue } from "./sqlValues.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
-import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isBoxed, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -544,7 +545,8 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (expected?.trait && e.kind !== "MatchExpr") {
     const actual = inferType(e, ctx);
     checkImplementation(actual, expected, e.pos, ctx);
-    if (!actual.trait) return "Box::new(" + emitOwned(e, ctx) + ")";
+    if (expected.closed && !actual.trait) return `${closedVariant(actual, expected, e.pos, ctx)}(${emitOwned(e, ctx)})`;
+    if (!actual.trait && !expected.closed) return "Box::new(" + emitOwned(e, ctx) + ")";
   }
   if (expected) checkFixed(e, expected, ctx);
   const code = emitExpr(e, ctx, expected);
@@ -1418,7 +1420,8 @@ function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx)
     if (p.ty.trait) {
       const actual = inferType(a, ctx);
       checkImplementation(actual, p.ty, a.pos, ctx);
-      if (actual.trait && mode !== "ref" && mode !== "mut")
+      if (p.exact && !actual.trait) return "&" + emitOwned(a, ctx, p.ty);
+      if (isBoxed(actual) && mode !== "ref" && mode !== "mut")
         return code + (p.mode === "mut" ? ".as_mut()" : ".as_ref()");
     }
     checkFixed(a, p.ty, ctx);
@@ -2049,7 +2052,7 @@ export function emitStringOperation(e: CallExpr, method: string, recv: string, c
 function closureSig(t: Ty): FnSig | undefined {
   if (t.name !== "Fn") return;
   return { ret: t.args.at(-1)!, params: t.args.slice(0, -1).map((ty, i) =>
-    ({ name: "arg" + i, ty, mode: isCopy(ty) ? undefined : "ref" })) };
+    ({ name: "arg" + i, ty, mode: isCopy(ty) ? undefined : "ref", ...(ty.closed && { exact: true }) })) };
 }
 
 /** `declared`: the callback type of a generic function, before its type parameters are known. */
@@ -2252,7 +2255,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
   if (indexed) lines.push(`let ${index} = ${index} as i32;`);
   const element = (n: string) => {
     if (n === "_") return n;
-    if (isString(item) || item.trait) lines.push(`let ${n} = ${n}.${item.trait ? "as_ref" : "as_str"}();`);
+    if (isString(item) || isBoxed(item)) lines.push(`let ${n} = ${n}.${item.trait ? "as_ref" : "as_str"}();`);
     return isCopy(item) ? "&" + n : n;
   };
   const x = element(names[reduce ? 1 : 0] ?? "_");
@@ -2328,7 +2331,7 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
   applyComments(lines, arg.comments);
   if (i) lines.push(`let ${i} = ${i} as i32;`);
   const copy = isCopy(item);
-  if (x !== "_" && (item.trait || isString(item)))
+  if (x !== "_" && (isBoxed(item) || isString(item)))
     lines.push(`let ${x} = ${x}.${item.trait ? "as_ref" : "as_str"}();`);
   const body = callbackScope(arg, [item, I32], ctx, () => {
     if (arg.body.kind === "Block") return ctx.emitArmBlock!(arg.body, output).join("\n");

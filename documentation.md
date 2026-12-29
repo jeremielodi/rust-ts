@@ -1136,6 +1136,16 @@ Output:
 
 Values of different classes are stored as `Box<dyn Shape>`. A private function that always creates the same class returns `impl Shape` instead, without an allocation ([returnedShapes.ts](examples/returnedShapes.ts)).
 
+Rust has no `dyn` version of an interface with a generic method (`read<T>(...)`), a callback parameter, or a parameter of such an interface. Its values become an enum of the classes that the program converts to it, and every method works ([anyStore.ts](examples/anyStore.ts)):
+
+| TypeScript | Rust |
+|---|---|
+| `const stores: Store[] = [new Memory(), new Latest()]` | `vec![AnyStore::Memory(Memory::new()), AnyStore::Latest(Latest::new())]` |
+| a field, a result or a stored value of type `Store` | `AnyStore` |
+| a parameter that is only read or modified, `s: Store` | `s: &impl Store` or `s: &mut impl Store` |
+
+The interface and the classes stored in it cannot have type parameters.
+
 ### Generics
 
 ```typescript
@@ -3480,7 +3490,7 @@ Output:
 
 *Node.js: same output.*
 
-An interface with a generic method or a `Kind` parameter is a constraint only: it cannot be the type of a value.
+An interface with a `Kind` parameter, or with both type parameters and a generic method, is a constraint only: it cannot be the type of a value.
 
 ## 18. Contracts, tests and WebAssembly
 
@@ -3619,7 +3629,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Arrays and strings | `flat`, `flatMap` on arrays, `findLast`, `reduceRight`, `toSorted`, `toSpliced`, `with`, `entries`, `charCodeAt`, `localeCompare`, `normalize`, `substring`, `forEach` on a `Map` |
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled`, `await using` |
-| Traits and macros | trait objects with generic methods, derive macros of other crates, `macro_rules!` |
+| Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, derive macros of other crates, `macro_rules!` |
 | Systems programming | standalone `ArrayBuffer`, BigInt views, escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |
 
 The [roadmap](next_steps.md) follows each of these points.
@@ -3646,6 +3656,6 @@ The [roadmap](next_steps.md) follows each of these points.
 | Threads, channels | [15](#15-native-rust-integration) | [threads.ts](examples/threads.ts), [channels.ts](examples/channels.ts) |
 | Resources | [16](#16-resource-management) | [dispose.ts](examples/dispose.ts) |
 | Operators, iterators, generators | [17](#17-advanced-abstractions) | [operators.ts](examples/operators.ts), [classIterators.ts](examples/classIterators.ts), [generators.ts](examples/generators.ts) |
-| Traits | [17](#17-advanced-abstractions) | [defaultMethods.ts](examples/defaultMethods.ts), [blankets.ts](examples/blankets.ts), [associatedBounds.ts](examples/associatedBounds.ts), [projections.ts](examples/projections.ts), [lending.ts](examples/lending.ts), [kinds.ts](examples/kinds.ts) |
+| Traits | [17](#17-advanced-abstractions) | [defaultMethods.ts](examples/defaultMethods.ts), [anyStore.ts](examples/anyStore.ts), [blankets.ts](examples/blankets.ts), [associatedBounds.ts](examples/associatedBounds.ts), [projections.ts](examples/projections.ts), [lending.ts](examples/lending.ts), [kinds.ts](examples/kinds.ts) |
 | Derives, compile-time functions | [12](#12-standard-apis-and-nodejs-compatibility) | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts), [compileTime.ts](examples/compileTime.ts) |
 | Contracts, WebAssembly | [18](#18-contracts-tests-and-webassembly) | [contracts.ts](examples/contracts.ts), [wasm.ts](examples/wasm.ts) |

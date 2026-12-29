@@ -87,7 +87,7 @@ describe("generic methods of interfaces", () => {
   it.each([
     ["class C implements W { w(v: int): int { return v; } }", "W.w has 1 type parameter(s), 0 given"],
     ["interface N { n(): int; }\nclass C implements W { w<T extends N>(v: T): int { return 1; } }", "the type parameter T must have the bounds of T in W.w"],
-    ["function f(m: W): int { return 1; }", "W has a generic method: it cannot be the type of a value"],
+    ["interface G<U> { g<T>(v: T): U; }\nfunction f(m: G<int>): int { return 1; }", "G has a generic method: it cannot be the type of a value"],
     ["interface V { v(x: int): int; }\nclass C implements V { v<T>(x: int): int { return x; } }", "a generic method cannot implement a non-generic interface method"],
   ])("%s", (source, message) => {
     expect(compileError(W + source).message).toBe(message);
