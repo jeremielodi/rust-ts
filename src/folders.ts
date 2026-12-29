@@ -15,6 +15,7 @@ import type { Features } from "./cargo.js";
 import { compileProject } from "./compiler.js";
 import { CompileError } from "./diagnostics.js";
 import { parse } from "./parser.js";
+import { foreignFile, overwriteMessage } from "./outputFiles.js";
 import { readTwin, twinSignatures } from "./rustTwins.js";
 import type { RuntimeFile } from "./runtimeModules.js";
 
@@ -200,6 +201,9 @@ export function compileFolder(options: FolderOptions, tools: FolderTools): void 
       program.features = new Set([...program.features, "serde"]);
     }
   }
+
+  const foreign = foreignFile(compiled.flatMap(p => [p.rs, ...p.files.map(f => join(dirname(p.rs), ...f.path.split("/")))]));
+  if (foreign) throw new Error(overwriteMessage(shown(foreign)));
 
   const outputs: string[] = [];
   for (const program of compiled) {

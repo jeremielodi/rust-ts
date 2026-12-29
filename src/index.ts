@@ -13,6 +13,7 @@ import { parse } from "./parser.js";
 import { runTests } from "./testRunner.js";
 import { buildCache, withCargoTarget } from "./buildCache.js";
 import { needsUnwind, writeCargoProject, type Features } from "./cargo.js";
+import { foreignFile, overwriteMessage } from "./outputFiles.js";
 import type { RuntimeFile } from "./runtimeModules.js";
 import { wasmBindings } from "./wasm.js";
 import { compileFolder } from "./folders.js";
@@ -65,6 +66,14 @@ function sameFile(a: string, b: string): boolean {
   const y = statSync(b, { bigint: true });
   return x.dev === y.dev && x.ino === y.ino;
 }
+
+/** Stops before writing anything when one of the outputs was written by hand. */
+function protect(...paths: string[]): void {
+  const foreign = foreignFile(paths);
+  if (foreign) fail(overwriteMessage(foreign), "rename it, or move it to another folder");
+}
+
+const runtimePaths = (rs: string, runtime: RuntimeFile[]): string[] => runtime.map(f => join(dirname(rs), ...f.path.split("/")));
 
 /** The runtime modules, in rust_ts/ next to the generated program. */
 function writeRuntime(rs: string, runtime: RuntimeFile[]): void {
@@ -252,6 +261,7 @@ export function main(argv: string[]): void {
       const target = output ? resolve(output) : path.slice(0, -3) + ".wasm";
       if (!target.endsWith(".wasm")) fail("--wasm expects an output ending in .wasm");
       if (features.size || files.length > 1) fail("--wasm requires a single file without Cargo dependencies");
+      protect(target.slice(0, -5) + ".mjs");
       const dir = mkdtempSync(join(tmpdir(), "rust-ts-wasm-"));
       try {
         const bindings = wasmBindings(program);
@@ -291,6 +301,7 @@ export function main(argv: string[]): void {
     const rs = command === "emit" && output ? resolve(output) : path.replace(/\.ts$/, ".rs");
     if (files.some(file => sameFile(file, rs))) fail("the output would overwrite the source file");
     if (command === "emit") {
+      protect(rs, ...runtimePaths(rs, runtime));
       writeFileSync(rs, rust);
       writeRuntime(rs, runtime);
       const support = runtime.length ? ` (with ${runtime.map(f => f.path).join(", ")})` : "";
@@ -302,6 +313,7 @@ export function main(argv: string[]): void {
     const ext = library === "staticlib" ? (win ? ".lib" : ".a") : win ? ".dll" : process.platform === "darwin" ? ".dylib" : ".so";
     const exe = library ? (output ? target : target + ext) : win && !/\.exe$/i.test(target) ? target + ".exe" : target;
     if (files.some(file => sameFile(file, exe)) || sameFile(rs, exe)) fail("the executable would overwrite a source file");
+    protect(rs, ...runtimePaths(rs, runtime));
     writeFileSync(rs, rust);
     writeRuntime(rs, runtime);
     build(rs, exe, rust, native, dev, features, runtime, library);

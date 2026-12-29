@@ -80,7 +80,7 @@ rust-ts node-app/ -o rust-app/      # un dossier Node.js → un dossier Rust
 rust-ts build node-app/ -o rust-app/
 ```
 
-`build` et `run` écrivent le Rust à côté du fichier source. L’option `-o` choisit alors le chemin de l’exécutable. Les fichiers de sortie existants sont remplacés. `--native` optimise pour le processeur local et peut limiter la portabilité. `run` transmet les arguments placés après `--`, les flux standard et le code de sortie du programme. Les erreurs de `rustc` renvoient au fichier `.rs` généré.
+`build` et `run` écrivent le Rust à côté du fichier source. L’option `-o` choisit alors le chemin de l’exécutable. Un fichier déjà généré est remplacé. En revanche, si `app.rs` existe et n’a pas été écrit par rust-ts, la commande s’arrête sans rien modifier : renomme-le ou déplace-le. `--native` optimise pour le processeur local et peut limiter la portabilité. `run` transmet les arguments placés après `--`, les flux standard et le code de sortie du programme. Les erreurs de `rustc` renvoient au fichier `.rs` généré.
 
 ### Un dossier Node.js, un dossier Rust
 
