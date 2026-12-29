@@ -39,9 +39,20 @@ interface Div<Rhs, Output> { div(rhs: Rhs): Output; }
 interface Rem<Rhs, Output> { rem(rhs: Rhs): Output; }
 /** `a.neg()` → `-&a`. */
 interface Neg<Output> { neg(): Output; }
+/** `a.addAssign(b)` → `a += &b`. */
+interface AddAssign<Rhs> { addAssign(rhs: Rhs): void; }
+/** `a.subAssign(b)` → `a -= &b`. */
+interface SubAssign<Rhs> { subAssign(rhs: Rhs): void; }
+/** `a.mulAssign(b)` → `a *= &b`. */
+interface MulAssign<Rhs> { mulAssign(rhs: Rhs): void; }
+/** `a.divAssign(b)` → `a /= &b`. */
+interface DivAssign<Rhs> { divAssign(rhs: Rhs): void; }
+/** `a.remAssign(b)` → `a %= &b`. */
+interface RemAssign<Rhs> { remAssign(rhs: Rhs): void; }
 /**
  * `t.get(i)` → `t[i]` (impl std::ops::Index) and `t.set(i, v)` → `t[i] = v` (impl IndexMut).
- * get returns an element of an array field (`return this.items[i];`); set writes it.
+ * get returns an element of an array field (`return this.items[i];`) and set writes it, or get reads
+ * a Map (`return this.map.get(key)!;`), and set stays a method.
  */
 interface Index<Key, Value> { get(index: Key): Value; set?(index: Key, value: Value): void; }
 

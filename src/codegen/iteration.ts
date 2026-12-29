@@ -2,7 +2,7 @@
 // values(), entries()), and the Rust patterns of `[a, b]` / `{ x, y }`.
 
 import { STREAM } from "./streamTypes.js";
-import type { Binding, BindingPattern, Expr } from "../ast.js";
+import type { Binding, BindingPattern, Expr, ForOfStmt } from "../ast.js";
 import { fail, rustName, type Ctx, type VarInfo } from "./context.js";
 import { inferType } from "./expr.js";
 import { fieldType } from "./generics.js";
@@ -122,4 +122,19 @@ export function rustPattern(p: BindingPattern, t: Ty, borrowed: boolean, mutable
   });
   if (p.props.length < info.fields.size) fields.push("..");
   return { code: fields.length ? `${info.name} { ${fields.join(", ")} }` : info.name, bindings };
+}
+
+/** `for (const [a, b] of rows)` over an array of arrays → `for (a, b) in rows.iter().map(|row| (row[0], row[1].as_str()))`. */
+export function rowHeader(s: ForOfStmt, p: BindingPattern & { kind: "ArrayPattern" }, source: IterSource, iter: string, ctx: Ctx): string {
+  const names: string[] = [], reads: string[] = [];
+  const item = source.item.args[0] ?? UNKNOWN, copy = isCopy(item);
+  p.elems.forEach((b, i) => {
+    if (!b) return;
+    if (s.mutable && ctx.mutated.has(b) && !copy) fail(`\`${b.name}\` is modified, but it is read from the array`, b.pos, `copy it first: let x = ${b.name}; then modify x`);
+    names.push((s.mutable && ctx.mutated.has(b) ? "mut " : "") + rustName(b.name));
+    reads.push(copy ? `row[${i}]` : item.name === "String" ? `row[${i}].as_str()` : item.trait ? `row[${i}].as_ref()` : `&row[${i}]`);
+    ctx.declare(b.name, { rustName: rustName(b.name), ty: item, mutable: s.mutable, mode: copy ? undefined : "ref" });
+  });
+  const tuple = (parts: string[]) => parts.length === 1 ? parts[0]! : `(${parts.join(", ")})`;
+  return `for ${tuple(names)} in ${iter}.map(|row| ${tuple(reads)})`;
 }

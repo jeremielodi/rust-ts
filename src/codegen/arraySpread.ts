@@ -158,8 +158,9 @@ export function emitPush(e: CallExpr, recv: string, vecTy: Ty, ctx: Ctx): string
   const item = vecTy.args[0] ?? UNKNOWN;
   const [only] = e.args;
   if (!only) fail("push expects a value", e.pos);
+  // const n = list.push(x): the new length.
+  if (ctx.discarded !== e) return `{ ${appendParts(recv, e.args.map(value => ({ value })), item, ctx).join(" ")} ${recv}.len() as i32 }`;
   if (e.args.length === 1 && !isSpread(only)) return recv + ".push(" + emitOwned(only, ctx, item) + ")";
-  if (ctx.discarded !== e) fail("the length that push returns is only supported for one value", e.pos, "push in a statement, then read list.length");
   const lines = appendParts(recv, e.args.map(value => ({ value })), item, ctx);
   // The statement adds its own semicolon.
   return lines.join("\n").replace(/;$/, "");

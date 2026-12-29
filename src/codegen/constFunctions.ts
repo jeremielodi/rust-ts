@@ -7,6 +7,7 @@
 // rustc computes the constant while it builds the program, and a `throw` that it reaches stops
 // the build. Such a function only holds what a `const fn` accepts: numbers, booleans, fixed arrays
 // of them, conditions, loops and calls to other @const functions. The rest is refused here.
+import { isNonNull } from "../nonNull.js";
 import type { Expr, FnDecl, Stmt } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { inferType } from "./expr.js";
@@ -116,6 +117,7 @@ function checkExpr(e: Expr, ctx: Ctx, statement = false): void {
       if (e.property !== "length" || !inferType(e.object, ctx).size) refuse(`\`${e.property}\``);
       return visit(e.object);
     case "CastExpr": {
+      if (isNonNull(e)) return refuse("the assertion !");
       const filled = filledItem(e.value);
       checkType(resolveType(e.target, ctx.types), "this type", e.pos);
       return visit(filled ?? e.value);

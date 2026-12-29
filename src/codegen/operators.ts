@@ -3,7 +3,8 @@
 import { fail, rustName, type Ctx, type TypeInfo } from "./context.js";
 import { genericList, methodSig } from "./generics.js";
 import type { BinaryExpr, ClassDecl, Expr, Program, UnaryExpr } from "../ast.js";
-import { isCopy, isInt, isNumeric, renderType, UNKNOWN, type Ty } from "./types.js";
+import { isNonNull } from "../nonNull.js";
+import { isCopy, isInt, isNumeric, isString, renderType, UNKNOWN, type Ty } from "./types.js";
 import { ATOM, UNARY, checkFieldValue, emitExpr, inferType, wrap } from "./expr.js";
 import { declareParam, type Out } from "./stmt.js";
 import { varOf } from "./unions.js";
@@ -160,6 +161,13 @@ function operatorBorrow(value: Expr, ctx: Ctx): string {
  * impl Index / IndexMut for a class. Index traits return a reference into the receiver:
  * the place expression is emitted again, since a regular method call gives an owned value.
  */
+/** `this.map.get(key)!` as a reference to the value in the map. */
+function mapPlace(e: Expr, key: Ty, ctx: Ctx): string {
+  const read = e as Expr & { kind: "CallExpr" };
+  const map = (read.callee as Expr & { kind: "MemberExpr" }).object;
+  return `${emitExpr(map, ctx)}.get(${isCopy(key) ? "&" : ""}${emitExpr(read.args[0]!, ctx)}).expect("a value asserted with ! is undefined")`;
+}
+
 export function emitIndexImpls(s: ClassDecl, info: TypeInfo, generics: string, target: string, out: Out, ctx: Ctx): void {
   for (const mutable of [false, true]) {
     const name = mutable ? info.operators?.indexMut : info.operators?.index;
@@ -172,18 +180,19 @@ export function emitIndexImpls(s: ClassDecl, info: TypeInfo, generics: string, t
     const read = info.operators?.index && info.methods.get(info.operators.index);
     if (mutable && (!read || renderType(read.ret) !== renderType(sig.ret)))
       fail("mutable indexing requires a matching read index", method.pos);
-    const key = renderType(sig.params[0]!.ty, ctx.uses);
+    const index = sig.params[0]!;
+    const key = isCopy(index.ty) || index.mode === "owned" ? renderType(index.ty, ctx.uses) : isString(index.ty) ? "&str" : "&" + renderType(index.ty, ctx.uses);
     const output = renderType(sig.ret, ctx.uses);
     ctx.pushScope();
     const param = declareParam(method.params[0]!.name, sig.params[0]!, ctx);
-    const place = emitExpr(stmt.value, ctx);
+    const place = isNonNull(stmt.value) ? mapPlace(stmt.value.value, index.ty, ctx) : "&" + (mutable ? "mut " : "") + emitExpr(stmt.value, ctx);
     ctx.popScope();
     const ref = mutable ? "&mut " : "&";
     out.line();
     out.line(`impl${generics} std::ops::${mutable ? "IndexMut" : "Index"}<${key}> for ${target} {`);
     if (!mutable) out.line(`    type Output = ${output};`);
     out.line(`    fn ${mutable ? "index_mut" : "index"}(${ref}self, ${param}) -> ${ref}Self::Output {`);
-    out.line(`        ${ref}${place}`);
+    out.line(`        ${place}`);
     out.line("    }");
     out.line("}");
   }

@@ -2912,9 +2912,10 @@ close outer
 *Native only.*
 
 - Resources are released at the end of their block, in reverse order, including after `return`, `break` or an exception.
-- `drop(x)` releases a value at once. Reading it afterwards is refused. Node.js has no equivalent.
+- `drop(x)` releases a value at once. Reading it afterwards is refused. Under Node.js, the prelude provides it for a resource declared with `const`; a `using` would be released twice.
 - The destructor applies to every instance of the class, even one declared with `const`.
-- `await using` is not supported.
+- `for (using r of open())` releases each value of a generator or an iterator class at the end of its iteration.
+- `await using x = ...` awaits `async [Symbol.asyncDispose]()` on every exit path ([resources.ts](examples/resources.ts)).
 
 ## 17. Advanced abstractions
 
@@ -3000,7 +3001,7 @@ Output:
 
 *Node.js: same output.*
 
-The interfaces are `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg` and `Index` (`get` and `set` become `t[i]`).
+The interfaces are `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg` and `Index` (`get` and `set` become `t[i]`, and `t.set(i, t.get(i) + 1)` becomes `t[i] += 1`). `get` may also read a `Map` field: `return this.map.get(key)!;`. `AddAssign`, `SubAssign`, `MulAssign`, `DivAssign` and `RemAssign` turn `a.addAssign(b)` into `a += &b`.
 
 ### Iterators written by hand
 
@@ -3627,9 +3628,9 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Area | Missing |
 |---|---|
 | Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`) |
-| Arrays and strings | `localeCompare`, `normalize`, `copyWithin`, the length that `push` returns, `forEach` on a `Map` |
+| Arrays and strings | `localeCompare`, `normalize`, `copyWithin`, `forEach` on a `Map` |
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
-| Async | stored promises, `Promise.race`, `Promise.allSettled`, `await using` |
+| Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, derive macros of other crates, `macro_rules!` |
 | Systems programming | standalone `ArrayBuffer`, BigInt views, escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |
 

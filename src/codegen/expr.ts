@@ -6,6 +6,8 @@ import { arithmeticType, emitArithmeticOperator, emitIndexOperator, emitNegOpera
 import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from "./dispose.js";
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
+import { emitNonNull, isNonNull, nonNullValue } from "./nonNull.js";
+import { emitAssignCall } from "./assignOperators.js";
 import { emitOperatorCall, operatorCallPrecedence } from "./operatorInterfaces.js";
 import { emitIteratorResult, isIterator, isIteratorNext, iteratorCollect } from "./classIterators.js";
 import { borrowedUnionArg } from "./primitiveUnions.js";
@@ -111,6 +113,7 @@ function precOf(e: Expr, ctx: Ctx): number {
   const decided = typeofRewrite(e, ctx);
   if (decided) return precOf(decided, ctx);
   // (e as Error) is the caught error itself.
+  if (isNonNull(e)) return inferType(e.value, ctx).name === "Option" ? ATOM : precOf(e.value, ctx);
   if (e.kind === "CastExpr") return resolveType(e.target, ctx.types).name === ERROR.name ? ATOM : 0;
   if (e.kind === "ConditionalExpr") return 0;
   if (e.kind === "BinaryExpr" && e.op === ">>>") return 0;
@@ -281,7 +284,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (e.left.kind === "Literal" && isInt(r)) return r;
       return isKnown(l) ? l : r;
     }
-    case "CastExpr": return resolveType(e.target, ctx.types);
+    case "CastExpr": return isNonNull(e) ? nonNullValue(e, ctx) : resolveType(e.target, ctx.types);
     case "UnaryExpr":
       return negationType(e, ctx) ??
         (e.op === "!" || e.op === "delete" ? BOOL : e.op === "typeof" ? STRING : inferType(e.operand, ctx));
@@ -728,6 +731,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (expected && isFloat(expected) && isLiteralArithmetic(e)) return floatArithmetic(e, x => emitLiteral(x, expected));
       return emitBinary(e, ctx, expected);
     case "CastExpr": {
+      if (isNonNull(e)) return emitNonNull(e, ctx, expected);
       if (isRowsAccess(e.value, x => inferType(x, ctx))) return emitRows(e.value, resolveType(e.target, ctx.types), ctx);
       if (e.value.kind === "CallExpr" && e.value.callee.kind === "Identifier" && e.value.callee.name === "auth:verify")
         return emitCall(e.value, ctx, resolveType(e.target, ctx.types));
@@ -1368,7 +1372,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   return m?.typeParams ? instantiate(m, m.typeParams, e, ctx, inferType).sig : m;
 }
 
-function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx): string {
+export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ctx: Ctx): string {
   // sum(1, 2, 3) with ...xs: int[] → sum(vec![1, 2, 3]).
   args = restArgs(args, sig, ctx);
   if (args.length > sig.params.length || sig.params.slice(args.length).some(p => !p.input)) {
@@ -1610,7 +1614,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   const c = e.callee;
   const dropped = emitDrop(e, ctx);
   if (dropped) return dropped;
-  const operator = emitOperatorCall(e, ctx);
+  const operator = emitOperatorCall(e, ctx) ?? (e.callee.kind === "MemberExpr" ? emitAssignCall(e, inferType(e.callee.object, ctx), ctx) : undefined);
   if (operator) return operator;
   // req.query.search as string | undefined → incoming.query("search")
   const read = emitRequestRead(e, ctx, rustStringLiteral);

@@ -3991,9 +3991,10 @@ function main() {
 Ce programme affiche `close inner`, puis `done`, puis `close outer`. Sans `drop(inner)`, les deux ressources sont libérées après `done`, dans l’ordre inverse de leur déclaration. Voir [l’exemple complet](examples/dispose.ts) pour les blocs imbriqués et le retour anticipé.
 
 - Une liaison `using` garde la ressource dans son bloc. Tu peux appeler ses méthodes et emprunter sa valeur. Le compilateur refuse de déplacer la liaison par valeur hors du bloc.
-- `drop(x)` est une extension de rust-ts. Elle consomme immédiatement une variable locale propriétaire dont le type ne se copie pas implicitement. Toute lecture ultérieure sur le même chemin est refusée. JavaScript n'a pas d'équivalent : un `using` garde la méthode de libération lue à sa déclaration. L'exemple ne tourne donc qu'en natif.
+- `drop(x)` est une extension de rust-ts. Elle consomme immédiatement une variable locale propriétaire dont le type ne se copie pas implicitement. Toute lecture ultérieure sur le même chemin est refusée. Sous Node.js, `prelude/node.mjs` fournit `drop` pour une ressource déclarée avec `const`. Avec `using`, JavaScript libérerait la ressource une seconde fois en fin de bloc : ce cas ne tourne qu'en natif.
 - La libération s’effectue en sortie de bloc, y compris sur `return`, `break`, `continue` et lors de la propagation d’une exception. Les profils natifs générés pour ces programmes activent le déroulement de pile sur panique. Un arrêt brutal du processus ou un profil personnalisé configuré avec `panic = "abort"` peut empêcher cette libération.
-- `await using` et `[Symbol.asyncDispose]()` restent à implémenter.
+- `using a = ..., b = ...` déclare plusieurs ressources. `for (using r of open())` libère chaque valeur à la fin de son tour, pour un générateur ou une classe itérateur.
+- `await using x = ...` attend `async [Symbol.asyncDispose]()` sur chaque sortie du bloc. Rust n'a pas de `Drop` asynchrone : le reste du bloc devient un `try { ... } finally { ... }`. Voir [examples/resources.ts](examples/resources.ts).
 
 ## Opérateurs sur les classes
 
@@ -4020,6 +4021,12 @@ function middle(a: Vec2, b: Vec2): Vec2 {
 - `implements Index<int, Value>` transforme `t.get(i)` en `t[i]` (`impl Index`) et `t.set(i, v)` en `t[i] = v` (`impl IndexMut`). `get` renvoie un élément d'un tableau de la classe (`return this.items[i];`), et `set`, facultatif, l'écrit (`this.items[i] = value;`).
 - Une méthode `add` sans l'interface reste un appel de méthode ordinaire.
 - L'ordre, l'égalité et le hachage (`compareTo`, clés de `Map`) viendront dans une étape suivante.
+
+- `AddAssign<Rhs>`, `SubAssign`, `MulAssign`, `DivAssign` et `RemAssign` donnent les opérateurs composés : `total.addAssign(prix)` devient `total += &prix`.
+- La clé d'un `Index` est un entier de n'importe quelle taille, ou la clé d'un champ `Map` si `get` contient seulement `return this.map.get(key)!;`. Dans ce second cas, `set` reste une méthode.
+- `t.set(i, t.get(i) + 1)` devient `t[i] += 1`.
+
+`x!` affirme qu'une valeur optionnelle est présente (`m.get(key)!`). Si elle manque, le programme natif s'arrête avec un message, alors que JavaScript continue avec `undefined`.
 
 ## Itérateurs écrits à la main
 

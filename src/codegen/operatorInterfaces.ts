@@ -4,11 +4,13 @@
 // the impls). `t.get(i)` and `t.set(i, v)` of an Index become `t[i]` and `t[i] = v`.
 import type { AssignExpr, CallExpr, ClassDecl, Expr, MethodDecl, Program, TypeRef } from "../ast.js";
 import { fail, type Ctx, type TypeInfo } from "./context.js";
-import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
+import { isNonNull } from "../nonNull.js";
+import { compoundSet, discoverAssigns, takeAssignInterfaces } from "./assignOperators.js";
+import { ATOM, emitArgs, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { methodSig } from "./generics.js";
 import { arithmeticMethod, emitArithmeticOperator, emitNegOperator, type ArithmeticOp, type OperatorMethods } from "./operators.js";
 import { declareParam, type Out } from "./stmt.js";
-import { I32, isCopy, renderType } from "./types.js";
+import { isCopy, isInt, renderType } from "./types.js";
 
 const ARITHMETIC: Record<string, ArithmeticOp> = { Add: "+", Sub: "-", Mul: "*", Div: "/", Rem: "%", Neg: "neg" };
 const PRECEDENCE: Record<string, number> = { "+": 11, "-": 11, "*": 12, "/": 12, "%": 12, neg: 14 }; // UNARY of expr.ts (a constant here: the modules import each other)
@@ -30,6 +32,7 @@ export function takeOperatorInterfaces(program: Program): void {
   const own = new Set(program.body.flatMap(s => "name" in s && typeof s.name === "string" ? [s.name] : []));
   for (const s of program.body) {
     if (s.kind !== "ClassDecl") continue;
+    takeAssignInterfaces(s, own);
     const taken = s.implements.filter(ref => isOperatorInterface(ref.name) && !own.has(ref.name));
     if (!taken.length) continue;
     const seen = new Set<string>();
@@ -48,6 +51,7 @@ export function takeOperatorInterfaces(program: Program): void {
 
 /** After discoverAllOperators: the operator methods of the classes that implement the interfaces. */
 export function discoverOperatorInterfaces(program: Program, ctx: Ctx): void {
+  discoverAssigns(program, ctx);
   for (const s of program.body) {
     const refs = s.kind === "ClassDecl" ? implemented.get(s) : undefined;
     if (s.kind !== "ClassDecl" || !refs) continue;
@@ -59,7 +63,8 @@ export function discoverOperatorInterfaces(program: Program, ctx: Ctx): void {
         const field = indexedField(s, info, ctx, ref);
         hooks.index = "get";
         calls.set("get", "get");
-        if (s.methods.some(m => m.name === "set")) {
+        // The key of a Map: set() inserts, which `m[k] = v` cannot do in Rust. It stays a method.
+        if (field && s.methods.some(m => m.name === "set")) {
           checkSetter(s, info, field, ctx);
           calls.set("set", "set");
         }
@@ -85,12 +90,13 @@ function operatorMethod(s: ClassDecl, name: string, ref: TypeRef): MethodDecl {
 }
 
 /** `get(i: int): V { return this.items[i]; }`: the array field it reads. */
-function indexedField(s: ClassDecl, info: TypeInfo, ctx: Ctx, ref: TypeRef): string {
+function indexedField(s: ClassDecl, info: TypeInfo, ctx: Ctx, ref: TypeRef): string | undefined {
   const m = operatorMethod(s, "get", ref);
   const sig = info.methods.get("get")!;
-  if (sig.params.length !== 1 || sig.params[0]!.ty.name !== I32.name || sig.params[0]!.input)
-    fail("get() of Index takes one int index", m.pos, "get(i: int): Value");
+  if (sig.params.length !== 1 || sig.params[0]!.input) fail("get() of Index takes one index", m.pos, "get(i: int): Value");
   const stmt = m.body!.body[0];
+  if (stmt?.kind === "ReturnStmt" && m.body!.body.length === 1 && !m.body!.contracts?.length && mapField(stmt.value, m, info)) return undefined;
+  if (!isInt(sig.params[0]!.ty)) fail("get() of Index takes an integer, or returns this.map.get(key)!", m.pos, "get(i: int): Value");
   const read = stmt?.kind === "ReturnStmt" ? stmt.value : undefined;
   if (m.body!.contracts?.length || m.body!.body.length !== 1 || read?.kind !== "IndexExpr" ||
       read.object.kind !== "MemberExpr" || read.object.object.kind !== "ThisExpr" || !isParam(read.index, m, 0))
@@ -109,7 +115,7 @@ function checkSetter(s: ClassDecl, info: TypeInfo, field: string, ctx: Ctx): voi
     fail("set() of Index must be a public synchronous instance method", m.pos, hint);
   const sig = info.methods.get("set")!;
   const read = info.methods.get("get")!;
-  if (sig.params.length !== 2 || sig.params[0]!.ty.name !== I32.name || sig.ret.name !== "()" ||
+  if (sig.params.length !== 2 || sig.params[0]!.ty.name !== read.params[0]!.ty.name || sig.ret.name !== "()" ||
       renderType(sig.params[1]!.ty, ctx.uses) !== renderType(read.ret, ctx.uses))
     fail("set() of Index takes an int index and a value of the type get() returns", m.pos, hint);
   const stmt = m.body.body[0];
@@ -118,6 +124,13 @@ function checkSetter(s: ClassDecl, info: TypeInfo, field: string, ctx: Ctx): voi
       write.target.object.kind !== "MemberExpr" || write.target.object.object.kind !== "ThisExpr" ||
       write.target.object.property !== field || !isParam(write.target.index, m, 0) || !isParam(write.value, m, 1))
     fail("set() of Index must write its value at its index of the field get() reads", m.pos, hint);
+}
+
+/** `return this.map.get(key)!;` */
+function mapField(e: Expr | undefined, m: MethodDecl, info: TypeInfo): boolean {
+  const read = e && isNonNull(e) ? e.value : undefined;
+  return read?.kind === "CallExpr" && read.callee.kind === "MemberExpr" && read.callee.property === "get" && read.args.length === 1 && isParam(read.args[0]!, m, 0) &&
+    read.callee.object.kind === "MemberExpr" && read.callee.object.object.kind === "ThisExpr" && info.fields.get(read.callee.object.property)?.ty.name === "HashMap";
 }
 
 const isParam = (e: Expr, m: MethodDecl, i: number) => e.kind === "Identifier" && e.name === m.params[i]?.name;
@@ -143,8 +156,13 @@ export function emitOperatorCall(e: CallExpr, ctx: Ctx): string | undefined {
   const receiver = e.callee.object;
   const t = inferType(receiver, ctx);
   if (kind === "get" || kind === "set") {
-    const place = `${wrap(receiver, ctx, ATOM)}[${emitExpr(e.args[0]!, ctx, I32)}]`;
-    const value = methodSig(t, "get", ctx)!.ret;
+    const read = methodSig(t, "get", ctx)!;
+    const key = isInt(read.params[0]!.ty) ? emitExpr(e.args[0]!, ctx, read.params[0]!.ty) : emitArgs(e.args.slice(0, 1), read, "`get`", e.pos, ctx);
+    const place = `${wrap(receiver, ctx, ATOM)}[${key}]`;
+    const value = read.ret;
+    // t.set(i, t.get(i) + 1) → t[i] += 1 (assignOperators.ts).
+    const compound = kind === "set" ? compoundSet(e, value, ctx) : undefined;
+    if (compound) return `${place} ${compound.op} ${emitExpr(compound.rhs, ctx, value)}`;
     if (kind === "set") return `${place} = ${emitOwned(e.args[1]!, ctx, value)}`;
     return isCopy(value) ? place : place + ".clone()";
   }

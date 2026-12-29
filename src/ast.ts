@@ -398,6 +398,8 @@ export interface ForOfStmt extends Commented {
   await?: boolean;
   /** `yield* source`: the loop that yields the values of another generator, asynchronous or not. */
   delegate?: boolean;
+  /** `for (using r of open())`: each value is disposed at the end of its iteration. */
+  using?: boolean;
   pos: number;
 }
 

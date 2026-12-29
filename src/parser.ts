@@ -19,6 +19,8 @@ import { exportLocals, sourcedReexport } from "./reexports.js";
 import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
 import { patternLinker } from "./patternConstants.js";
 import { armName, isStructuredArm, listArms, structuredArms, type ArmLowering } from "./matchArms.js";
+import { nonNullTarget } from "./nonNull.js";
+import { ASYNC_DISPOSE, disposeAfter, splitDeclarations } from "./declarations.js";
 import { generatorReturnType, shortGenerator, yieldStatement } from "./asyncGenerators.js";
 
 export function parse(source: string, file = "input.ts", deferPatterns = false): Program {
@@ -366,7 +368,7 @@ class Lowering {
     ownKind = declaresKind(n.body);
     sqlAliases = sqlEnabled ? sqlValueAliases(n.body) : new Set();
     const isReexport = (s: Statement) => (s.type === "ExportNamedDeclaration" && !s.declaration) || s.type === "ExportAllDeclaration";
-    for (const s of n.body) {
+    for (const s of splitDeclarations(n.body)) {
       // export { f } from "./a", export * from "./a", export { f }; (reexports.ts).
       if (s.type === "ExportAllDeclaration" || (s.type === "ExportNamedDeclaration" && !s.declaration)) {
         if (s.source) reexports.push(sourcedReexport(s));
@@ -459,8 +461,16 @@ class Lowering {
   private block(n: O.FunctionBody, functionBody = false): Block {
     const body: Stmt[] = [];
     const contracts: Contract[] = [];
-    for (const s of n.body) {
+    const list = splitDeclarations(n.body);
+    for (const [i, s] of list.entries()) {
       if (s.type === "EmptyStatement") continue;
+      // await using x = ...: the rest of the block, then the disposal (declarations.ts).
+      if (s.type === "VariableDeclaration" && s.kind === "await using") {
+        const decl = this.statement({ ...s, kind: "const" }, body.at(-1)) as LetDecl;
+        if (!decl.init || decl.pattern) fail(s, "await using requires an initialized local name");
+        body.push(decl, disposeAfter(decl, this.block({ ...n, body: list.slice(i + 1) } as O.FunctionBody)));
+        break;
+      }
       const call = s.type === "ExpressionStatement" && s.expression.type === "CallExpression" ? s.expression : undefined;
       const name = call?.callee.type === "Identifier" ? call.callee.name : undefined;
       if (call && (name === "requires" || name === "ensures")) {
@@ -541,14 +551,14 @@ class Lowering {
     return stmt;
   }
 
-  private variable(s: O.VariableDeclaration): LetDecl {
-    if (s.kind === "await using") fail(s, "await using requires asynchronous disposal, which is not supported");
+  private variable(s: O.VariableDeclaration, loop = false): LetDecl {
+    if (s.kind === "await using") fail(s, "await using is only supported in the block of a function");
     const resource = s.kind === "using";
     if (!resource && s.kind !== "const" && s.kind !== "let" && s.kind !== "var" || s.declare) return unsupported(s);
     const v = s.declarations[0];
     if (!v || s.declarations.length !== 1) fail(s, "one variable per declaration");
     if (v.definite) return unsupported(v);
-    if (resource && (!v.init || v.id.type !== "Identifier")) fail(s, "using requires an initialized local name");
+    if (resource && (!v.init && !loop || v.id.type !== "Identifier")) fail(s, "using requires an initialized local name");
     const pattern = v.id.type === "Identifier" ? undefined : bindingPattern(v.id, e => this.expr(e));
     const decl: LetDecl = { kind: "LetDecl", name: v.id.type === "Identifier" ? v.id.name : "", pattern, type: annotation(v.id.typeAnnotation),
       mutable: !resource && s.kind !== "const", ...(resource && { using: true }),
@@ -627,6 +637,15 @@ class Lowering {
         else: s.alternate ? this.statement(s.alternate) : undefined, pos };
       case "WhileStatement": return { kind: "LoopStmt", test: this.expr(s.test), body: this.statement(s.body), pos };
       case "ForStatement": {
+        // for (let i = 0, n = xs.length; ...): the other variables are declared before the loop.
+        if (s.init?.type === "VariableDeclaration" && s.init.declarations.length > 1) {
+          const [first, ...others] = s.init.declarations;
+          const reads = (this.source.slice(others[0]!.start, others.at(-1)!.end).match(/[\w$]+/g) ?? []);
+          if (first!.id.type !== "Identifier" || reads.some(word => word === (first!.id as O.BindingIdentifier).name)) fail(s.init, "one variable per declaration", "declare the other variables before the loop");
+          const outer = others.map(d => this.variable({ ...s.init as O.VariableDeclaration, declarations: [d], start: d.start }));
+          const loop = this.lowerStatement({ ...s, init: { ...s.init, declarations: [first!] } });
+          return { kind: "Block", body: [...outer, loop], pos };
+        }
         const init = !s.init ? undefined : s.init.type === "VariableDeclaration" ? this.variable(s.init)
           : { kind: "ExprStmt" as const, expr: this.expr(s.init), pos: s.init.start };
         return { kind: "LoopStmt", init, test: s.test ? this.expr(s.test) : undefined,
@@ -634,8 +653,8 @@ class Lowering {
       }
       case "ForOfStatement": {
         if (s.left.type !== "VariableDeclaration") return fail(s, s.await ? "use for await (const x of stream)" : "use for (const x of xs)");
-        const v = this.variable(s.left);
-        return { kind: "ForOfStmt", name: v.name, pattern: v.pattern, mutable: v.mutable, iterable: this.expr(s.right), body: this.statement(s.body),
+        const v = this.variable(s.left, true);
+        return { kind: "ForOfStmt", ...(v.using && { using: true }), name: v.name, pattern: v.pattern, mutable: v.mutable, iterable: this.expr(s.right), body: this.statement(s.body),
           ...(s.await && { await: true }), pos };
       }
       case "BreakStatement": case "ContinueStatement":
@@ -714,7 +733,7 @@ class Lowering {
       // `case A: case B: body`: labels without statements share the next body.
       if (!c.consequent.length && c !== s.cases.at(-1)) continue;
       const body: SwitchCase["body"] = [];
-      for (const st of c.consequent) {
+      for (const st of splitDeclarations(c.consequent)) {
         if (st.type !== "EmptyStatement") body.push(this.statement(st, body.at(-1)));
       }
       cases.push({ tests: pending.tests.map(t => this.expr(t)), isDefault: pending.isDefault, body, pos: pending.start, comments: pending.comments });
@@ -793,8 +812,9 @@ class Lowering {
       const dispose = symbol === "dispose";
       // [Symbol.iterator]() { return this; } of a class iterator (classIterators.ts).
       const iterator = symbol === "iterator";
-      if (m.computed && !dispose && !iterator || ("decorators" in m && m.decorators.length)) return unsupported(m);
-      const name = dispose ? "[Symbol.dispose]" : iterator ? "[Symbol.iterator]" : named(m.key);
+      const asyncDispose = symbol === "asyncDispose";
+      if (m.computed && !dispose && !iterator && !asyncDispose || ("decorators" in m && m.decorators.length)) return unsupported(m);
+      const name = dispose ? "[Symbol.dispose]" : iterator ? "[Symbol.iterator]" : asyncDispose ? ASYNC_DISPOSE : named(m.key);
       if (!dispose && name === "[Symbol.dispose]") fail(m, "use the computed method [Symbol.dispose]()");
       const isPrivate = m.accessibility === "private" || m.accessibility === "protected";
       if (m.type === "TSPropertySignature" || m.type === "PropertyDefinition") {
@@ -1071,7 +1091,7 @@ class Lowering {
         return { kind: "Identifier", name: n.name, pos };
       case "ThisExpression": return { kind: "ThisExpr", pos };
       case "TSNonNullExpression":
-        return fail(n, "the non-null assertion ! is only supported before a field access yet", "req.user!.id");
+        return { kind: "CastExpr", value: this.expr(n.expression), target: nonNullTarget(pos), pos };
       case "TSAsExpression":
         if (n.typeAnnotation.type === "TSAnyKeyword") return unsupported(n);
         return { kind: "CastExpr", value: this.expr(n.expression), target: typeNode(n.typeAnnotation), pos };

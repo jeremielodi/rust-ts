@@ -37,7 +37,7 @@ describe("operator interfaces: the generated code", () => {
     expect(code).toContain("(&a + &b).show(), (&a - &b).show(), (-&(&b * 2.0)).show()");
     expect(code).toContain("&(a + b) * 0.5");
     expect(code).toContain("counters[2] = counters[0] + 5;");
-    expect(code).toContain("counters[i] = counters[i] * 2;");
+    expect(code).toContain("counters[i] *= 2;");
     expect(code).not.toContain(".clone()");
   });
 
@@ -98,7 +98,8 @@ describe("operator interfaces: diagnostics", () => {
       .toMatch(/get\(\) of Index must return an element of an array field/);
     expect(compileError(names.replace("this.items[i] = value;", "this.items[0] = value;")).message)
       .toMatch(/set\(\) of Index must write its value at its index/);
-    expect(compileError(names.replace("get(i: int)", "get(i: long)")).message).toMatch(/get\(\) of Index takes one int index/);
+    expect(compileError(names.replace("get(i: int)", "get(i: string)")).message).toMatch(/get\(\) of Index takes an integer/);
+    expect(compileError(names.replace("get(i: int)", "get(i: long)")).message).toMatch(/set\(\) of Index takes an int index/);
   });
 });
 

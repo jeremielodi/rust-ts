@@ -20,6 +20,7 @@ import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, varia
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { isIterator, iteratorMode } from "./classIterators.js";
+import { isNonNull } from "./nonNull.js";
 import { readsIterator } from "./lazyChains.js";
 import { mergeTypeofExit } from "./primitiveUnions.js";
 import { optionalRoute } from "./optionalChain.js";
@@ -270,7 +271,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "UnaryExpr": visit(e.operand, e.op === "delete" ? "mut" : undefined); break;
-        case "CastExpr": visit(e.value); break;
+        case "CastExpr": visit(e.value, isNonNull(e) ? "owned" : undefined); break;
         case "NewExpr":
         case "CallExpr": {
           // dotenv.config({ path }) reads its options (dotenv.ts).

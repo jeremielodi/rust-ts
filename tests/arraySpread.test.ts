@@ -117,7 +117,6 @@ describe("array spread: rest elements and parameters", () => {
 describe("array spread: the refused uses", () => {
   it.each([
     ["function f(x: int): int {\n  return x;\n}\nconst a: int[] = [1];\nconsole.log(f(...a));\n", /a spread is only supported in an array literal, in push and for a rest parameter/],
-    ["let a: int[] = [];\nconst n = a.push(1, 2);\nconsole.log(n);\n", /the length that push returns is only supported for one value/],
     ["const a: int[] = [1];\nconst b: string[] = [\"x\", ...a];\nconsole.log(b.length);\n", /mismatched types: this array holds String, the spread gives i32/],
     ["function g(): void {\n  const f = (...xs: int[]) => xs.length;\n}\n", /a rest parameter requires a function or method declaration/],
     ["function f(...[a]: int[]): int {\n  return a;\n}\n", /a rest parameter is a plain name/],

@@ -17,6 +17,8 @@ import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, m
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
 import { lazyForOf } from "./lazyChains.js";
+import { emitAssignImpls } from "./assignOperators.js";
+import { rowHeader } from "./iteration.js";
 import { readIteratorResults } from "../iteratorResults.js";
 import { iteratedField } from "./iterables.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
@@ -1725,6 +1727,8 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
   // Over a class iterator (classIterators.ts).
   const own = iteratorForOf(s, ctx);
   if (own) return own;
+  // The array would keep its disposed elements in JavaScript, and Rust would dispose the ones a break leaves.
+  if (s.using) fail("for (using ... of ...) reads a generator or an iterator class", s.pos, "function* open(): Generator<Resource> { yield new Resource(); }");
   const source = iterSource(s.iterable, ctx);
   if (!source || !fullyKnown(source.item)) fail("for...of requires a typed array, Set or Map", s.pos);
   const what = source.kind === "vec" ? "array" : source.kind === "set" ? "Set" : "Map";
@@ -1746,6 +1750,7 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
   if (source.kind === "entries") return entriesHeader(s, source, recv, mutableSource, ctx);
   if (source.kind === "channel") return receiverHeader(s, source, recv, ctx);
   const method = source.kind === "vec" || source.kind === "set" ? "iter" : source.kind;
+  if (s.pattern?.kind === "ArrayPattern" && source.item.name === "Vec") return rowHeader(s, s.pattern, source, `${recv}.${method}()`, ctx);
   if (s.pattern) {
     // for (const [n, name] of pairs) → for &(n, ref name) in pairs.iter()
     const p = rustPattern(s.pattern, source.item, true, s.mutable, ctx);
@@ -2340,6 +2345,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   out.line("}");
   emitIndexImpls(s, info, generics, target, out, ctx);
   emitIndexSetter(s, info, generics, target, out, ctx);
+  emitAssignImpls(info, target, out, ctx);
   emitDropImpl(s, generics, target, out, m => emitMethod(m, info, false, out, ctx));
   emitIteratorImpl(s, info, generics, target, out, ctx, m => emitMethod(m, info, false, out, ctx));
   for (const trait of traits) {

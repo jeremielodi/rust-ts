@@ -140,3 +140,7 @@ if (!Object.hasOwn(Array.prototype, "subarray")) {
     },
   });
 }
+
+// drop(x): releases a resource declared with const now. A `using` would call its method again at the
+// end of its block (JavaScript reads the method at the declaration): declare the value with const.
+globalThis.drop ??= value => { value?.[Symbol.dispose]?.(); };

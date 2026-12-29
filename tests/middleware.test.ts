@@ -197,8 +197,7 @@ describe("Express middleware: errors", () => {
     fails('app.get("/", (req) => {\n  console.log("x");\n}, (req, res) => res.send("ok"));', "", /neither replies nor calls next/);
   });
 
-  it("supports ! only before a field of an optional value", () => {
-    fails('app.get("/", authenticate, (req, res) => res.json(req.user!));', USER + SIGN_IN, /non-null assertion ! is only supported before a field access/);
+  it("refuses ! before a field of a value that is always set", () => {
     fails('const a: AuthUser = { id: 1, name: "Ada" };\nconsole.log(a!.id);', USER, /applies to an optional value/);
   });
 });

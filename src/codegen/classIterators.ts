@@ -16,6 +16,7 @@ import { fail, forEachExpr, rustName, type Ctx, type ParamInfo, type TypeInfo } 
 import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { genericList, methodSig } from "./generics.js";
 import { iterSource, rustPattern, type IterSource } from "./iteration.js";
+import { isDisposable } from "./dispose.js";
 import type { Out } from "./stmt.js";
 import { ITERATOR, discoverIterables, iterableRead, leavesEarly, takeGeneratorMethods, takeIterable } from "./iterables.js";
 import { UNKNOWN, renderType, type Ty } from "./types.js";
@@ -132,9 +133,11 @@ export function iteratorForOf(s: ForOfStmt, ctx: Ctx): string | undefined {
   forEachExpr([s.body], e => {
     if (e.kind === "Identifier" && e.name === s.name) used = true;
   });
-  const rn = rustName(s.name);
-  ctx.declare(s.name, { rustName: rn, ty: source.item, mutable: s.mutable });
-  return `for ${!used ? "_" : (s.mutable && ctx.mutated.has(s) ? "mut " : "") + rn} in ${recv}`;
+  // `_` would drop a resource before the body: it keeps a name.
+  const rn = (s.using && !used ? "_" : "") + rustName(s.name);
+  if (s.using && !isDisposable(source.item, ctx)) fail("using requires a class with [Symbol.dispose]()", s.pos);
+  ctx.declare(s.name, { rustName: rn, ty: source.item, mutable: s.mutable, using: s.using });
+  return `for ${!used && !s.using ? "_" : (s.mutable && ctx.mutated.has(s) ? "mut " : "") + rn} in ${recv}`;
 }
 
 /** `[...it]`, `Array.from(it)` → `it.by_ref().collect::<Vec<_>>()`: the values that remain. */
