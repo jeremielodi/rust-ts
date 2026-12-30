@@ -4020,6 +4020,8 @@ Dans une structure privée utilisée en lecture seule, `items: int[]` peut deven
 
 Une interface locale peut aussi prêter une valeur. Si toutes les classes renvoient une partie de `this`, une lecture comme `source.top().name` peut faire passer la signature de `top()` à `fn top(&self) -> &Row` dans le trait et toutes ses implémentations. Si une classe construit un nouveau `Row`, toutes gardent un résultat possédé.
 
+Une classe non générique peut fournir une même méthode synchrone à plusieurs interfaces locales non génériques. Les signatures doivent être compatibles. Si une classe construit une nouvelle valeur, toutes les méthodes reliées par cette implémentation partagée gardent un résultat possédé.
+
 Une fonction locale `@blanket` comme `label<T extends Named>(x: T): string { return x.name(); }` peut transmettre la référence de `name()` à travers le trait et la fonction. Cette optimisation couvre un seul trait source local, sans autre argument, si toutes les classes empruntent leur résultat.
 
 Dans un programme compilé avec ses dépendances TypeScript, cette analyse couvre aussi les interfaces importées. Le compilateur regroupe les classes par déclaration d’interface, même si elles se trouvent dans des fichiers différents. Les interfaces exportées par le point d’entrée et les modules partagés entre plusieurs programmes gardent leurs signatures d’origine.
@@ -4112,7 +4114,19 @@ finish(id: int): void {
 
   Range la valeur à un seul endroit et garde ailleurs son numéro ou son index, ou partage-la avec un `Rc<RefCell<Task>>`.
 
-Voir [writtenReturns.ts](examples/writtenReturns.ts) et [changedElements.ts](examples/changedElements.ts).
+- Les deux noms peuvent aussi être deux cases d'une même liste :
+
+```ts
+tasks[i] = tasks[j];
+tasks[i].minutes = 9;   // refusé si `tasks` est lu ensuite : crée une copie, par exemple avec new Task(...)
+
+const grid: int[][] = new Array<int[]>(3).fill([0, 0]);
+grid[0][1] = 7;         // refusé si `grid` est lu ensuite : en JavaScript, les trois lignes n'en font qu'une
+```
+
+  Remplacer une case met fin au partage. Les tris, les échanges, les décalages et `tasks[i] = tasks[tasks.length - 1]; tasks.pop();` sont donc acceptés.
+
+Voir [writtenReturns.ts](examples/writtenReturns.ts), [changedElements.ts](examples/changedElements.ts) et [elementMoves.ts](examples/elementMoves.ts).
 
 ## Arguments variables, constantes et macros d'autres crates
 

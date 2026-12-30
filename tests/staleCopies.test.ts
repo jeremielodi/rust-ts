@@ -1,6 +1,9 @@
 // P8-1: two names for one value. A change through one name, then a read through the other, is refused.
 import { describe, expect, it } from "vitest";
-import { compileAndRun, hasRustc, rust } from "./helpers.js";
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { compile } from "../src/compiler.js";
+import { compileAndRun, hasRustc, runRust, rust } from "./helpers.js";
 
 const native = it.concurrent.skipIf(!hasRustc());
 
@@ -80,5 +83,42 @@ describe("a returned function that reads an argument", () => {
 function reader(p: P, names: string[]): () => string { return () => names.join("+") + p.n; }
 const names = ["a", "b"]; const f = reader(new P(4), names); console.log(f(), f(), names.length);`;
     expect(compileAndRun(source)).toMatchObject({ code: 0, stdout: "a+b4 a+b4 2\n" });
+  });
+});
+
+// One object in two elements of a list, with indices that only the program knows (slotCopies.ts).
+const N = "class P { n: int; constructor(n: int) { this.n = n; } }\nfunction dup(xs: P[], i: int, j: int): void { xs[i] = xs[j]; }\nlet xs = [new P(3), new P(1), new P(2)]; let i: int = 0;\n";
+
+describe("one value in several elements of a list", () => {
+  it.each([
+    ["an element stored over another one", "xs[i] = xs[i + 1]; xs[i].n = 9; console.log(xs[1].n);", "several elements share (`xs[]`)"],
+    ["a function that does it", "dup(xs, 0, 1); xs[1].n = 9; console.log(xs[0].n);", "several elements share (`xs[]`)"],
+    ["a change of every element", "xs[i] = xs[i + 1]; for (const x of xs) x.n += 1; console.log(xs[0].n);", "several elements share (`xs[]`)"],
+    ["elements moved along, without a new first one", "for (let k = xs.length - 1; k > 0; k--) xs[k] = xs[k - 1]; xs[0].n++; console.log(xs[1].n);", "several elements share"],
+    ["a list filled with one row", "let g: int[][] = new Array<int[]>(2).fill([0, 0]); g[0][1] = 7; console.log(g[1][1]);", "several elements share (`g[]`)"],
+    ["a grid made by a constructor", "class G { g: int[][]; constructor() { this.g = new Array<int[]>(2).fill([0, 0]); } set(y: int): void { this.g[y][0] = 1; } get(y: int): int { return this.g[y][0]; } }\nlet g = new G(); g.set(0); console.log(g.get(1));", "several elements share (`g.g[]`)"],
+  ])("refuses %s", (_, code, message) => {
+    expect(() => rust(N + code)).toThrow(message);
+  });
+
+  native.each([
+    ["a sort", "for (let a = 1; a < xs.length; a++) { const t = xs[a]; let j = a - 1; while (j >= 0 && xs[j].n > t.n) { xs[j + 1] = xs[j]; j--; } xs[j + 1] = t; } xs[0].n = 9;", "9,2,3\n"],
+    ["a swap", "const j: int = 2; const t = xs[i]; xs[i] = xs[j]; xs[j] = t; xs[i].n = 8;", "8,1,3\n"],
+    ["an element replaced by the last one", "xs[i] = xs[xs.length - 1]; xs[i].n += 10; xs.pop(); xs[0].n += 1;", "13,1\n"],
+    ["elements moved along, with a new first one", "for (let k = xs.length - 1; k > 0; k--) xs[k] = xs[k - 1]; xs[0] = new P(7); xs[0].n++;", "8,3,1\n"],
+    ["a filter in place", "let w: int = 0; for (let r = 0; r < xs.length; r++) { if (xs[r].n > 1) { xs[w] = xs[r]; w++; } } while (xs.length > w) xs.pop(); xs[1].n = 6;", "3,6\n"],
+    ["elements that are only read", "xs[i] = xs[i + 1];", "1,1,2\n"],
+    ["rows made one by one after fill", "let g: int[][] = new Array<int[]>(3).fill([]); for (let k = 0; k < 3; k++) g[k] = [k, 0]; g[1][1] = 5; xs[0].n = g[1][1] + g[2][1];", "5,1,2\n"],
+  ])("accepts %s", async (_, code, stdout) => {
+    expect(compileAndRun(`${N}${code}\nconsole.log(xs.map(x => x.n).join(","));`)).toMatchObject({ code: 0, stdout });
+  });
+
+  native("gives the output of Node.js", async () => {
+    const file = "examples/elementMoves.ts";
+    const r = runRust(compile(readFileSync(file, "utf8"), file));
+    const node = spawnSync(process.execPath, ["--import", "tsx", "--import", "./prelude/node.mjs", file], { encoding: "utf8" });
+    expect(r).toMatchObject({ code: 0, warnings: "" });
+    expect(node.stdout).toBe(r.stdout);
+    expect(r.stdout).toBe("plan:10 test:2 ship:3 rest:4\nrest:5 test:2 ship:3\nrest:5 test:2 again:5\n");
   });
 });

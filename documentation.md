@@ -636,7 +636,7 @@ A variable that holds a part of another value, and changes it, borrows that part
 | `first = tasks[1];` | `first = &mut tasks[1];` |
 | `let found = tasks.find(f); if (found) { found.minutes += 10; }` | `if let Some(found) = found.as_deref_mut() { ... }` |
 
-Compilation stops with a message when `tasks` is used while `first` is still needed, when a stored function uses `first`, and when the value may or may not be shared (`ok ? tasks[0] : new Task()`). A value that is stored again (`groups.set(k, list)`) stays a copy. Two names for one value are followed too: after `const x = tasks[0]; tasks[0].minutes = 9;` or `tasks.push(task); task.minutes = 5;`, reading the changed field through the other name is refused, since the native program would show the old value. The two names can be parts of one object (`this.all.push(task); this.byId.set(task.id, task);`, then a change through `this.byId`), in different methods or functions. Keep the value in one place and its id elsewhere, or share it with `Rc<RefCell<Task>>`. Read the value again, change it before it is stored, or copy it on purpose (`{ ...value }`, `[...list]`). See [changedElements.ts](examples/changedElements.ts).
+Compilation stops with a message when `tasks` is used while `first` is still needed, when a stored function uses `first`, and when the value may or may not be shared (`ok ? tasks[0] : new Task()`). A value that is stored again (`groups.set(k, list)`) stays a copy. Two names for one value are followed too: after `const x = tasks[0]; tasks[0].minutes = 9;` or `tasks.push(task); task.minutes = 5;`, reading the changed field through the other name is refused, since the native program would show the old value. The two names can be parts of one object (`this.all.push(task); this.byId.set(task.id, task);`, then a change through `this.byId`), in different methods or functions. The two names can also be two elements of a list: after `tasks[i] = tasks[j];` or `new Array<int[]>(3).fill([0, 0])`, a change of one element is refused when the list is read afterwards. Replacing an element ends this, so sorts, swaps and `tasks[i] = tasks[tasks.length - 1]; tasks.pop();` are accepted. Keep the value in one place and its id elsewhere, or share it with `Rc<RefCell<Task>>`. Read the value again, change it before it is stored, or copy it on purpose (`{ ...value }`, `[...list]`). See [changedElements.ts](examples/changedElements.ts).
 
 ### Any number of arguments, local constants and other crates
 
@@ -1242,7 +1242,7 @@ console.log(describe(new Player("Ada", 42)), first(["x", "y"]), first([7, 8]));
 
 ```rust
 trait Named {
-    fn name(&self) -> String;
+    fn name(&self) -> &str;
 }
 
 trait Scored {
@@ -1261,8 +1261,8 @@ impl Player {
 }
 
 impl Named for Player {
-    fn name(&self) -> String {
-        self.label.clone()
+    fn name(&self) -> &str {
+        &self.label
     }
 }
 
@@ -1303,6 +1303,8 @@ An instance method on `Shelf<T>` can also lend a value. For example, `first(): T
 A private, read-only record can store `items: int[]` as `items: &'a Vec<i32>`. Local literals and factory calls must all supply stable arrays. Temporary arrays and changes to the source during the borrow keep the field owned. Each borrowed field has its own lifetime. A factory returning two fields from the same input uses `Pair<'a, 'a>`. A literal string can use `'static`.
 
 For a local interface, a read such as `source.top().name` can produce `fn top(&self) -> &Row` in the trait and every implementation. All implementations must borrow from the receiver. If even one builds a new `Row`, the entire group keeps an owned result.
+
+A non-generic class can implement the same synchronous method for several local non-generic interfaces with compatible signatures. Both trait calls and concrete calls use the class method. If any implementation constructs a value, all connected signatures keep an owned return type.
 
 A local `@blanket` getter such as `label<T extends Named>(x: T): string { return x.name(); }` can forward the reference through both the function and the trait. This requires one local source bound, no additional arguments and a borrowed result from every source implementation. The source and target interfaces must be non-generic.
 
@@ -3769,7 +3771,7 @@ The [roadmap](next_steps.md) follows each of these points.
 | Integers and conversions | [3](#3-types-and-arithmetic) | [integers.ts](examples/integers.ts), [conversions.ts](examples/conversions.ts), [quantities.ts](examples/quantities.ts) |
 | Closures, top-level arrows | [4](#4-functions-and-control-flow) | [iterators.ts](examples/iterators.ts), [arrowFunctions.ts](examples/arrowFunctions.ts) |
 | Views and borrowed returns | [5](#5-ownership-borrowing-and-mutation) | [views.ts](examples/views.ts), [borrowedReturns.ts](examples/borrowedReturns.ts), [lentParts.ts](examples/lentParts.ts) |
-| Changes through another name | [5](#5-ownership-borrowing-and-mutation) | [writtenReturns.ts](examples/writtenReturns.ts), [changedElements.ts](examples/changedElements.ts) |
+| Changes through another name | [5](#5-ownership-borrowing-and-mutation) | [writtenReturns.ts](examples/writtenReturns.ts), [changedElements.ts](examples/changedElements.ts), [elementMoves.ts](examples/elementMoves.ts) |
 | Any number of arguments | [5](#5-ownership-borrowing-and-mutation) | [variadics.ts](examples/variadics.ts) |
 | Array methods, spreads | [6](#6-arrays-and-collections) | [arrayMethods.ts](examples/arrayMethods.ts), [arraySpread.ts](examples/arraySpread.ts) |
 | String methods | [3](#3-types-and-arithmetic) | [textMethods.ts](examples/textMethods.ts) |

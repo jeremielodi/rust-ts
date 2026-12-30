@@ -11,19 +11,22 @@ import { isNonNull } from "../nonNull.js";
 import { fail, type Ctx, type FnSig, type TypeInfo } from "./context.js";
 import { inferType } from "./expr.js";
 import { chosenPlace, resultPlace, sharedValue } from "./mutableReturns.js";
+import { followTwins, refuseTwins, type Rules, type Twins } from "./slotCopies.js";
 import { isCopy, isString, renderType, type Ty } from "./types.js";
 
 /** `xs[0].tags` → root `xs`, path `[0]`, `tags`. `[]` is any element, `*` any part. */
-interface Place { key: object; name: string; path: string[] }
+export interface Place { key: object; name: string; path: string[]; /** The path as it is written: `[i + 1]`. */ names?: string[] }
 interface Read extends Place { kind: "read" }
-interface Change extends Place { kind: "change"; effects: Effects; pos: number }
+export interface Change extends Place { kind: "change"; effects: Effects; pos: number }
 interface Copy { kind: "copy"; from: Place; to: Place; type: Ty }
 /** A call: its function may leave one value in two of these places. */
 interface Call { kind: "call"; sig: FnSig; places: Map<string, Place> }
 /** `moved`: an element leaves its list, and what the function stored of it elsewhere is no longer shared.
  * Otherwise a new value; `holder` is its class, when its methods may have left one value in two fields. */
 interface Kill { kind: "kill"; key: object; path: string[]; holder?: TypeInfo; moved?: boolean }
-type Node = Read | Change | Copy | Call | Kill | { kind: "either"; paths: Node[][] }
+/** Any element is replaced (`put`), or several elements hold one value (`twins`): see slotCopies.ts. */
+interface Put { kind: "put"; key: object; path: string[] }
+export type Node = Put | { kind: "twins"; twins: Twins } | Read | Change | Copy | Call | Kill | { kind: "either"; paths: Node[][] }
   | { kind: "loop"; body: Node[] } | { kind: "return" | "break" | "continue" };
 
 const THIS = "this";
@@ -35,6 +38,7 @@ const changes = new WeakMap<FnSig, Set<Effects>>();
 interface Share { a: { root: string; path: string[] }; b: { root: string; path: string[] }; type: Ty }
 const flowOf = new WeakMap<FnSig, CopyFlow>();
 const shareCache = new WeakMap<FnSig, Share[]>();
+const twinCache = new WeakMap<FnSig, { root: string; twins: Twins }[]>();
 /** Any part, or any change. */
 const ANY = "*";
 /** The path of a value that contains itself stops growing here. */
@@ -65,6 +69,7 @@ export class CopyFlow {
     changes.set(sig, new Set());
     flowOf.set(sig, this);
     shareCache.delete(sig);
+    twinCache.delete(sig);
   }
 
   /** `this` and the parameters. `outlives`: the caller sees the argument after the call. */
@@ -91,7 +96,7 @@ export class CopyFlow {
   }
 
   place(e: Expr): Place | undefined {
-    const inside = (p: Place | undefined, part: string): Place | undefined => p && { ...p, path: [...p.path, part] };
+    const inside = (p: Place | undefined, part: string, name = part): Place | undefined => p && { ...p, path: [...p.path, part], names: [...p.names ?? [], name] };
     switch (e.kind) {
       case "Identifier": {
         const key = this.ctx.lookup(e.name) && this.keyOf(e.name);
@@ -99,7 +104,7 @@ export class CopyFlow {
       }
       case "ThisExpr": return { key: this.self, name: THIS, path: [] };
       case "MemberExpr": return inside(this.place(e.object), e.property);
-      case "IndexExpr": return inside(this.place(e.object), indexPart(e.index));
+      case "IndexExpr": return inside(this.place(e.object), indexPart(e.index), written(e.index));
       case "CastExpr": return this.place(e.value);
       case "CallExpr": {
         if (chosenPlace(e, this.ctx) && e.callee.kind === "MemberExpr")
@@ -138,6 +143,7 @@ export class CopyFlow {
     const p = this.place(target);
     if (!p) return;
     if (!p.path.some(x => x === "[]" || x === ANY)) this.nodes.push({ kind: "kill", key: p.key, path: p.path });
+    this.nodes.push({ kind: "put", key: p.key, path: p.path });
     this.store(value, p);
   }
 
@@ -155,7 +161,7 @@ export class CopyFlow {
   /** x is another name of the place itself, not a copy: `let x = &mut xs[0]`, a loop variable. */
   rename(name: string, source: Expr | undefined, element = false): void {
     const key = this.keyOf(name), p = source && this.place(source);
-    if (key && p) this.renames.set(key, element ? { ...p, path: [...p.path, "[]"] } : p);
+    if (key && p) this.renames.set(key, element ? { ...p, path: [...p.path, "[]"], names: [...p.names ?? [], "[]"] } : p);
     // Another value at each turn of the loop.
     else if (key) this.nodes.push({ kind: "kill", key, path: [] });
   }
@@ -191,6 +197,7 @@ export class CopyFlow {
       this.nodes.push(...body.nodes);
     }
     if (!holder) return;
+    if (!own && c.kind === "MemberExpr" && c.property === "fill") this.fill(e, holder);
     e.args.forEach((a, i) => {
       if (own ? own.receiver === "mut" && own.params[i]?.mode === "owned" : stores) this.store(a, { ...holder, path: [...holder.path, own ? "*" : "[]"] });
     });
@@ -201,7 +208,12 @@ export class CopyFlow {
     const under = (part: string): Place => ({ ...to, path: [...to.path, part] });
     const share = (from: Place | undefined, type: Ty, target: Place): void => {
       if (!from || !sharedValue(type, this.ctx) || this.ctx.types.get(type.name)?.parameter) return;
-      if (from.key === target.key && comparable(from.path, target.path)) return;
+      if (from.key === target.key && comparable(from.path, target.path)) {
+        // `xs[i] = xs[j]`: one object in two elements.
+        if (from.path.length === target.path.length && from.path.some((x, i) => x[0] === "[" && from.names?.[i] !== target.names?.[i]))
+          this.nodes.push({ kind: "twins", twins: { place: { ...target, path: from.path.map((x, i) => x[0] === "[" ? "[]" : target.path[i]!) }, type } });
+        return;
+      }
       this.nodes.push({ kind: "copy", from, to: target, type });
     };
     const elements = (list: Expr): void => {
@@ -226,12 +238,20 @@ export class CopyFlow {
         else if (e.className === "Set" || e.className === "Map") for (const a of e.args) a.kind === "ArrayExpr" ? this.store(a, to) : elements(a);
         return;
       case "CallExpr":
+        if (e.callee.kind === "MemberExpr" && e.callee.property === "fill" && e.callee.object.kind === "NewExpr") this.fill(e, to);
         if (e.callee.kind === "Identifier" && e.callee.name === "Some" && e.args[0]) return this.store(e.args[0], to);
         if (e.callee.kind === "MemberExpr" && ["slice", "filter", "concat", "toSorted", "toReversed"].includes(e.callee.property) &&
             inferType(e.callee.object, this.ctx).name === "Vec") return elements(e.callee.object);
     }
     if (e.kind === "Identifier" || e.kind === "MemberExpr" || e.kind === "IndexExpr" || e.kind === "CastExpr" || e.kind === "CallExpr")
       share(this.place(e), present(inferType(e, this.ctx)), to);
+  }
+
+  /** `fill(row)` puts one value in every element. */
+  private fill(e: CallExpr, list: Place): void {
+    const type = e.args[0] && present(inferType(e.args[0], this.ctx));
+    if (type && sharedValue(type, this.ctx) && !this.ctx.types.get(type.name)?.parameter)
+      this.nodes.push({ kind: "twins", twins: { place: { ...list, path: [...list.path, "[]"] }, type, made: true } });
   }
 
   // ---------- control flow ----------
@@ -342,7 +362,23 @@ export class CopyFlow {
     return [...found.values()];
   }
 
+  /** The lists of the arguments with one value in several elements when the function ends. */
+  twins(found: (change: Change, twins: Twins) => void = () => {}): { root: string; twins: Twins }[] {
+    const rules: Rules = {
+      comparable,
+      shows: (type, path, change) => this.shows(type, path, this.effectsOf(change.effects)),
+      replaces: (type, change) => typeof change.effects !== "string" && this.changed({ name: "Vec", args: [type] }, "*", this.effectsOf(change.effects)),
+      twinsOf,
+    };
+    const outer = new Map(this.roots.filter(r => r.outlives).map(r => [r.key, r.name]));
+    if (this.sig && this.ctx.currentClass?.ctor === this.sig) outer.set(this.self, THIS);
+    return followTwins(this.nodes, new Set(outer.keys()), rules, found).map(twins => ({ root: outer.get(twins.place.key)!, twins }));
+  }
+
   check(): void {
+    const twins: { change: Change; twins: Twins }[] = [];
+    this.twins((change, t) => twins.push({ change, twins: t }));
+    refuseTwins(twins, spell);
     const start: Node[] = this.roots.flatMap(r => r.holder ? [{ kind: "kill" as const, key: r.key, path: [], holder: r.holder }] : []);
     const found: { change: Change; read: Place; own: boolean }[] = [];
     this.run([...start, ...this.nodes], false, (_a, b, _t, change) => found.push({ change: change!, read: b, own: change!.key === b.key }));
@@ -483,5 +519,17 @@ function sharesOf(sig: FnSig): Share[] {
   shareCache.set(sig, found);
   return found;
 }
+
+function twinsOf(sig: FnSig): { root: string; twins: Twins }[] {
+  const known = twinCache.get(sig);
+  if (known) return known;
+  twinCache.set(sig, []);
+  const found = flowOf.get(sig)?.twins() ?? [];
+  twinCache.set(sig, found);
+  return found;
+}
+
+/** An index as text, whatever its place in the source. */
+const written = (e: Expr): string => JSON.stringify(e, (k, v: unknown) => k === "pos" || k === "end" ? undefined : v);
 
 const present = (t: Ty): Ty => t.name === "Option" && t.args[0] ? t.args[0] : t;
