@@ -11,7 +11,7 @@ import { forEachNode } from "./lending.js";
 import { DATA_VIEW, emitDataViewLet, viewParam } from "./binaryData.js";
 import { emitViewLet } from "./views.js";
 import { discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
-import { discoverIterators, emitIteratorImpl, isIterator, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
+import { discoverIterators, emitIteratorImpl, hasMutableNext, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
 import { emitTypeofMatch } from "./primitiveUnions.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
@@ -22,8 +22,9 @@ import { closedBounds, holdsClosed } from "./closedTraits.js";
 import { lentSlice, sliceParam } from "./lentSlices.js";
 import { rowHeader } from "./iteration.js";
 import { readIteratorResults } from "../iteratorResults.js";
-import { iteratedField } from "./iterables.js";
-import { closeStreams, findClosable } from "./generatorClose.js";
+import { generatorMethods, iteratedField, shareGeneratorFields } from "./iterables.js";
+import { closeStreams, findClosable, hasInlineYield } from "./generatorClose.js";
+import { typeReceived } from "./sentValues.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
@@ -31,7 +32,7 @@ import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn,
 // Statement and declaration generation: functions, classes, interfaces, program.
 
 import type { BindingPattern, Block, ClassDecl, Comment, Contract, EnumDecl, Expr, FieldDecl, FnDecl, ForOfStmt, InterfaceDecl, LetDecl, MethodDecl, Program, Stmt, SwitchCase, SwitchStmt, TryStmt, UnionDecl } from "../ast.js";
-import { emitThrow, passOn } from "./errors.js";
+import { emitThrow, generatorOutput, passOn } from "./errors.js";
 import { assignedTag, emitUnion, finishUnion, narrowArm, narrowedField, plainPattern, subjectCode, tagAccess, tagBranches, tagExits, readsPayload, unionInfo, varOf, variantOf, withNarrowing, writesTo, type TagAccess } from "./unions.js";
 import { splitTrailing } from "../sourceComments.js";
 import { applyComments, type CommentOptions } from "./comments.js";
@@ -43,6 +44,7 @@ import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatc
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { explicitDerives } from "./derives.js";
 import { inferArrowResults, liftArrows } from "./topLevelArrows.js";
+import { liftGeneratorExpressions } from "./generatorExpressions.js";
 import { checkConstFunction } from "./constFunctions.js";
 import { isAtomic } from "./syncTypes.js";
 import { isThreadType } from "./threads.js";
@@ -118,6 +120,7 @@ export function prepare(program: Program, ctx = new Ctx()): Ctx {
   ctx.emitArmBlock = (block, resultTy) => emitArmBlock(block, resultTy, ctx);
   ctx.tagUnion = e => tagAccess(e, ctx)?.union;
   setOrderedCollections(new Set());
+  liftGeneratorExpressions(program);
   liftArrows(program, ctx);
   collectDeclarations(program, ctx);
   return ctx;
@@ -324,6 +327,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       enterGenerics(s.typeParams, ctx);
       ctx.localFunctions.set(s.name, s);
       ctx.fns.set(s.name, { ...sigOf(s.params, s.returnType), typeParams: s.typeParams, async: s.async });
+      if (s.generator) ctx.fns.get(s.name)!.ret.generatorName = s.name;
       if (s.constant) ctx.fns.get(s.name)!.constant = true;
       if (s.cAbi) {
         const sig = ctx.fns.get(s.name)!;
@@ -387,6 +391,8 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
         info.methods.set(m.name, { ...sigOf(m.params, m.returnType), typeParams: m.typeParams,
           ...(info.isTrait && m.body && { hasDefault: true }),
           receiver: m.isStatic ? "none" : "ref", ...methodAsync(m, s, ctx) });
+        const generator = generatorMethods.get(m);
+        if (generator) info.methods.get(m.name)!.ret.generatorName = generator;
         leaveGenerics(m.typeParams, ctx);
       }
       const uses = (t: Ty, name: string): boolean => t.name === name || t.size?.name === name || t.args.some(a => uses(a, name));
@@ -411,12 +417,14 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   discoverAllOperators(program, ctx);
   discoverOperatorInterfaces(program, ctx);
   discoverIterators(program, ctx);
+  typeReceived(program, ctx);
   inferArrowResults(program, ctx);
   collectModuleConstants(program, ctx);
   discoverLending(program, ctx);
   discoverImplReturns(program, ctx);
   for (const s of program.body) if (s.kind === "FnDecl" && !s.exported && !s.cAbi && !s.generator && !s.blanket) ctx.privateFns.add(s.name);
   analyzeOwnership(program, ctx);
+  shareGeneratorFields(program, ctx);
   inferBorrows(program, ctx);
 }
 
@@ -1175,6 +1183,11 @@ function alwaysReturns(stmts: Stmt[], ctx: Ctx): boolean {
 const okValue = (code: string, ctx: Ctx) => ctx.resultMode ? `Ok(${code})` : code;
 
 function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
+  if (ctx.generatorResult && ret.name === "()") {
+    const { type, slot } = ctx.generatorResult;
+    checkFieldValue(value, type, "the final value of the generator", ctx);
+    return `{ *${slot}.lock().unwrap() = Some(${emitOwned(value, ctx, type)}); }`;
+  }
   const borrowed = emitBorrowedReturn(value, ret, ctx) ?? emitLentReturn(value, ctx);
   if (borrowed) return borrowed;
   if (ret.name === "Fn" && value.kind === "ArrowExpr") return "move " + emitOwned(value, ctx, ret);
@@ -1183,6 +1196,12 @@ function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
 }
 
 // ---------- statements ----------
+
+export function inlineYield(value: Expr, received: string, ctx: Ctx): string {
+  const out = new Out();
+  emitStmt({ kind: "YieldStmt", value, pos: value.pos, closes: ctx.closingYield }, UNIT, out, ctx);
+  return "{ " + out.lines.join("\n") + " " + received + " }";
+}
 
 function emitStmt(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
   if (ctx.absorbed.has(s)) return;
@@ -1524,7 +1543,7 @@ function emitTryFinally(s: TryStmt, finalizer: Block, ret: Ty, out: Out, ctx: Ct
     if (exit) fail(`${exit.kind === "ReturnStmt" ? "return in a finally block" : (exit as { op: string }).op + " in a try with finally"} is not supported`,
       exit.pos, "set a variable, and act on it after the try statement");
   }
-  const returns = containsReturn(s.block.body);
+  const returns = containsReturn(s.block.body) || (ctx.closingYield && hasInlineYield(s.block.body));
   if (!ctx.errors.fallibleTries.has(s) && !returns) {
     out.line("{");
     emitBlockBody(s.block, ret, out, ctx);
@@ -1682,6 +1701,12 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   let loopTag: import("./context.js").Narrowing | undefined;
   if (s.kind === "ForOfStmt") {
     const stream = streamLoop(s, ctx);
+    if (stream && !s.await && !s.delegate) {
+      // Drop the closing guard before a subsequent call on the same iterator.
+      scoped = true;
+      out.line("{");
+      out.indent();
+    }
     if (stream) out.line(stream.before);
     closes = stream?.closes;
     header = stream ? stream.header : forOfHeader(s, ctx);
@@ -2148,7 +2173,7 @@ function emitSlot(s: LetDecl, ctx: Ctx): string {
   return `let ${name}: ${renderType(inner, ctx.uses)};`;
 }
 
-function emitLet(s: LetDecl, ctx: Ctx): string {
+export function emitLet(s: LetDecl, ctx: Ctx): string {
   if (s.init?.kind === "NewExpr" && s.init.className === "MaybeUninit" && ctx.unbound("MaybeUninit"))
     return emitSlot(s, ctx);
   if (s.pattern) return emitLetPattern(s, s.pattern, ctx);
@@ -2166,8 +2191,11 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
-  const t = declared ?? (s.init ? inferType(s.init, ctx) : UNKNOWN);
-  if (s.init && inferType(s.init, ctx).name === "()") fail("this expression produces no value", s.init.pos);
+  const inferred = s.init ? inferType(s.init, ctx) : UNKNOWN;
+  if (declared && inferred.generatorName && declared.name === inferred.name)
+    declared = { ...declared, generatorName: inferred.generatorName };
+  const t = declared ?? inferred;
+  if (s.init && inferred.name === "()") fail("this expression produces no value", s.init.pos);
   // `let r = None;` / `let r = Ok(1);`: Rust cannot infer the missing type.
   if (!declared && (t.name === "Option" || t.name === "Result") && t.args.some((a) => !isKnown(a))) {
     const example = t.name === "Option" ? "Option<int>" : `Result<${isKnown(t.args[0] ?? UNKNOWN) ? renderType(t.args[0] ?? UNKNOWN) : "int"}, string>`;
@@ -2179,11 +2207,11 @@ function emitLet(s: LetDecl, ctx: Ctx): string {
   const rn = timerVariable(s, ctx) ?? typeofOnlyName(s, rustName(s.name)) ?? rustName(s.name);
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
-  const mut = ((s.mutable || t.typedBytes || s.using || t.name === "RustTsArena" || isIterator(t, ctx) || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
+  const mut = ((s.mutable || t.typedBytes || s.using || t.name === "RustTsArena" || hasMutableNext(t, ctx) || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
   ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s, using: s.using });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
-  const annotation = shown && shown.name !== "Fn" ? `: ${renderType(shown, ctx.uses)}` : "";
+  const annotation = shown && shown.name !== "Fn" ? `: ${renderType(generatorOutput(shown, ctx), ctx.uses)}` : "";
   const guard = s.patternConstant ? "#[allow(unused_variables, non_snake_case)]\n" : s.using ? "#[allow(unused_variables)]\n"
     : /[A-Z]/.test(rn) ? "#[allow(non_snake_case)]\n" : "";
   return guard + `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
@@ -2314,7 +2342,8 @@ function emitStruct(
       const wrapper = isString(storage) ? "PgText" : "PgNullableText";
       pgText.push([out.lines.length, [`    #[sqlx(try_from = "crate::rust_ts::postgres::${wrapper}")]`]]);
     }
-    out.line(`${fvis}${rustName(fname)}: ${borrowedField === fname ? "&'a str" : renderType(storage, ctx.uses)},`);
+    const fieldTypeName = borrowedField === fname ? "&'a str" : renderType(storage, ctx.uses);
+    out.line(`${fvis}${rustName(fname)}: ${f.generatorShared ? "std::sync::Arc<std::sync::Mutex<" + fieldTypeName + ">>" : fieldTypeName},`);
     out.comments(fieldDecls.get(fname)?.after);
   }
   out.dedent();
@@ -2449,7 +2478,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   const self = dispose || isIteratorNext(info, m.name) || mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
   const params = m.params.map((p, i) => declareParam(p.name, mi.params[i]!, ctx));
   const vis = exported && !m.isPrivate ? "pub " : "";
-  const retCode = mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${renderType(mi.ret, ctx.uses)}`;
+  const retCode = mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${renderType(generatorOutput(mi.ret, ctx), ctx.uses)}`;
   out.comments(m.comments, { doc: true });
   const display = m.name === "toString" && info.standard?.display &&
     ![...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name));
@@ -2565,6 +2594,7 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
       fail(`field \`${fname}\` is never initialized`, decl?.pos ?? s.pos, `give it a value: ${fname}: ... = value; or assign this.${fname} in the constructor`);
     }
     const rn = rustName(fname);
+    if (f.generatorShared) v = `std::sync::Arc::new(std::sync::Mutex::new(${v}))`;
     inits.push(v === rn ? rn : `${rn}: ${v}`);
   }
   out.comments(ctor?.body?.endComments, { blankLines: false });

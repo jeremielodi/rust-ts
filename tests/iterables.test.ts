@@ -20,6 +20,67 @@ function node(source: string): string {
 }
 
 const programs: Record<string, string> = {
+  "generator errors reach the reader on the failing step": `
+function* source(): Generator<int> {
+  try { yield 3; throw new Error("failed"); }
+  finally { console.log("closed"); }
+}
+const manual = source();
+console.log(manual.next().value);
+try { manual.next(); } catch (e) { console.log("manual", e.message); }
+console.log(manual.next().done);
+const loop = source();
+try { for (const n of loop) console.log(n); }
+catch (e) { console.log("loop", e.message); }
+console.log(loop.next().done);
+`,
+  "generator expressions and independent captures": `
+const numbers = function* descending(n: int): Generator<int> {
+  if (n > 0) { yield n; yield* descending(n - 1); }
+};
+function show(start: int): void {
+  const offset = 2;
+  const label = "total";
+  const labels = function* (): Generator<string> { yield label; };
+  console.log(labels().next().value, labels().next().value, label);
+  const make = function* (delta: int): Generator<int> {
+    yield start + offset;
+    yield start + offset + delta;
+  };
+  const a = make(1);
+  const b = make(5);
+  console.log(a.next().value, b.next().value, b.next().value, a.next().value);
+  for (const n of (function* (): Generator<int> { yield start; })()) console.log(n);
+}
+show(10);
+for (const n of numbers(3)) console.log(n);
+`,
+  "static generator methods": `
+class Series {
+  static *once<T>(value: T): Generator<T> { yield value; }
+  static *pair(start: int): Generator<int> { yield start; yield start + 1; }
+  static *sequence(start: int): Generator<int> {
+    yield* this.pair(start);
+    yield* Series.pair(start + 2);
+  }
+}
+for (const n of Series.sequence(3)) console.log(n);
+for (const word of Series.once("done")) console.log(word);
+`,
+  "generator methods share updates with the receiver": `
+class Counter {
+  n: int = 0;
+  *up(): Generator<int> { this.n++; yield this.n; this.n += 2; yield this.n; }
+}
+let c = new Counter();
+const a = c.up();
+const b = c.up();
+console.log(c.n);
+c.n = 10;
+console.log(a.next().value, c.n);
+console.log(b.next().value, c.n);
+console.log(a.next().value, c.n);
+`,
   "next() by hand": `
 function* range(end: int): Generator<int> { for (let i = 0; i < end; i++) yield i; }
 class Countdown implements IterableIterator<int> {
@@ -165,9 +226,15 @@ for (const x of a) console.log(x);
 });
 
 describe("iterables: diagnostics", () => {
+  it("rejects writes to captured locals", () => {
+    expect(compileError("function use(): void { let n = 1; const g = function* (): Generator<int> { n++; yield n; }; g(); }").message)
+      .toContain("cannot modify captured variable `n`");
+  });
+  it("rejects a static receiver used as a standalone value", () => {
+    expect(compileError("class A { static *g(): Generator<int> { console.log(this); yield 1; } }").message)
+      .toContain("a static generator can only use `this` to access a static member");
+  });
   it("explains what it refuses", () => {
-    expect(compileError("class A { n: int = 0; *up(): Generator<int> { this.n++; yield this.n; } }\nfor (const x of new A().up()) console.log(x);\n").message)
-      .toBe("a generator method cannot modify `this`");
     expect(compileError("class A { n: int = 0; [Symbol.iterator]() { return this.n; } }\n").message)
       .toMatch(/must return this, an iterator class, a generator or the iterator of a field/);
     expect(compileError("function* f(): Generator<int> { yield 1; }\nconst it = f();\nconst r = it.next();\nconsole.log(r);\nconsole.log(r.done);\n").message)

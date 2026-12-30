@@ -19,7 +19,8 @@ import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
-import { isIterator, iteratorMode } from "./classIterators.js";
+import { hasMutableNext, iteratorMode } from "./classIterators.js";
+import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { lendSlices, usedAsValue } from "./lentSlices.js";
 import { isNonNull } from "./nonNull.js";
 import { readsIterator } from "./lazyChains.js";
@@ -318,13 +319,14 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const name = e.callee.name;
             const imported = ctx.importedFns.get(name);
             if ((name.startsWith("auth:") && name !== "auth:uuid") || imported?.source === "node:fs/promises" || (name === "fetch" && ctx.unbound(name))) failing = ["builtin"];
-            else if (!imported && ctx.fns.has(name)) failing = ["call", ctx.fns.get(name)];
+            else if (!imported && ctx.fns.has(name) && !ctx.fns.get(name)!.ret.generatorName) failing = ["call", ctx.fns.get(name)];
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
             const { object, property } = e.callee;
             if (callbackDepth && property === "try") fail("propagation is not allowed in an arrow function", e.pos);
             if (checking && property === "try") fail("propagation is not allowed in a contract", e.pos);
             const recvTy = inferType(object, ctx);
+            if (property === "next" && recvTy.generatorName) failing = ["call", ctx.fns.get(recvTy.generatorName)];
             if ((object.kind === "Identifier" && object.name === "JSON" && ctx.unbound("JSON") && property === "parse") ||
                 (recvTy.name === HASH.name && (property === "digest" || property === "update")) ||
                 (recvTy.name === RESPONSE.name && property === "json") ||
@@ -337,7 +339,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               if (method) failing = ["method", method];
             }
             // res.status(...), res.json(...) in a middleware: the reply of the request, a &mut ExpressResponse.
-            const mut = (isIterator(recvTy, ctx) && readsIterator(recvTy, property, ctx)) || (fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
+            const mut = (hasMutableNext(recvTy, ctx) && readsIterator(recvTy, property, ctx)) || (fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
               (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property) ||
               (recvTy.name === "RustTsArena" && (property === "alloc" || property === "reset")) ||
               (recvTy === DATA_VIEW && property.startsWith("set")));
@@ -462,8 +464,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "ForOfStmt": {
           ctx.pushScope();
           if (s.kind === "LoopStmt" && s.init) stmt(s.init);
-          const source = s.kind === "ForOfStmt" ? iterSource(s.iterable, ctx) : undefined;
+          const source = s.kind === "ForOfStmt" ? iterSource(s.iterable, ctx, s.delegate) : undefined;
           markIterated(source, ctx);
+          if (s.kind === "ForOfStmt" && source?.type.generatorName)
+            site(s, "call", s.pos, ctx.fns.get(source.type.generatorName));
           const item = source?.item ?? UNKNOWN;
           // Loop variables, with the declaration that records their mutation.
           const vars: [string, Ty, object][] = s.kind !== "ForOfStmt" ? []
@@ -473,7 +477,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           // A class iterator advances as it is read: it is borrowed mutably (classIterators.ts).
           // yield* of an async generator (asyncGenerators.ts).
           if (s.kind === "ForOfStmt" && s.delegate && source?.kind === "stream") s.await = true;
-          if (s.kind === "ForOfStmt") visit(s.iterable, s.await ? "owned" : iteratorMode(s.iterable, ctx));
+          if (s.kind === "ForOfStmt") {
+            const forwards = s.delegate && source?.type.name === ASYNC_EXCHANGE;
+            visit(s.iterable, forwards ? "mut" : s.await ? "owned" : iteratorMode(s.iterable, ctx));
+          }
           depth++;
           branches([() => {
             if (s.kind === "ForOfStmt") vars.forEach(([name, t, decl]) => bind(name, t, decl));
@@ -507,7 +514,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           const place = s.pattern && s.init && ["Identifier", "MemberExpr", "IndexExpr", "ThisExpr"].includes(s.init.kind);
           if (s.init) visit(s.init, place ? "ref" : "owned");
-          const t = bytes ? DATA_VIEW : s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
+          let t = bytes ? DATA_VIEW : s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
+          if (s.type && s.init && hasMutableNext(t, ctx)) {
+            const source = inferType(s.init, ctx);
+            if (source.generatorName && source.name === t.name) t = { ...t, generatorName: source.generatorName };
+          }
           if (s.pattern) patternTypes(s.pattern, t, ctx).forEach(([b, bt]) => bind(b.name, bt, b));
           else bind(s.name, t, s);
           break;

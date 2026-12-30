@@ -10,7 +10,7 @@ import { lentSlice } from "./lentSlices.js";
 import { emitNonNull, isNonNull, nonNullValue } from "./nonNull.js";
 import { emitAssignCall } from "./assignOperators.js";
 import { emitOperatorCall, operatorCallPrecedence } from "./operatorInterfaces.js";
-import { emitIteratorResult, isIterator, isIteratorNext, iteratorCollect } from "./classIterators.js";
+import { emitIteratorResult, hasMutableNext, isIteratorNext, iteratorCollect } from "./classIterators.js";
 import { borrowedUnionArg } from "./primitiveUnions.js";
 import { pathHelper, pathSignature, variadicPath } from "./nodePath.js";
 import { bufferStatic, emitBuffer, emitBufferString } from "./buffer.js";
@@ -24,7 +24,7 @@ import { emitProcess, emitSignalWait, processField, processSig } from "./process
 import { rawSig, emitRaw, pointerSig, emitPointer } from "./rawPointers.js";
 import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Array } from "./binaryData.js";
 import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
-import { callResult, catches, emitInstanceof, errorMemberType, propagate } from "./errors.js";
+import { callResult, catches, emitInstanceof, errorMemberType, fallibleGenerator, generatorStep, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { unhandledErrors } from "./expressErrors.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
@@ -81,6 +81,9 @@ import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSy
 import { checkLikeArms, isLikeMatch, likeSubject, matchSubjectType, shapeBindings, shapeCode } from "./likePatterns.js";
 import { arrayMethodSig, emitArrayMember, emitFilledArray, emitLength, filledType } from "./arrayMethods.js";
 import { checkListArms, checkStructuredArms, guardCode, isStructuredMatch, patternLeaf } from "./matchPatterns.js";
+import { emitExchange, emitReceived, exchangeSig, receivedType } from "./sentValues.js";
+import { inlineYield } from "./stmt.js";
+import { iteratorValues } from "../iteratorResults.js";
 import { emitLazyCall, emitLazyCollect, emitLazyLength, lazyCallType } from "./lazyChains.js";
 import { convertsError, emitWrapperExtra, wrapperConsumes, wrapperMethodNames, wrapperMethodType } from "./wrapperMethods.js";
 import { sharedForJson } from "./moduleConstants.js";
@@ -236,7 +239,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return isFloatLiteral(e) ? F64 : I32;
     case "Identifier": {
       const v = varOf(e, ctx);
-      if (v) return v.ty;
+      if (v) return v.ty.name === "RustTsOutcome" && iteratorValues.has(e) ? ty("Option", v.ty.args[0]!) : v.ty;
       if (e.name === "os:EOL" || (e.moduleDir && ctx.unbound(e.name))) return STRING;
       const fn = ctx.fns.get(e.name);
       if (fn) return ty("Fn", ...fn.params.map(p => p.ty), fn.ret);
@@ -323,7 +326,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (mathConstant(e, ctx) || floatConstant(e, ctx)) return F64; // Math.PI (math.ts)
       return memberType(e, ctx);
     case "CallExpr":
-      return requestReadType(e) ?? callSig(e, ctx)?.ret ?? UNKNOWN;
+      const result = receivedType(e) ?? requestReadType(e) ?? callSig(e, ctx)?.ret ?? UNKNOWN;
+      return result.name === "RustTsOutcome" && iteratorValues.has(e) ? ty("Option", result.args[0]!) : result;
   }
 }
 
@@ -599,6 +603,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
     if (v?.sliceView) return code + ".to_vec()";
     if (v?.mode === "ref" && isString(v.ty)) return code + ".to_owned()";
     if (v?.mode === "ref" || v?.mode === "mut" || ctx.reused.has(e)) return cloneValue();
+    if (v?.generatorSlot) return v.generatorSlot + ".take().unwrap()";
   }
   if (e.kind === "IndexExpr") return cloneValue();
   if (e.kind === "ThisExpr") return cloneValue();
@@ -684,7 +689,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return emitLiteral(e, expected);
     case "Identifier": {
       const v = varOf(e, ctx);
-      if (v) return v.place?.code ?? v.rustName;
+      if (v) return (v.place?.code ?? v.rustName) + (v.ty.name === "RustTsOutcome" && iteratorValues.has(e) ? ".value" : "");
       if (e.name === "os:EOL") return osEol;
       if (e.moduleDir && ctx.unbound(e.name)) return `String::from(${rustStringLiteral(e.moduleDir)})`;
       if (ctx.fns.get(e.name)?.async) fail("async functions must be called directly with await", e.pos);
@@ -994,6 +999,8 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 }
 
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): string {
+  if (e.right.kind === "Identifier" && e.right.name === "None" && inferType(e.left, ctx).name === "RustTsOutcome")
+    return (e.op === "!==" ? "!" : "") + wrap(e.left, ctx, ATOM) + ".done";
   const enums = ctx.inConst ? constEnumTest(e, ctx) : undefined;
   if (enums) return `${enums.negated ? "!" : ""}matches!(${emitExpr(enums.value, ctx)}, ${emitExpr(enums.member, ctx)})`;
   if (e.op === "??") return emitPatternDefault(e, ctx) ?? emitCoalesce(e.left, e.right, ctx);
@@ -1108,6 +1115,12 @@ function isRecursiveLink(e: Expr, ctx: Ctx): boolean {
   return e.kind === "MemberExpr" && !!ctx.types.get(inferType(e.object, ctx).name)?.fields.get(e.property)?.boxedLink;
 }
 
+function generatorField(place: string, write: boolean): string {
+  // The read guard must be dropped before yielding or evaluating another field access.
+  return write ? `(*(&mut ${place}).lock().unwrap())` :
+    `{ let value = ${place}.lock().unwrap().clone(); value }`;
+}
+
 function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   const constant = integerConstant(e, ctx);
   if (constant) return constant.code;
@@ -1136,6 +1149,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
       if (!ctx.ctorLocals.has(e.property)) fail(`\`this.${e.property}\` is read before it is initialized`, e.pos, `assign this.${e.property} = ... first`);
       return field;
     }
+    if (cls.fields.get(e.property)?.generatorShared) return generatorField("self." + field, ctx.writes.has(e));
     return `self.${field}`;
   }
   const narrowed = narrowedField(e, ctx);
@@ -1214,6 +1228,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     fail(`\`${info.name}\` has no field \`${e.property}\``, e.pos, hint);
   }
   const place = `${obj}.${field}`;
+  if (info?.fields.get(e.property)?.generatorShared) return generatorField(place, ctx.writes.has(e));
   // Formatting macros borrow their arguments. Copy packed fields before borrowing.
   if (info?.layout?.packed && !storage && !ctx.writes.has(e)) return `std::convert::identity(${place})`;
   return !storage && info?.fields.get(e.property)?.boxedLink ? place + ".as_deref().cloned()" : place;
@@ -1339,6 +1354,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (isWs(recvTy)) return wsCallSig(c.property, c.pos);
   if (recvTy.name === EXPRESS_APP.name) return { params: [], ret: UNIT };
   // Lazy iterators: xs.values(), m.keys() and the iterator helpers (lazyChains.ts).
+  const exchange = exchangeSig(c, recvTy);
+  if (exchange) return exchange;
   const lazy = lazyCallType(e, c, recvTy, ctx);
   if (lazy) return { params: [], ret: lazy };
   if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
@@ -1444,7 +1461,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
     // count(/a/g, s): a reference to the static of the literal (regex.ts).
     const regex = !p.genericRef && p.mode === "ref" ? regexBorrow(a, ctx) : undefined;
     if (regex) return regex;
-    if (p.mode === "mut" && root && !root.mutable && !isIterator(p.ty, ctx) && p.ty !== DATA_VIEW)
+    if (p.mode === "mut" && root && !root.mutable && !hasMutableNext(p.ty, ctx) && p.ty !== DATA_VIEW)
       fail("cannot modify a constant: " + root.name, a.pos, "declare it with let");
     if (root && a.kind === "Identifier") {
       borrowed.set(root.name, p.mode);
@@ -1602,6 +1619,8 @@ function isCStrRead(e: CallExpr, ctx: Ctx): boolean {
 }
 
 export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
+  const received = emitReceived(e);
+  if (received) return e.args[0] ? inlineYield(e.args[0], received, ctx) : received;
   const simd = simdCall(e, ctx);
   if (simd) return emitSimd(e, simd, ctx);
   const os = libcSig(e, ctx);
@@ -1704,8 +1723,10 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     });
   }
   if (c.kind === "Identifier" && c.name === "waitForSignal" && ctx.unbound(c.name)) return emitSignalWait(e, ctx);
-  if (e.awaited && !target?.sig?.async && !callsMethod(e, ctx, x => inferType(x, ctx).name)) fail("await requires an async function call", e.pos);
-  if (target?.sig?.async && !e.awaited) fail("async calls must be awaited", e.pos);
+  const asyncCall = target?.sig?.async || (c.kind === "MemberExpr" && c.property === "next" &&
+    exchangeSig(c, inferType(c.object, ctx))?.async);
+  if (e.awaited && !asyncCall && !callsMethod(e, ctx, x => inferType(x, ctx).name)) fail("await requires an async function call", e.pos);
+  if (asyncCall && !e.awaited) fail("async calls must be awaited", e.pos);
   if (c.kind === "MemberExpr" && bufferStatic(c, ctx)) return emitBuffer(e, c, ctx);
   if (c.kind === "MemberExpr" && c.object.kind === "Identifier" && c.object.name === "JSON" &&
       ctx.unbound("JSON") && c.property === "parse") {
@@ -1920,6 +1941,12 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   if (c.object.kind === "ThisExpr" && ctx.ctorLocals) fail("calling a method in the constructor is not supported", c.pos);
   const consumes = ["Option", "Result"].includes(objTy.name) && consumingMethods.has(c.property) || wrapperConsumes(objTy, c.property);
   // Iterator chains, and array chains fused into one iterator (lazyChains.ts).
+  const exchange = emitExchange(e, c, objTy, ctx);
+  if (exchange) return exchange;
+  if (c.property === "next" && objTy.name === "RustTsGenerator" && fallibleGenerator(objTy, ctx)) {
+    if (e.args.length) fail("next() takes no arguments", e.pos);
+    return generatorStep(wrap(c.object, ctx, ATOM) + ".next()", e, objTy, ctx);
+  }
   const lazyCall = emitLazyCall(e, c, objTy, ctx, expected);
   if (lazyCall !== undefined) return lazyCall;
   const source = c.object;
@@ -2485,6 +2512,8 @@ export function emitAssign(e: AssignExpr, ctx: Ctx): string {
       : isStringy(v, ctx) && v.kind !== "BinaryExpr" ? wrap(v, ctx, ATOM) : emitExpr(v, ctx, STRING);
     return appendFormat(t, target, v, code, ctx) ?? `${target}.push_str(&${code})`;
   }
+  const slot = t.kind === "Identifier" && ctx.lookup(t.name)?.generatorSlot;
+  if (slot && e.op === "=") return slot + " = Some(" + emitOwned(e.value, ctx, targetTy) + ")";
   return `${target} ${e.op} ${emitOwned(e.value, ctx, isKnown(targetTy) ? targetTy : undefined)}`;
 }
 

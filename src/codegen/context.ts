@@ -46,6 +46,7 @@ export interface MethodInfo extends FnSig {
 }
 
 export interface FieldInfo {
+  generatorShared?: boolean;
   boxedLink?: boolean; // Rust storage only. The source type stays Option<T>.
   ty: Ty; // already wrapped in Option<...> when the field is optional
   optional: boolean;
@@ -207,6 +208,8 @@ export interface HandlerGuard {
 }
 
 export interface VarInfo {
+  /** Option field holding an owned value between generator steps. */
+  generatorSlot?: string;
   byteOffset?: string;
   /** The value that a loop condition found in this optional variable, which the body assigns (loopNarrowing.ts). */
   outer?: VarInfo;
@@ -335,6 +338,9 @@ export class Ctx {
   inAsync = false;
   /** Inside an async generator: the type of the values it yields (asyncStreams.ts). */
   yieldTy: Ty | undefined;
+  forwardsInput = false;
+  closingYield = false;
+  generatorResult?: { type: Ty; slot: string };
   /** Generators with finally blocks (generatorClose.ts), shared by the modules. */
   closing: import("./generatorClose.js").GeneratorClosing = { used: false };
   /** The async generator being emitted yields a value. */

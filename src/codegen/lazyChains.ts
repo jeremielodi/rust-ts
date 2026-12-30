@@ -13,6 +13,7 @@
 //
 // An iterator is used where it is built: storing one in a variable is refused (see the follow-ups).
 
+import { isExchange } from "./sentValues.js";
 import type { ArrowExpr, Block, CallExpr, Expr, ForOfStmt, MemberExpr, Stmt } from "../ast.js";
 import { applyComments } from "./comments.js";
 import { isIterator, iteratorSource, readIterator } from "./classIterators.js";
@@ -62,7 +63,7 @@ function lazySource(e: Expr, ctx: Ctx): Omit<Chain, "stages" | "lazy"> | undefin
 
 /** A method of an iterator class or a generator that reads its next values: next(), or an iterator helper. */
 export function readsIterator(t: Ty, name: string, ctx: Ctx): boolean {
-  return name === "next" || (name === "return" && t.name === "RustTsGenerator") || ((STAGES.has(name) || TERMINALS.has(name)) && !ctx.types.get(t.name)?.methods.has(name));
+  return name === "next" || (name === "return" && (t.name === "RustTsGenerator" || isExchange(t))) || ((STAGES.has(name) || TERMINALS.has(name)) && !ctx.types.get(t.name)?.methods.has(name));
 }
 
 /** A generator, or an object of an iterator class, as the source of a chain: it.take(2).map(f). */
@@ -98,6 +99,7 @@ export function lazyCallType(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx): 
     if (source.source !== "vec") ctx.iterated.add(inferType(source.base, ctx).name);
     return ty(ITERATOR, source.item);
   }
+  if (isExchange(recvTy) && c.property === "return") return ty("()");
   const own = isIterator(recvTy, ctx) && readsIterator(recvTy, c.property, ctx) ? ownSource(c.object, recvTy, ctx) : undefined;
   if (own && c.property === "return") return ty("()");
   if (own && c.property === "next") return recvTy.name === "RustTsGenerator" ? ty("Option", own.item) : undefined;
@@ -353,7 +355,7 @@ const terminalBodies = (e: CallExpr): Stmt[] => e.args.flatMap(a => (a.kind === 
 export function emitLazyCall(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx, expected?: Ty): string | undefined {
   const m = c.property;
   // it.return(): the generator runs its finally blocks, and gives no other value.
-  if (m === "return" && recvTy.name === "RustTsGenerator") {
+  if (m === "return" && (recvTy.name === "RustTsGenerator" || isExchange(recvTy))) {
     if (ctx.discarded !== e || e.args.some(a => a.kind !== "Identifier" || a.name !== "None")) return fail("return() of a generator is a statement without a value", e.pos, "it.return();");
     return `crate::RustTsClose::close(&mut ${emitExpr(c.object, ctx)})`;
   }

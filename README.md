@@ -370,10 +370,14 @@ while let Some(order) = __stream.next().await {
 ```
 
 - Un générateur `async function*` déclare son type de retour `AsyncGenerator<T>`. Il devient une fonction Rust qui renvoie un `RustTsStream<T>`. Comme en JavaScript, le corps ne s'exécute qu'à la première demande de valeur, et chaque `yield` le met en pause jusqu'à la demande suivante.
+- Une expression génératrice peut être synchrone ou asynchrone, par exemple `const lire = async function* (n: int): AsyncGenerator<int> { yield n; };`. Chaque appel crée un itérateur indépendant. Les expressions locales peuvent lire des paramètres et des constantes. Annote le type des variables capturées si le compilateur ne peut pas le déduire d'un littéral. Les écritures sur ces variables sont refusées.
 - `for await (const x of flux)` lit les valeurs une à une, dans une fonction async. Un `break` ou un `return` arrête la boucle : le générateur ne calcule pas les valeurs suivantes. Un générateur peut lire un autre flux, ce qui forme un pipeline.
 - Les paramètres d'un générateur lui appartiennent : son corps vit plus longtemps que l'appel. Un `return;` dans le générateur le termine. Un `try`/`catch` dans son corps peut entourer un `yield`.
 - `RustTsStream` est écrit dans `rust_ts/stream.rs`, sans dépendance autre que Tokio.
-- Restent hors périmètre `yield*`, la valeur d'un `yield` (`const x = yield v`), les méthodes génératrices, les générateurs génériques, les erreurs qui sortent d'un générateur vers un `try` de l'appelant, un motif dans `for await` (`const [a, b]`) et `for await` sur un tableau de promesses.
+- Une méthode d'instance `async *steps(): AsyncGenerator<int>` crée un générateur dès l'appel à `objet.steps()`. Utilise `for await` ou `await it.next()` pour le faire avancer.
+- Les méthodes `static *` et `static async *` s'appellent directement sur la classe. Dans leur corps, `this.methode()` appelle une méthode statique de la classe qui déclare le générateur. Le compilateur ne prend pas en charge `this` comme valeur autonome dans ces méthodes.
+- Une boucle `for await` peut déstructurer les valeurs reçues, par exemple `for await (const [id, nom] of paires())` ou `for await (let { label: texte, count } of lignes())`. Pour un tableau de longueur variable, chaque indice lu doit exister.
+- Restent hors périmètre les erreurs qui sortent d'un générateur vers un `try` de l'appelant et `for await` sur un tableau de promesses.
 
 Essaie `rust-ts run examples/asyncStreams.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/asyncStreams.ts`, et `tests/asyncStreams.test.ts` compare les deux sorties.
 
@@ -4075,7 +4079,7 @@ class Playlist implements Iterable<string> {
 }
 ```
 
-`[Symbol.iterator]()` peut aussi renvoyer `new MonIterateur(...)` ou l'appel d'un générateur. Une méthode génératrice travaille sur une copie de l'objet, prise au moment de l'appel : elle ne voit pas les changements faits ensuite, et elle ne peut pas modifier `this`.
+`[Symbol.iterator]()` peut aussi renvoyer `new MonIterateur(...)` ou l'appel d'un générateur. Une méthode génératrice peut modifier directement un champ comme `this.n`. Le compilateur partage les champs modifiés entre l'objet et ses générateurs. Les autres champs sont copiés au moment de l'appel.
 
 ## Générateurs synchrones
 
@@ -4094,7 +4098,33 @@ L'appel crée un itérateur. La première lecture démarre le corps et chaque `y
 
 Pour les boucles `for` et `while` avec paramètres numériques ou booléens et variables locales initialisées par des littéraux scalaires, le compilateur génère une structure Rust qui implémente `Iterator`. Pour les corps plus complexes, notamment `for...of` et `try`, une coroutine reprend à chaque lecture sans démarrer Tokio. Les deux formes utilisent un itérateur encapsulé dans une `Box`. Sur une boucle de 300 millions de valeurs, cette `Box` n'a aucun coût mesurable par rapport à la boucle écrite à la main.
 
-`yield* autre()` donne une à une les valeurs d'un autre générateur, d'un tableau ou d'une collection. Un générateur peut avoir des paramètres de type (`function* every<T>(xs: T[]): Generator<T>`). Une boucle quittée tôt termine le générateur : `next()` donne ensuite `done`. Ses blocs `finally` s'exécutent, comme en JavaScript, sur `break`, `return`, une erreur attrapée ou `it.return()` (TypeScript demande alors le type `Generator<int, void>`), et aussi dans `for await`. Une boucle quittée par une erreur venue d'une autre fonction ne ferme pas un générateur asynchrone. La valeur d'un `yield` (`const x = yield v`) et la valeur finale d'un `return v` ne sont pas prises en charge.
+`yield* autre()` donne une à une les valeurs d'un autre générateur, d'un tableau ou d'une collection. Un générateur peut avoir des paramètres de type (`function* every<T>(xs: T[]): Generator<T>`). Une boucle quittée tôt termine le générateur : `next()` donne ensuite `done`. Ses blocs `finally` s'exécutent, comme en JavaScript, sur `break`, `return`, une erreur attrapée ou `it.return()` (TypeScript demande alors le type `Generator<int, void>`), et aussi dans `for await`. Une erreur propagée depuis une fonction appelée dans la boucle ferme les générateurs asynchrones quittés, du plus interne au plus externe.
+
+`const x = yield v` reçoit la valeur donnée à `next(x)`. Déclare son type en troisième position :
+
+```typescript
+function* average(): Generator<double, void, double> {
+  let sum = 0.0, count = 0.0, mean = 0.0;
+  while (true) {
+    const x = yield mean;
+    sum += x;
+    count += 1;
+    mean = sum / count;
+  }
+}
+const it = average();
+it.next();                     // va jusqu'au premier yield
+console.log(it.next(4).value); // 4
+```
+
+- Un `yield` peut apparaître dans une expression comme `const n = (yield 1) + (yield 2);`. Chaque reprise fournit la valeur du `yield` correspondant.
+- Dans `Generator<T, R, N>` et `AsyncGenerator<T, R, N>`, `return v` fournit une valeur de type `R` une seule fois avec `done` à `true`. Les boucles ignorent cette valeur. Les appels suivants renvoient `undefined` dans `value`.
+- Un `next()` sans valeur donne `undefined` en JavaScript. Écris `Generator<T, void, N | undefined>` pour l'accepter, par exemple dans un `for...of`. Sinon le programme natif s'arrête avec un message là où le générateur lit la valeur.
+- La machine à états peut conserver des nombres, des booléens, des chaînes et des objets simples. Lance `npm run bench:generators` pour comparer ses performances à celles d'une coroutine.
+- Avec `AsyncGenerator<T, void, N>`, appelle `await it.next()` pour atteindre le premier `yield`, puis `await it.next(x)` pour lui transmettre une valeur. Une boucle `for await` ne transmet aucune valeur et nécessite donc une entrée facultative `N | undefined`.
+- Avec `yield* enfant()`, le premier appel à l'enfant se fait sans argument. Les appels suivants lui transmettent la valeur donnée à `next(x)` jusqu'à sa fin. Les deux générateurs doivent accepter le même type d'entrée. Si le parent accepte une entrée absente, l'enfant doit aussi l'accepter. Un parent asynchrone peut déléguer à un enfant synchrone ou asynchrone.
+
+Voir [examples/sentValues.ts](examples/sentValues.ts).
 
 Essaie `rust-ts run examples/generators.ts` ou `node --import tsx examples/generators.ts`.
 

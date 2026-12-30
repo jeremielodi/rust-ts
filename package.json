@@ -21,6 +21,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "bench": "node bench/run.mjs",
+    "bench:generators": "node --import tsx bench/generators.mjs",
     "bench:http": "node bench/http/run.mjs"
   },
   "dependencies": {

@@ -18,6 +18,8 @@ import { genericList, methodSig } from "./generics.js";
 import { iterSource, rustPattern, type IterSource } from "./iteration.js";
 import { isDisposable } from "./dispose.js";
 import type { Out } from "./stmt.js";
+import { isStream } from "./streamTypes.js";
+import { checkExchangeLoop, isExchange } from "./sentValues.js";
 import { ITERATOR, discoverIterables, iterableRead, leavesEarly, takeGeneratorMethods, takeIterable } from "./iterables.js";
 import { UNKNOWN, renderType, type Ty } from "./types.js";
 
@@ -82,8 +84,12 @@ export function isIteratorNext(info: TypeInfo, name: string): boolean {
 }
 
 /** A value of an iterator class, read by for...of, a spread or Array.from. */
-export function iteratorSource(t: Ty, e: Expr, ctx: Ctx): IterSource | undefined {
+export function iteratorSource(t: Ty, e: Expr, ctx: Ctx, delegate = false): IterSource | undefined {
   if (t.name === "RustTsGenerator") return { kind: "iterator", collection: e, type: t, item: t.args[0]! };
+  if (isExchange(t)) {
+    if (!delegate) checkExchangeLoop(t, e);
+    return { kind: "iterator", collection: e, type: t, item: t.args[0]! };
+  }
   const info = ctx.types.get(t.name);
   if (!info || !iteratorInfos.has(info)) {
     const own = iterableRead(t, e, ctx);
@@ -97,14 +103,18 @@ export function iteratorMode(e: Expr, ctx: Ctx): ParamInfo["mode"] | undefined {
   return isIterator(inferType(e, ctx), ctx) ? "mut" : undefined;
 }
 
+export function hasMutableNext(t: Ty, ctx: Ctx): boolean {
+  return isStream(t) || isIterator(t, ctx);
+}
+
 /** A generator, or an object of an iterator class. */
 export function isIterator(t: Ty, ctx: Ctx): boolean {
   const info = ctx.types.get(t.name);
-  return t.name === "RustTsGenerator" || (!!info && iteratorInfos.has(info));
+  return t.name === "RustTsGenerator" || isExchange(t) || (!!info && iteratorInfos.has(info));
 }
 
 /** A loop that stops early ends a generator, and calls the return() of a class. */
-const closes = (t: Ty, ctx: Ctx): boolean => t.name === "RustTsGenerator" || !!ctx.types.get(t.name)?.methods.has("return");
+const closes = (t: Ty, ctx: Ctx): boolean => t.name === "RustTsGenerator" || isExchange(t) || !!ctx.types.get(t.name)?.methods.has("return");
 
 /**
  * The iterator, read in place when it is a variable or a field (`it.by_ref()`), or the new value.

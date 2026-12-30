@@ -158,6 +158,7 @@ export interface TemplateExpr {
 /** Inline callback or local closure. */
 export interface ArrowExpr extends Commented {
   kind: "ArrowExpr";
+  generatorExpression?: { name?: string; typeParams?: TypeParam[] };
   /** `async (req, res) => ...`: route handlers, and the top-level arrows. */
   async?: boolean;
   /** A top-level arrow that only a Rust function can hold: async, or with optional parameters. */
@@ -422,6 +423,7 @@ export interface ImportDecl extends Commented {
 }
 
 export interface Program {
+  hasGeneratorExpressions?: boolean;
   noStd?: boolean;
   namespaces?: { name: string; exported: boolean; pos: number; program: Program }[];
   imports?: ImportDecl[];

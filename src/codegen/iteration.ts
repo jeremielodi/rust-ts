@@ -1,7 +1,7 @@
 // Iteration and destructuring: what `for...of` / `Array.from` iterate (arrays, Set, Map, keys(),
 // values(), entries()), and the Rust patterns of `[a, b]` / `{ x, y }`.
 
-import { STREAM } from "./streamTypes.js";
+import { isStream } from "./streamTypes.js";
 import type { Binding, BindingPattern, Expr, ForOfStmt } from "../ast.js";
 import { fail, rustName, type Ctx, type VarInfo } from "./context.js";
 import { inferType } from "./expr.js";
@@ -22,7 +22,7 @@ export interface IterSource {
 }
 
 /** What `for (... of e)` iterates, or undefined if `e` is not iterable. */
-export function iterSource(e: Expr, ctx: Ctx): IterSource | undefined {
+export function iterSource(e: Expr, ctx: Ctx, delegate = false): IterSource | undefined {
   if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && !e.args.length &&
       ["keys", "values", "entries"].includes(e.callee.property)) {
     const collection = e.callee.object;
@@ -46,9 +46,9 @@ export function iterSource(e: Expr, ctx: Ctx): IterSource | undefined {
   // An iterator chain: xs.values().map(f) (lazyChains.ts).
   if (t.name === "Iterator") return { kind: "lazy", collection: e, type: t, item: a };
   // The values of an async generator, read by for await (asyncStreams.ts).
-  if (t.name === STREAM) return { kind: "stream", collection: e, type: t, item: a };
+  if (isStream(t)) return { kind: "stream", collection: e, type: t, item: a };
   // A class iterator: next() and [Symbol.iterator]() (classIterators.ts).
-  return iteratorSource(t, e, ctx) ?? receiverSource(t, e);
+  return iteratorSource(t, e, ctx, delegate) ?? receiverSource(t, e);
 }
 
 /** Iterating a Map or a Set makes the program use insertion-ordered collections (JS order). */

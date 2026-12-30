@@ -12,14 +12,21 @@ import { CompileError } from "./diagnostics.js";
 
 type Node = { kind?: string; [key: string]: unknown };
 /** A result variable, the `done` of a destructured result (with the name of its value), or another variable. */
-type Entry = { kind: "result" } | { kind: "done"; value: string } | { kind: "other" };
+type Entry = { kind: "result" } | { kind: "done"; value: string } | { kind: "value" } | { kind: "other" };
+// A generator with a final value keeps done separate from value. Remember
+// the projection until the receiver type is available in code generation.
+export const iteratorValues = new WeakSet<Expr>();
+const doneReceivers = new WeakSet<Expr>();
 type Env = Map<string, Entry>;
 
 const undefinedAt = (pos: number): Expr => ({ kind: "Identifier", name: "None", pos });
-const finished = (value: Expr, op: "===" | "!==", pos: number): Expr => ({ kind: "BinaryExpr", op, left: value, right: undefinedAt(pos), pos });
+const finished = (value: Expr, op: "===" | "!==", pos: number): Expr => {
+  doneReceivers.add(value);
+  return { kind: "BinaryExpr", op, left: value, right: undefinedAt(pos), pos };
+};
 
 const isNext = (e: Expr | undefined): boolean =>
-  e?.kind === "CallExpr" && !e.args.length && e.callee.kind === "MemberExpr" && e.callee.property === "next";
+  e?.kind === "CallExpr" && e.args.length <= 1 && e.callee.kind === "MemberExpr" && e.callee.property === "next";
 
 /** The program has another next() (a queue, a cursor): its results are read as they are declared. */
 function hasOtherNext(program: Program): boolean {
@@ -55,7 +62,7 @@ function destructured(s: LetDecl, p: BindingPattern, env: Env): LetDecl | undefi
   if (s.mutable) throw new CompileError("the parts of an iterator result are constants", s.pos, "const { value, done } = it.next();");
   const done = p.props.find(b => b.key === "done");
   const value = p.props.find(b => b.key === "value")?.name ?? done!.name + "_value";
-  env.set(value, { kind: "other" });
+  env.set(value, { kind: "value" });
   if (done) env.set(done.name, { kind: "done", value });
   const { pattern: _, ...rest } = s;
   return { ...rest, name: value };
@@ -89,7 +96,15 @@ function visit(n: Node, env: Env): Node {
       const e = n as unknown as Expr;
       const done = readDone(e, env, "===");
       if (done) return visit(done as unknown as Node, env);
-      if (e.kind === "MemberExpr" && e.property === "value" && isResult(e.object, env)) return visit(e.object as unknown as Node, env);
+      if (e.kind === "MemberExpr" && e.property === "value" && isResult(e.object, env)) {
+        iteratorValues.add(e.object);
+        return visit(e.object as unknown as Node, env);
+      }
+      if (e.kind === "Identifier" && !doneReceivers.has(e) && env.get(e.name)?.kind === "value") iteratorValues.add(e);
+      // A fresh next() cannot have been narrowed by a done check. Accessing
+      // a field on its missing value throws, just like an explicit value!.
+      if (e.kind === "MemberExpr" && !e.optional && e.object.kind === "MemberExpr" &&
+          e.object.property === "value" && isNext(e.object.object)) e.nonNull = true;
       return children(n, env);
     }
     case "CallExpr": {

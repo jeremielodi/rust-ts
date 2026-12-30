@@ -2185,7 +2185,19 @@ Output:
 
 *Node.js: same output.*
 
-A generator runs only when the loop asks for a value. `yield*` yields the values of another generator, asynchronous or not, or of a collection, and a generator may have type parameters. Leaving a loop early, or calling `it.return()`, runs the `finally` blocks of the generator. An error that comes from another function does not close an async generator. The value of a `yield` and the final value of `return v` are not supported.
+A generator runs only when the loop asks for a value. `yield*` yields the values of another generator, asynchronous or not, or of a collection, and a generator may have type parameters. Leaving a loop early, or calling `it.return()`, runs the `finally` blocks of the generator. When a call propagates an error out of nested async loops, the affected generators close from the inside out. A catch inside the loop keeps that loop open. `const x = yield v` reads the value given to `next(x)`: declare its type with `Generator<T, void, N>`, or `N | undefined` when `next()` may leave it out ([sentValues.ts](examples/sentValues.ts)). For `AsyncGenerator<T, void, N>`, start with `await it.next()`, then send each input with `await it.next(x)`. Use `N | undefined` for loops because `for await` supplies no input. With `yield* child()`, the first call to the child takes no argument. Subsequent calls forward each input until the child finishes. The input types must match, and the child must accept missing inputs if the parent does. An async generator can delegate to either kind of generator.
+
+A yield can appear inside an expression such as `(yield 1) + (yield 2)`. In `Generator<T, R, N>` and `AsyncGenerator<T, R, N>`, the first completed result has `done` set to true and carries the final value of type `R`. Later calls return an undefined value. Iteration only visits yielded values.
+
+Synchronous and asynchronous generator methods can update fields such as `this.n` directly. The receiver and its generators share the fields those methods write. Other fields are copied when the generator is created.
+
+An instance method such as `async *steps(): AsyncGenerator<int>` creates a stream immediately when you call `meter.steps()`. Advance it with `await it.next()` or a `for await` loop.
+
+Generator expressions support both `function*` and `async function*`. For example, `const once = function* (n: int): Generator<int> { yield n; };` creates a fresh iterator on each call. Local generator expressions can read enclosing parameters and constants. Annotate captured locals whose types cannot be inferred from literals. Writes to captured locals are unsupported.
+
+Use `for await (const [id, name] of pairs())` for tuples or arrays and `for await (let { label: text, count } of rows())` for records. Nested patterns and skipped array elements are supported. Each array index you read must exist.
+
+Call `static *` and `static async *` methods directly on the class. Inside a static generator, the compiler resolves `this.method()` against the declaring class. Using `this` as a standalone value is unsupported.
 
 ## 12. Standard APIs and Node.js compatibility
 

@@ -7,7 +7,7 @@
 import type { CallExpr, Expr, ThrowStmt, TryStmt } from "../ast.js";
 import { fail, type Ctx, type ErrorSite, type FnSig } from "./context.js";
 import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./expr.js";
-import { ERROR, STRING, type Ty } from "./types.js";
+import { ERROR, STRING, ty, type Ty } from "./types.js";
 
 /** Which functions throw and which return a Result, once the ownership pass recorded every site. */
 export function analyzeErrors(ctx: Ctx): void {
@@ -82,7 +82,18 @@ export function catches(node: object, ctx: Ctx): boolean {
 
 /** A `Result<T, RustTsError>` expression as the value T: the error goes to the try block or the caller. */
 export function propagate(result: string, node: object, ctx: Ctx): string {
-  if (destination(node, ctx) === "return") return result + "?";
+  const returning = destination(node, ctx) === "return";
+  const target = returning ? -1 : ctx.tryLabels.indexOf(tryLabel(node, ctx));
+  const closes = ctx.loops.filter(loop => loop.stream && loop.tries > target)
+    .reverse().map(loop => `${loop.stream}.close().await;`);
+  if (closes.length) {
+    const error = ctx.freshName("__error");
+    return `match ${result} {
+    Ok(value) => value,
+    Err(${error}) => { ${closes.join(" ")} ${raise(error, node, ctx)} }
+}`;
+  }
+  if (returning) return result + "?";
   const t = tryLabel(node, ctx);
   return `match ${result} {
     Ok(value) => value,
@@ -103,8 +114,25 @@ function raise(error: string, node: object, ctx: Ctx): string {
 
 /** A call to a function that returns a Result: its error goes on, or ends the program when nothing catches it. */
 export function callResult(code: string, e: CallExpr, sig: FnSig, ctx: Ctx): string {
-  if (!ctx.errors.results.has(sig)) return code;
+  if (sig.ret.generatorName || !ctx.errors.results.has(sig)) return code;
   return catches(e, ctx) ? propagate(code, e, ctx) : `${code}.unwrap_or_else(|error| error.uncaught())`;
+}
+
+export function fallibleGenerator(t: Ty, ctx: Ctx): boolean {
+  const sig = t.generatorName && ctx.fns.get(t.generatorName);
+  return !!sig && ctx.errors.results.has(sig);
+}
+
+/** Preserve the declared item type for source checks, adding Result only in Rust. */
+export function generatorOutput(t: Ty, ctx: Ctx): Ty {
+  return fallibleGenerator(t, ctx) ? { ...t, args: [ty("Result", t.args[0]!, ERROR), ...t.args.slice(1)] } : t;
+}
+
+/** Move an error out of the optional item, so exhaustion stays None. */
+export function generatorStep(code: string, node: object, t: Ty, ctx: Ctx): string {
+  if (!fallibleGenerator(t, ctx)) return code;
+  const result = code + ".transpose()";
+  return catches(node, ctx) ? propagate(result, node, ctx) : result + ".unwrap_or_else(|error| error.uncaught())";
 }
 
 /** `throw new Error(message)` and `throw e`. */

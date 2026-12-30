@@ -15,15 +15,17 @@
 
 import type { Comment, FnDecl, ForOfStmt, YieldStmt } from "../ast.js";
 import { fail, rustName, type Ctx, type FnSig } from "./context.js";
-import { checkFieldValue, emitOwned, inferType, usesName } from "./expr.js";
+import { checkFieldValue, emitExpr, emitOwned, inferType, rustStringLiteral, usesName } from "./expr.js";
+import { patternTypes, rustPattern } from "./iteration.js";
 import { declareParam, emitBody, Out } from "./stmt.js";
-import { closingGenerator, closingRuntime, isClosable, usesClosing } from "./generatorClose.js";
-import { leavesEarly } from "./iterables.js";
+import { closingGenerator, closingRuntime, hasInlineYield, isClosable, usesClosing } from "./generatorClose.js";
+import { acceptsInput, checkExchangeLoop, delegateInput, EXCHANGE, exchangeHead, exchangeRuntime, usesExchangeCoroutine } from "./sentValues.js";
 import { emitMachine, generatorRuntime } from "./generators.js";
+import { checkGeneratorCaptures } from "./generatorExpressions.js";
 import { beginBounds, boundSet, genericList } from "./generics.js";
-import { checkGeneratorReceiver } from "./iterables.js";
-import { STREAM } from "./streamTypes.js";
+import { ASYNC_EXCHANGE, isStream } from "./streamTypes.js";
 import { UNIT, isCopy, renderType } from "./types.js";
+import { fallibleGenerator, generatorOutput, generatorStep } from "./errors.js";
 
 const YIELDER = "rust_ts_yield";
 const HINT = "async function* name(): AsyncGenerator<T> { ... yield value; ... }";
@@ -39,24 +41,26 @@ export function ownGeneratorParams(fn: FnDecl, sig: FnSig | undefined): void {
 
 /** `async function* name(...): AsyncGenerator<T>` → a function that returns a RustTsStream<T>. */
 export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefined): string[] {
+  checkGeneratorCaptures(fn, ctx);
   if (fn.name === "main") fail("`main` cannot be a generator", fn.pos);
   const sig = ctx.fns.get(fn.name) ?? { params: [], ret: UNIT };
-  if (ctx.errors.results.has(sig))
-    fail(`the errors of the ${sig.ret.name === STREAM ? "async " : ""}generator \`${fn.name}\` reach a try/catch`, fn.pos, "catch them inside the generator");
-  checkGeneratorReceiver(fn, ctx);
+  const fallible = ctx.errors.results.has(sig);
   const out = new Out();
   out.comments(comments, { doc: true });
   const vis = fn.exported ? "pub " : "";
   ctx.currentRet = UNIT;
   ctx.currentFn = fn.name;
-  const sync = sig.ret.name === "RustTsGenerator";
+  const exchange = sig.ret.name === EXCHANGE || sig.ret.name === ASYNC_EXCHANGE;
+  const sync = sig.ret.name === EXCHANGE || sig.ret.name === "RustTsGenerator";
   ctx.inAsync = !sync;
   ctx.yieldTy = sig.ret.args[0];
+  ctx.forwardsInput = false;
   ctx.yielded = false;
   ctx.pushScope();
   const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx));
   const header = out.lines.length;
-  out.line(`${vis}fn ${rustName(fn.name)}(${params.join(", ")}) -> ${renderType(sig.ret, ctx.uses)} {`);
+  const output = generatorOutput(sig.ret, ctx);
+  out.line(`${vis}fn ${rustName(fn.name)}(${params.join(", ")}) -> ${renderType(output, ctx.uses)} {`);
   out.indent();
   if (fn.typeParams?.length) {
     // The body is a boxed future: it owns its values and may move to another thread.
@@ -67,7 +71,8 @@ export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefi
     });
   }
   const closable = isClosable(fn, ctx);
-  if (sync && !closable && !fn.typeParams?.length && emitMachine(fn, sig, ctx, out)) {
+  const completion = exchange && sig.ret.args[2];
+  if (sync && !fallible && !completion && !closable && !fn.typeParams?.length && !hasInlineYield(fn.body.body) && emitMachine(fn, sig, ctx, out)) {
     out.lines[header] = out.lines[header]!.replace(/\bmut /g, "");
     out.dedent();
     out.line("}");
@@ -76,12 +81,39 @@ export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefi
     ctx.yieldTy = undefined;
     return out.lines;
   }
+  const slot = ctx.freshName("__rust_ts_completion");
+  if (completion) {
+    const writer = ctx.freshName("__rust_ts_final");
+    out.line(`let ${slot} = std::sync::Arc::new(std::sync::Mutex::new(None));`);
+    out.line(`let ${writer} = ${slot}.clone();`);
+    ctx.generatorResult = { type: completion, slot: writer };
+  }
   const start = out.lines.length;
   out.line();
+  ctx.closingYield = closable;
+  if (fallible) {
+    ctx.resultMode = true;
+    ctx.yielded = true;
+    out.line("    let result: Result<(), crate::RustTsError> = async {");
+    out.indent();
+  }
   emitBody(fn.body, UNIT, fn.name, fn.pos, out, ctx, sig.params);
+  if (fallible) {
+    out.dedent();
+    out.line("    }.await;");
+    out.line(`    if let Err(error) = result { ${YIELDER}.send(Err(error)).await; }`);
+    ctx.resultMode = false;
+  }
+  ctx.closingYield = false;
+  ctx.generatorResult = undefined;
   // A generator that never yields gives no value: its closure ignores the yielder.
-  out.lines[start] = `    ${sync ? "RustTsGenerator" : "RustTsStream"}::${closable ? "closable" : sync ? "coroutine" : "new"}(move |${ctx.yielded ? YIELDER : "_"}| async move {`;
-  out.line("})");
+  const binding = completion ? "let mut generator = " : "";
+  out.lines[start] = `    ${binding}${exchange ? exchangeHead(fn, sig.ret, ctx) : ""}${sync ? "RustTsGenerator" : "RustTsStream"}::${closable ? "closable" : sync ? "coroutine" : "new"}(move |${ctx.yielded ? YIELDER : "_"}| async move {`;
+  if (completion) {
+    out.line("}));");
+    out.line(`generator.completion = Some(${slot});`);
+    out.line("generator");
+  } else out.line(exchange ? "}))" : "})");
   out.dedent();
   out.line("}");
   out.comments(fn.after);
@@ -97,7 +129,8 @@ export function emitYield(s: YieldStmt, ctx: Ctx): string {
   if (!item) return fail("yield is only allowed in an async generator", s.pos, HINT);
   checkFieldValue(s.value, item, "the yielded value", ctx);
   ctx.yielded = true;
-  return `${YIELDER}.send(${emitOwned(s.value, ctx, item)}).await`;
+  const value = emitOwned(s.value, ctx, item);
+  return `${YIELDER}.send(${ctx.resultMode ? "Ok(" + value + ")" : value}).await`;
 }
 
 /**
@@ -106,28 +139,81 @@ export function emitYield(s: YieldStmt, ctx: Ctx): string {
  */
 export function streamLoop(s: ForOfStmt, ctx: Ctx): { before: string; header: string; closes?: string } | undefined {
   const t = inferType(s.iterable, ctx);
-  if (!s.await) {
-    if (t.name === STREAM) fail("the values of an async generator arrive one by one", s.pos, "for await (const x of stream) { ... }");
+  if (s.delegate && acceptsInput(t)) {
+    if (isStream(t) && !ctx.inAsync) fail("yield* of an async generator requires an async generator", s.pos);
+    const { before, input } = delegateInput(t, s.iterable, ctx);
+    const child = ctx.freshName("__delegate");
+    const borrow = ["Identifier", "MemberExpr", "IndexExpr"].includes(s.iterable.kind);
+    const init = borrow ? "&mut " + emitExpr(s.iterable, ctx) : emitOwned(s.iterable, ctx);
+    const binding = rustName(s.name);
+    ctx.declare(s.name, { rustName: binding, ty: t.args[0]!, mutable: false });
+    return {
+      before: before + `let ${borrow ? "" : "mut "}${child} = ${init};`,
+      header: `while let Some(${binding}) = ${generatorStep(child + ".send(" + input + ")" + (isStream(t) ? ".await" : ""), s, t, ctx)}`,
+      ...(ctx.closing.used && { closes: child }),
+    };
+  }
+  const sync = !s.await && !isStream(t) && fallibleGenerator(t, ctx);
+  if (!s.await && !sync) {
+    if (isStream(t)) fail("the values of an async generator arrive one by one", s.pos, "for await (const x of stream) { ... }");
     return undefined;
   }
-  if (!ctx.inAsync) fail("for await requires an async function", s.pos, "async function main(): Promise<void> { ... }");
-  if (t.name !== STREAM) fail("for await iterates the values of an async generator", s.iterable.pos, HINT);
-  if (s.pattern) fail("a pattern in for await is not supported yet", s.pos, "for await (const x of stream) { const [a, b] = x; ... }");
+  if (!sync && !ctx.inAsync) fail("for await requires an async function", s.pos, "async function main(): Promise<void> { ... }");
+  if (!sync && !isStream(t)) fail("for await iterates the values of an async generator", s.iterable.pos, HINT);
+  checkExchangeLoop(t, s.iterable);
   const item = t.args[0]!;
-  const stream = ctx.freshName("__stream");
-  const before = `let mut ${stream} = ${emitOwned(s.iterable, ctx)};`;
-  const rn = rustName(s.name);
+  const bindings = s.pattern ? patternTypes(s.pattern, item, ctx) : [];
+  const stream = ctx.freshName("__stream", s.pattern ? bindings.map(([b]) => rustName(b.name)) : [rustName(s.name)]);
+  const before = sync ? `let ${stream} = &mut ${emitExpr(s.iterable, ctx)};\nlet mut ${stream} = crate::RustTsLoop::new(${stream});`
+    : `let mut ${stream} = ${emitOwned(s.iterable, ctx)};`;
   const body = s.body.kind === "Block" ? s.body : { kind: "Block" as const, body: [s.body], pos: s.pos };
-  const binding = !usesName(body, s.name) ? "_" : (ctx.mutated.has(s) ? "mut " : "") + rn;
-  ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable });
-  return { before, header: `while let Some(${binding}) = ${stream}.next().await`, ...(ctx.closing.used && leavesEarly(s.body) && { closes: stream }) };
+  let next = generatorStep(`${stream}.next()${sync ? "" : ".await"}`, s, t, ctx);
+  let binding: string;
+  if (!s.pattern) {
+    const rn = rustName(s.name);
+    binding = !usesName(body, s.name) ? "_" : (ctx.mutated.has(s) ? "mut " : "") + rn;
+    ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable });
+  } else {
+    // Each step owns its item. Move selected array elements out in index order.
+    const pattern = s.pattern.kind === "ArrayPattern"
+      ? { ...s.pattern, elems: s.pattern.elems.map(b => b && usesName(body, b.name) ? b : undefined) }
+      : { ...s.pattern, props: s.pattern.props.filter(b => usesName(body, b.name)) };
+    if (item.name === "Vec" || item.name === "serde_json::Value") {
+      const selected = new Set(pattern.kind === "ArrayPattern" ? pattern.elems : pattern.props);
+      const names = bindings.filter(([b]) => selected.has(b)).map(([b, ty]) => {
+        const rn = rustName(b.name);
+        ctx.declare(b.name, { rustName: rn, ty, mutable: s.mutable });
+        return (s.mutable && ctx.mutated.has(b) ? "mut " : "") + rn;
+      });
+      binding = names.length ? `(${names.join(", ")},)` : "_";
+      if (names.length && pattern.kind === "ArrayPattern") {
+        let offset = 0;
+        const reads = pattern.elems.flatMap((b, i) => {
+          if (!b) return [];
+          const skip = i - offset;
+          offset = i + 1;
+          return [`items.nth(${skip}).expect("missing array element ${i}")`];
+        });
+        next += `.map(|row| { let mut items = row.into_iter(); (${reads.join(", ")},) })`;
+      } else if (names.length && pattern.kind === "ObjectPattern") {
+        const reads = pattern.props.map(b => `row[${rustStringLiteral(b.key)}].clone()`);
+        next += `.map(|row| (${reads.join(", ")},))`;
+      }
+    } else {
+      const p = rustPattern(pattern, item, false, s.mutable, ctx);
+      for (const [b, v] of p.bindings) ctx.declare(b.name, v);
+      binding = p.code;
+    }
+  }
+  return { before, header: `while let Some(${binding}) = ${next}`, ...(!sync && ctx.closing.used && { closes: stream }) };
 }
 
 /** The runtime module: the stream of an async generator. */
 export function streamRuntime(rust: string): string | undefined {
-  const sync = /\bRustTsGenerator\b/.test(rust);
+  const sync = /\bRustTsGenerator\b/.test(rust) || usesExchangeCoroutine(rust);
+  const exchange = exchangeRuntime(rust);
   const closes = usesClosing(rust);
-  if (!closes && !/\bRustTsStream\b|RustTsGenerator::coroutine/.test(rust)) return sync ? generatorRuntime(false, rust) : undefined;
+  if (!closes && !/\bRustTs(?:Stream|AsyncExchange)\b|RustTsGenerator::coroutine/.test(rust)) return sync || exchange ? (sync ? generatorRuntime(false, rust) : "") + exchange : undefined;
   const code = `use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -203,6 +289,6 @@ impl Future for Handover {
         }
     }
 }`;
-  if (closes) return closingRuntime(code) + (sync ? closingGenerator(/\bRustTsLoop\b|\bRustTsClose\b/.test(rust)) : "");
-  return code + (sync ? generatorRuntime(true, rust) : "");
+  if (closes) return closingRuntime(code) + (sync ? closingGenerator(/\bRustTsLoop\b|\bRustTsClose\b/.test(rust)) : "") + exchange;
+  return code + (sync ? generatorRuntime(true, rust) : "") + exchange;
 }

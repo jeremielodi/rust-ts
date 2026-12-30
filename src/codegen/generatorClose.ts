@@ -9,7 +9,16 @@
 // send() gives true when the loop closes the generator. Without such a block, nothing would run:
 // the generator is dropped, and the code stays as it was.
 import type { FnDecl, Program, Stmt, YieldStmt } from "../ast.js";
-import type { Ctx } from "./context.js";
+import { forEachExpr, type Ctx } from "./context.js";
+import { RECEIVED } from "../sentValues.js";
+
+export function hasInlineYield(body: Stmt[]): boolean {
+  let found = false;
+  forEachExpr(body, e => {
+    if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && e.callee.name === RECEIVED && e.args.length) found = true;
+  });
+  return found;
+}
 
 /** One per compilation, shared by its modules. */
 export interface GeneratorClosing { used: boolean }
@@ -31,9 +40,9 @@ function yields(s: Stmt): YieldStmt[] {
   return (s.kind === "TryStmt" ? [s.block, s.handler].flatMap(b => b ? [b] : []) : children(s)).flatMap(yields);
 }
 
-const guarded = (s: Stmt): boolean => (s.kind === "TryStmt" && !!s.finalizer && yields(s).length > 0) || children(s).some(guarded);
+const guarded = (s: Stmt): boolean => (s.kind === "TryStmt" && !!s.finalizer && (yields(s).length > 0 || hasInlineYield([s]))) || children(s).some(guarded);
 /** `yield* other()`, or a loop that yields: closing it closes the other generator. */
-const delegates = (s: Stmt): boolean => (s.kind === "ForOfStmt" && yields(s).length > 0) || children(s).some(delegates);
+const delegates = (s: Stmt): boolean => (s.kind === "ForOfStmt" && (yields(s).length > 0 || hasInlineYield([s]))) || children(s).some(delegates);
 
 const generatorsOf = (program: Program): FnDecl[] => program.body.flatMap(s => s.kind === "FnDecl" && s.generator ? [s] : []);
 

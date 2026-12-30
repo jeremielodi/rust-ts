@@ -92,7 +92,8 @@ describe("operator bounds and closed generators", () => {
 
   it("keep the code of generators without a finally block", () => {
     const code = rust("function* a(): Generator<string> { const s = 'x'; yield s; }\nfor (const x of a()) { console.log(x); break; }");
-    expect(code).toContain("RustTsGenerator::coroutine(");
+    // Owned strings are fields of the state machine (generators.ts).
+    expect(code).toContain("GeneratorState { pc:");
     expect(code).not.toMatch(/closable|RustTsLoop/);
   });
 

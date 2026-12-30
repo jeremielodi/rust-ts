@@ -22,6 +22,7 @@ const declared = new WeakMap<ClassDecl, Access>();
 const accesses = new WeakMap<TypeInfo, Access>();
 /** The parameter that stands for `this` in the function made from a generator method. */
 const receivers = new WeakMap<FnDecl, string>();
+export const generatorMethods = new WeakMap<MethodDecl, string>();
 
 /** `this.items` or `this.a.b`. */
 function placeOfThis(e: Expr): boolean {
@@ -97,6 +98,14 @@ export function takeGeneratorMethods(program: Program): void {
       let reads = false;
       const node = m.body as Block;
       forEachExpr(node, e => {
+        if (m.isStatic) {
+          // A static call has no instance to capture. Resolve this.method()
+          // through the declaring class before lifting the generator body.
+          if (e.kind === "MemberExpr" && e.object.kind === "ThisExpr")
+            e.object = { kind: "Identifier", name: s.name, pos: e.object.pos };
+          if (e.kind === "ThisExpr") fail("a static generator can only use `this` to access a static member", e.pos);
+          return;
+        }
         if (e.kind === "MemberExpr" && e.object.kind === "ThisExpr") e.delegated = true;
         if (e.kind !== "ThisExpr") return;
         reads = true;
@@ -104,11 +113,12 @@ export function takeGeneratorMethods(program: Program): void {
         id.kind = "Identifier";
         id.name = self;
       });
-      const typeParams = [...s.typeParams ?? [], ...m.typeParams ?? []];
+      const typeParams = [...(m.isStatic ? [] : s.typeParams ?? []), ...m.typeParams ?? []];
       const type: TypeRef = { kind: "TypeRef", name: s.name, args: (s.typeParams ?? []).map(p => ({ kind: "TypeRef", name: p.name, args: [], pos: m.pos })), pos: m.pos };
       const fn: FnDecl = { kind: "FnDecl", name, generator: true, exported: false, pos: m.pos, returnType: m.returnType,
         ...(typeParams.length && { typeParams }), params: [...(reads ? [{ name: self, type, pos: m.pos }] : []), ...m.params], body: node };
       if (reads) receivers.set(fn, self);
+      generatorMethods.set(m, name);
       program.body.splice(program.body.indexOf(s) + 1, 0, fn);
       m.generator = undefined;
       m.body = { kind: "Block", pos: m.pos, body: [{ kind: "ReturnStmt", pos: m.pos, value: { kind: "CallExpr", pos: m.pos,
@@ -118,11 +128,21 @@ export function takeGeneratorMethods(program: Program): void {
   }
 }
 
-/** A generator method works on a copy: a change of `this` would be lost. */
-export function checkGeneratorReceiver(fn: FnDecl, ctx: Ctx): void {
-  const self = receivers.get(fn);
-  const param = self ? ctx.fns.get(fn.name)?.params.find(p => p.name === self) : undefined;
-  if (param && ctx.mutated.has(param)) fail("a generator method cannot modify `this`", fn.pos, "write an iterator class: next() modifies its fields");
+/** Cloning the receiver must preserve the identity of fields written by the generator. */
+export function shareGeneratorFields(program: Program, ctx: Ctx): void {
+  for (const fn of program.body) {
+    if (fn.kind !== "FnDecl") continue;
+    const self = receivers.get(fn);
+    const param = self && ctx.fns.get(fn.name)?.params.find(p => p.name === self);
+    if (!param || !ctx.mutated.has(param)) continue;
+    const info = ctx.types.get(param.ty.name)!;
+    forEachExpr(fn.body, e => {
+      if (e.kind !== "MemberExpr" || !ctx.writes.has(e) || e.object.kind !== "Identifier" || e.object.name !== self) return;
+      const field = info.fields.get(e.property);
+      if (!field) fail("a generator must modify receiver fields directly", e.pos);
+      field.generatorShared = true;
+    });
+  }
 }
 
 /** After the declarations: the access of each class that is iterated. */

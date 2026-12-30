@@ -21,6 +21,7 @@ import { patternLinker } from "./patternConstants.js";
 import { armName, isStructuredArm, listArms, structuredArms, type ArmLowering } from "./matchArms.js";
 import { nonNullTarget } from "./nonNull.js";
 import { ASYNC_DISPOSE, disposeAfter, splitDeclarations } from "./declarations.js";
+import { RECEIVED, splitYield } from "./sentValues.js";
 import { generatorReturnType, shortGenerator, yieldStatement } from "./asyncGenerators.js";
 
 export function parse(source: string, file = "input.ts", deferPatterns = false): Program {
@@ -80,8 +81,6 @@ function fail(node: O.Span, message: string, hint?: string): never {
 }
 
 function unsupported(node: O.Span & { type: string }): never {
-  // `const x = yield v;`: a yield gives no value back (asyncGenerators.ts).
-  if (node.type === "YieldExpression") fail(node, "yield is a statement in rust-ts: it gives no value back", "yield value;");
   fail(node, "TypeScript syntax not supported by rust-ts: " + node.type);
 }
 
@@ -298,11 +297,7 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
   patterns?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
   if (n.typeParameters && n.type === "ArrowFunctionExpression")
     fail(n, "declare type parameters on a function, class or method");
-  // Async arrows and methods are checked by the code generator: only route handlers and methods may be async.
-  // `async function*` declarations are async generators (asyncStreams.ts).
-  if ("async" in n && n.generator && n.type !== "FunctionDeclaration")
-    fail(n, n.async ? "async generators are function declarations for now" : "generators must be function declarations",
-      "async function* name(): AsyncGenerator<T> { ... yield value; ... }");
+  // An async generator produces a stream immediately, just like its declaration.
   if ("async" in n && !n.generator && n.async && n.type !== "FunctionDeclaration" && !allowAsync)
     fail(n, "async methods, async callbacks and generators are not supported yet");
   const seen = new Set<string>();
@@ -338,6 +333,7 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
 }
 
 class Lowering {
+  private hasGeneratorExpressions = false;
   private comments: SourceComments;
   private initializers = new Map<number, LetDecl>();
   private constant?: ReturnType<typeof patternLinker>;
@@ -450,6 +446,7 @@ class Lowering {
       } else if (s.type !== "EmptyStatement") body.push(this.statement(s));
     }
     const program: Program = { kind: "Program", body, ...(imports.length && { imports }),
+      ...(this.hasGeneratorExpressions && { hasGeneratorExpressions: true }),
       ...(namespaces.length && { namespaces }), ...(reexports.length && { reexports }),
       endComments: this.comments.take(this.source.length) };
     if (localExports.length)
@@ -632,6 +629,8 @@ class Lowering {
       case "ExpressionStatement":
         // `yield value;` in an async generator (asyncStreams.ts).
         if (s.expression.type === "YieldExpression") return yieldStatement(s.expression, e => this.expr(e));
+        // if (test) x = yield v: two statements (sentValues.ts).
+        if (splitYield(s).length > 1) return this.block({ type: "BlockStatement", body: [s], start: s.start, end: s.end } as unknown as O.FunctionBody);
         return { kind: "ExprStmt", expr: this.expr(s.expression), pos };
       case "IfStatement": return { kind: "IfStmt", test: this.expr(s.test), then: this.statement(s.consequent),
         else: s.alternate ? this.statement(s.alternate) : undefined, pos };
@@ -832,8 +831,8 @@ class Lowering {
         if (isAsync && m.kind === "constructor") fail(m, "a constructor cannot be async");
         // The return type of [Symbol.iterator]() (`this`, or the iterator) is the class itself.
         // `*walk(): Generator<T>`: a generator method (codegen/iterables.ts).
-        const generator = "generator" in fn && fn.generator && !isAsync;
-        if (generator && (m.static || abstract || !("body" in fn) || !fn.body)) fail(m, "a generator method must be an instance method of a class");
+        const generator = "generator" in fn && fn.generator;
+        if (generator && (abstract || !("body" in fn) || !fn.body)) fail(m, "a generator method requires a body");
         const own = iterator && (!fn.returnType || fn.returnType.typeAnnotation.type === "TSThisType" || !generator && !iteratorType(fn.returnType));
         const sig = signature({ ...fn, ...(own && { returnType: null }), ...(generator && { generator: false }) } as typeof fn, e => this.expr(e), isAsync);
         if (generator) sig.returnType = generatorReturnType(fn as O.Function, sig.returnType);
@@ -842,7 +841,7 @@ class Lowering {
         if (dispose && (m.static || isAsync || fn.typeParameters || sig.params.length || sig.returnType || isPrivate))
           fail(m, "[Symbol.dispose]() must be a public synchronous instance method without parameters returning void");
         // async list(req, res): Promise<void> → returns void; the code generator checks its use.
-        if (isAsync && sig.returnType) {
+        if (isAsync && !generator && sig.returnType) {
           const t = sig.returnType;
           if (t.kind !== "TypeRef" || t.name !== "Promise" || t.args.length !== 1) fail(m, "an async method returns a Promise<T>");
           sig.returnType = returnType(t.args[0]);
@@ -856,7 +855,8 @@ class Lowering {
             fail(m, "a derived constructor must start with super() without arguments");
           body = { ...body, body: body.body.slice(1) };
         }
-        const method: MethodDecl = { name, ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && { async: true }), ...(generator && { generator: true }),
+        // Calling an async generator creates a stream immediately. Only advancing it awaits.
+        const method: MethodDecl = { name, ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && !generator && { async: true }), ...(generator && { generator: true }),
           body: body ? this.block(body, true) : undefined, comments, pos };
         if (m.type === "MethodDefinition" && !method.body) fail(m, "method body expected");
         if (m.kind === "constructor") {
@@ -1075,6 +1075,10 @@ class Lowering {
   private expr(n: O.Expression): Expr {
     const pos = n.start;
     switch (n.type) {
+      case "YieldExpression": {
+        if (n.delegate || !n.argument) fail(n, "a yield expression requires a value and cannot delegate");
+        return { kind: "CallExpr", callee: { kind: "Identifier", name: RECEIVED, pos }, args: [this.expr(n.argument)], pos };
+      }
       case "AwaitExpression": {
         // await new Promise(r => setTimeout(r, ms)): a wait (promises.ts).
         const delay = n.argument.type === "NewExpression" ? sleepDelay(n.argument) : undefined;
@@ -1194,6 +1198,13 @@ class Lowering {
           fail(n, "a wait must be awaited", "await new Promise(resolve => setTimeout(resolve, ms)); in an async function");
         return { kind: "NewExpr", className, args: this.arguments(n.arguments), pos,
           ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) };
+      }
+      case "FunctionExpression": {
+        if (!n.generator || !n.body) return unsupported(n);
+        this.hasGeneratorExpressions = true;
+        const sig = signature(n, e => this.expr(e));
+        return { kind: "ArrowExpr", generatorExpression: { name: n.id?.name, ...generics(n.typeParameters) },
+          params: sig.params, returnType: generatorReturnType(n, sig.returnType), body: this.block(n.body, true), pos };
       }
       case "ArrowFunctionExpression": return this.arrow(n);
       case "ConditionalExpression":

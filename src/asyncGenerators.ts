@@ -17,7 +17,7 @@ function fail(node: O.Span, message: string, hint?: string): never {
 export function generatorReturnType(n: O.Function, t: TypeNode | undefined): TypeNode {
   if (!n.async) {
     if (t?.kind === "TypeRef" && ["Iterator", "Iterable"].includes(t.name) && t.args.length === 1) return { ...t, name: "Generator" };
-    if (t?.kind !== "TypeRef" || !["Generator", "IterableIterator"].includes(t.name) || t.args.length !== 1)
+    if (t?.kind !== "TypeRef" || !["Generator", "IterableIterator"].includes(t.name) || (t.args.length !== 1 && !(t.name === "Generator" && [2, 3].includes(t.args.length))))
       fail(n, "a generator requires an explicit Generator<T> return type", "function* values(): Generator<int> { yield 1; }");
     return t;
   }

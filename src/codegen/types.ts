@@ -10,12 +10,16 @@ import { satisfies } from "./closedTraits.js";
 import { lentType } from "./lending.js";
 import { isSyncName, renderSyncType, resolveSyncType } from "./syncTypes.js";
 import { isSharedName, renderSharedType, resolveSharedType } from "./sharedTypes.js";
-import { isStreamName, resolveStreamType } from "./streamTypes.js";
+import { exchangeType, isStreamName, resolveStreamType } from "./streamTypes.js";
 import { INDEX_TYPE } from "../parser.js";
 import { SQL_VALUE } from "../sqlUnion.js";
 
 /** Structured Rust type: `i32`, `String`, `Vec<i32>`, `Option<String>`, `Point`, `()`, `_` (unknown). */
 export interface Ty {
+  /** A generator body starts on iteration. Its call only constructs the iterator. */
+  generatorName?: string;
+  /** Generator<T, void, N | undefined>: next() may leave out the value (sentValues.ts). */
+  sentOptional?: boolean;
   typedBytes?: boolean;
   /** `new ArrayBuffer(n)`: bytes that are read through a view. */
   buffer?: boolean;
@@ -107,6 +111,7 @@ export const isKnown = (t: Ty) => t.name !== "_";
 
 /** Types printable with `{}`; the others (struct, Vec, Option...) use `{:?}`. */
 export function isDisplay(t: Ty): boolean {
+  if (t.name === "RustTsOutput") return t.args.every(isDisplay);
   return isNumeric(t) || !!t.enum || ["bool", "char", "String", "str", "_", ERROR.name].includes(t.name);
 }
 
@@ -262,6 +267,11 @@ export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
     return ty("Option", resolveType(args[0]!, userTypes));
   }
   if ((name === "Generator" || name === "IterableIterator") && !userTypes.has(name)) {
+    // Generator<T, void, N>: next(value) gives an N to the generator (sentValues.ts).
+    if (name === "Generator" && (args.length === 2 || args.length === 3)) {
+      const [item, result, sent] = args.map(a => resolveType(a, userTypes));
+      return exchangeType("RustTsExchange", item!, result!, sent);
+    }
     if (args.length !== 1) throw new CompileError("a generator takes one item type", pos);
     return ty("RustTsGenerator", resolveType(args[0]!, userTypes));
   }
