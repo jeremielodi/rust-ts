@@ -1,6 +1,6 @@
 # rust-ts — Language Handbook and Reference
 
-**Edition of December 28, 2026 — rust-ts 0.0.1, compiler revision `07e826e`**
+**Edition of December 30, 2026 — rust-ts 0.0.1, compiler revision `ca18c55`**
 
 rust-ts compiles valid TypeScript, extended with a few Rust-inspired functions and types, to readable Rust, and then to a native executable. You write no `&`, lifetime, `trait` or `impl`: the compiler infers ownership and borrowing. It is not a JavaScript engine. Values have static types, there is no garbage collector, and a construct without a Rust translation is refused at compile time.
 
@@ -164,12 +164,17 @@ console.log(price * (total as double));
 Generated Rust:
 
 ```rust
+mod rust_ts {
+    pub mod double;
+}
+use rust_ts::double::rust_ts_double;
+
 fn main() {
     let total = 7;
     println!("{}", total / 2); // integer division
-    println!("{}", (total as f64) / 2.0); // real division
+    println!("{}", crate::rust_ts_double((total as f64) / 2.0)); // real division
     let price: f64 = 19.99;
-    println!("{}", price * (total as f64));
+    println!("{}", crate::rust_ts_double(price * (total as f64)));
 }
 ```
 
@@ -199,8 +204,10 @@ Generated Rust:
 
 ```rust
 mod rust_ts {
+    pub mod double;
     pub mod number;
 }
+use rust_ts::double::rust_ts_double;
 use rust_ts::number::{rust_ts_number, rust_ts_parse_float, rust_ts_parse_int};
 
 fn main() {
@@ -216,7 +223,7 @@ fn main() {
         }
     };
     println!("{low} {} {}", checked.is_err(), parsed.unwrap());
-    println!("{} {} {}", crate::rust_ts_number("12.5"), crate::rust_ts_parse_float("12px"), crate::rust_ts_parse_int("42 items", 0));
+    println!("{} {} {}", crate::rust_ts_double(crate::rust_ts_number("12.5")), crate::rust_ts_double(crate::rust_ts_parse_float("12px")), crate::rust_ts_double(crate::rust_ts_parse_int("42 items", 0)));
 }
 ```
 
@@ -1116,6 +1123,11 @@ for (const shape of shapes) console.log(shape.area());
 <summary>Generated Rust</summary>
 
 ```rust
+mod rust_ts {
+    pub mod double;
+}
+use rust_ts::double::rust_ts_double;
+
 trait Shape {
     fn area(&self) -> f64;
 }
@@ -1155,7 +1167,7 @@ impl Shape for Circle {
 fn main() {
     let shapes: Vec<Box<dyn Shape>> = vec![Box::new(Square::new(2.5)), Box::new(Circle::new(1.5))];
     for shape in shapes.iter().map(Box::as_ref) {
-        println!("{}", shape.area());
+        println!("{}", crate::rust_ts_double(shape.area()));
     }
 }
 ```
@@ -2267,7 +2279,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | C ABI | `@extern("C")` on declared or exported functions, optional `@link("name")` on imports, numeric and raw pointer signatures. Imported calls require a documented unsafe block. Build standalone, declaration-only modules with `--cdylib` or `--staticlib`. | [cInterop.ts](examples/cInterop.ts) |
 | Raw pointers | Native standalone `unsafe(() => { ... })` with an immediately preceding `// SAFETY:` explanation. Named arrays support `ptrOf` and `mutPtrOf`. Use `nullPtr<T>()`, `nullMutPtr<T>()`, `isNull()`, element offsets and Copy reads or writes. Numeric `transmute` requires equal fixed widths. | [rawPointers.ts](examples/rawPointers.ts) |
 | Chosen derives | JSDoc `@derive(Eq, Hash, Ord, ...)` on data interfaces, classes, enums and unions, with the standard traits. Derive macros of `rust:serde`, `rust:thiserror` and `rust:clap` are imported by name, with `@serde(rename_all = "...")`, `@error("...")` and `@command(name = "...")`. | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts) |
-| Compile-time functions | JSDoc `@const` on a function gives a `const fn`. Module constants that call it are computed by rustc, fixed arrays included, and a `throw` it reaches stops the build. Numbers, booleans, enums, `FixedArray` and plain objects of them only. | [compileTime.ts](examples/compileTime.ts) |
+| Compile-time functions | JSDoc `@const` on a function gives a `const fn`. Module constants that call it are computed by rustc, fixed arrays included, and a `throw` it reaches stops the build. Numbers, booleans, enums, texts, `FixedArray` and plain objects of them only. `@const` on a local constant does the same inside a function. | [compileTime.ts](examples/compileTime.ts), [compileTimeTexts.ts](examples/compileTimeTexts.ts) |
 | Native layout | JSDoc `@repr("C")`, integer enum representations, `@packed` for Copy fields and `@align(n)`. Native-only `sizeOf<T>()` and `alignOf<T>()`. Local `new MaybeUninit<T>()` requires one write and one consuming read in a binding or return in the same straight-line block. | [memoryLayout.ts](examples/memoryLayout.ts) |
 | Binary packets | `Uint8Array`, `ArrayBuffer` and `DataView` slices over the original buffer, kept in a variable or passed to a function. Signed and unsigned 8/16/32-bit integers and 32/64-bit floats in either byte order | [binaryData.ts](examples/binaryData.ts) |
 | JSON | `JSON.parse` into a declared type or `JsonValue`, `res.json` | [config.ts](examples/cli/config.ts) |
@@ -2307,10 +2319,12 @@ use std::sync::LazyLock;
 
 mod rust_ts {
     pub mod math;
+    pub mod double;
     pub mod date;
     pub mod regex;
 }
 use rust_ts::math::rust_ts_math_round;
+use rust_ts::double::rust_ts_double;
 use rust_ts::date::RustTsDate;
 use rust_ts::regex::RustTsRegExp;
 
@@ -2329,7 +2343,7 @@ fn main() {
     let day_ms: f64 = 24.0 * 3600.0 * 1000.0;
     let day = crate::RustTsDate::parse("2026-12-28T10:00:00Z");
     let next = crate::RustTsDate::from_time(day.get_time() + day_ms);
-    println!("{} {} {}", pages(41, 20), vec![4, 8, 2].iter().copied().max().expect("Math.max of an empty array"), crate::rust_ts_math_round(19.996 * 100.0) / 100.0);
+    println!("{} {} {}", pages(41, 20), vec![4, 8, 2].iter().copied().max().expect("Math.max of an empty array"), crate::rust_ts_double(crate::rust_ts_math_round(19.996 * 100.0) / 100.0));
     println!("{} {}", next.to_iso_string(), french_date("2026-12-28"));
 }
 ```
@@ -2477,7 +2491,7 @@ async fn get_users_id(Path(id): Path<String>) -> ExpressResponse {
     let users = &*users_guard;
     let mut res = ExpressResponse::new();
     let Some(user) = users.iter().find(|&u| {
-        format!("{}", u.id) == id
+        u.id.to_string() == id
     }).cloned() else {
         res.status(404).json(&serde_json::json!({ "error": "Not found" }));
         return res;
@@ -2702,9 +2716,14 @@ console.log(delay.asMillis(), delay.asSecsF64(), Uuid.nil().isNil());
 Generated Rust:
 
 ```rust
+mod rust_ts {
+    pub mod double;
+}
+use rust_ts::double::rust_ts_double;
+
 fn main() {
     let delay: std::time::Duration = std::time::Duration::from_millis(1250);
-    println!("{} {} {}", delay.as_millis(), delay.as_secs_f64(), ::uuid::Uuid::nil().is_nil());
+    println!("{} {} {}", delay.as_millis(), crate::rust_ts_double(delay.as_secs_f64()), ::uuid::Uuid::nil().is_nil());
 }
 ```
 
@@ -2813,7 +2832,7 @@ fn main() {
     for handle in handles {
         total += handle.join().unwrap();
     }
-    println!("{total} {}", *done.lock().unwrap());
+    println!("{total} {}", { let snapshot = *done.lock().unwrap(); snapshot });
 }
 ```
 
@@ -3009,6 +3028,11 @@ console.log(m.x, m.y);
 <summary>Generated Rust</summary>
 
 ```rust
+mod rust_ts {
+    pub mod double;
+}
+use rust_ts::double::rust_ts_double;
+
 struct Vec2 {
     x: f64,
     y: f64,
@@ -3048,7 +3072,7 @@ fn middle(a: &Vec2, b: &Vec2) -> Vec2 {
 
 fn main() {
     let m = middle(&Vec2::new(0.0, 1.0), &Vec2::new(3.0, 4.0));
-    println!("{} {}", m.x, m.y);
+    println!("{} {}", crate::rust_ts_double(m.x), crate::rust_ts_double(m.y));
 }
 ```
 </details>
@@ -3707,7 +3731,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Arrays and strings | `localeCompare`, `normalize`, `forEach` on a `Map` |
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
-| Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, derive macros of other crates, `macro_rules!` |
+| Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, Cargo features of an imported derive crate, `break` or an export in a function with any number of arguments, other uses of `macro_rules!` |
 | Systems programming | BigInt views, escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |
 
 The [roadmap](next_steps.md) follows each of these points.
@@ -3718,7 +3742,9 @@ The [roadmap](next_steps.md) follows each of these points.
 |---|---|---|
 | Integers and conversions | [3](#3-types-and-arithmetic) | [integers.ts](examples/integers.ts), [conversions.ts](examples/conversions.ts), [quantities.ts](examples/quantities.ts) |
 | Closures, top-level arrows | [4](#4-functions-and-control-flow) | [iterators.ts](examples/iterators.ts), [arrowFunctions.ts](examples/arrowFunctions.ts) |
-| Views and borrowed returns | [5](#5-ownership-borrowing-and-mutation) | [views.ts](examples/views.ts), [borrowedReturns.ts](examples/borrowedReturns.ts) |
+| Views and borrowed returns | [5](#5-ownership-borrowing-and-mutation) | [views.ts](examples/views.ts), [borrowedReturns.ts](examples/borrowedReturns.ts), [lentParts.ts](examples/lentParts.ts) |
+| Changes through another name | [5](#5-ownership-borrowing-and-mutation) | [writtenReturns.ts](examples/writtenReturns.ts), [changedElements.ts](examples/changedElements.ts) |
+| Any number of arguments | [5](#5-ownership-borrowing-and-mutation) | [variadics.ts](examples/variadics.ts) |
 | Array methods, spreads | [6](#6-arrays-and-collections) | [arrayMethods.ts](examples/arrayMethods.ts), [arraySpread.ts](examples/arraySpread.ts) |
 | String methods | [3](#3-types-and-arithmetic) | [textMethods.ts](examples/textMethods.ts) |
 | Lazy iterators | [6](#6-arrays-and-collections) | [lazyIterators.ts](examples/lazyIterators.ts) |
@@ -3734,6 +3760,6 @@ The [roadmap](next_steps.md) follows each of these points.
 | Threads, channels | [15](#15-native-rust-integration) | [threads.ts](examples/threads.ts), [channels.ts](examples/channels.ts) |
 | Resources | [16](#16-resource-management) | [dispose.ts](examples/dispose.ts) |
 | Operators, iterators, generators | [17](#17-advanced-abstractions) | [operators.ts](examples/operators.ts), [classIterators.ts](examples/classIterators.ts), [generators.ts](examples/generators.ts), [iterables.ts](examples/iterables.ts) |
-| Traits | [17](#17-advanced-abstractions) | [defaultMethods.ts](examples/defaultMethods.ts), [anyStore.ts](examples/anyStore.ts), [anyRepo.ts](examples/anyRepo.ts), [blankets.ts](examples/blankets.ts), [associatedBounds.ts](examples/associatedBounds.ts), [projections.ts](examples/projections.ts), [lending.ts](examples/lending.ts), [kinds.ts](examples/kinds.ts) |
-| Derives, compile-time functions | [12](#12-standard-apis-and-nodejs-compatibility) | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts), [compileTime.ts](examples/compileTime.ts) |
+| Traits | [17](#17-advanced-abstractions) | [defaultMethods.ts](examples/defaultMethods.ts), [anyStore.ts](examples/anyStore.ts), [anyRepo.ts](examples/anyRepo.ts), [blankets.ts](examples/blankets.ts), [associatedBounds.ts](examples/associatedBounds.ts), [projections.ts](examples/projections.ts), [lending.ts](examples/lending.ts), [kinds.ts](examples/kinds.ts), [genericImpls.ts](examples/genericImpls.ts) |
+| Derives, compile-time functions | [12](#12-standard-apis-and-nodejs-compatibility) | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts), [crateDerives.ts](examples/crateDerives.ts), [compileTime.ts](examples/compileTime.ts), [compileTimeTexts.ts](examples/compileTimeTexts.ts) |
 | Contracts, WebAssembly | [18](#18-contracts-tests-and-webassembly) | [contracts.ts](examples/contracts.ts), [wasm.ts](examples/wasm.ts) |

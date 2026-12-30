@@ -1143,7 +1143,7 @@ async fn get_editor() -> ExpressResponse {
 - Chaque middleware devient une fonction qui renvoie `true` là où il appelle `next()` et `false` là où il s'arrête. Le handler les appelle dans l'ordre et renvoie la réponse dès que l'un d'eux s'arrête. Une fabrique devient une seule fonction, ses paramètres en premier. Une flèche écrite sur place devient une fonction nommée d'après le handler (`get_guest_middleware`). `req` et `res` ne sont passés qu'aux middleware qui les utilisent, en `&` ou `&mut` selon qu'ils les modifient.
 - `next()` s'écrit à la fin du middleware, ou `return next();` n'importe où. `return;`, `return res.status(403).json(...)` ou la fin du middleware arrêtent la requête. Pour transmettre une erreur, utilisez `return next(error);` ou terminez le bloc par `next(error);`.
 - Les champs de la requête se déclarent avec l'augmentation standard d'Express (`declare global { namespace Express { interface Request { ... } } }`), tous optionnels, une seule fois dans le programme : dans le fichier de l'application ou dans un module importé (voir [Middleware dans des modules](#middleware-dans-des-modules)). Elle devient la struct `ExpressRequest`, créée vide pour chaque requête. Les middleware et les handlers lisent et modifient ces champs (`req.user = ...`, `req.user!.id`). `x!.champ` devient `x.as_ref().expect(...)`, qui s'arrête comme le `TypeError` de Node.js quand la valeur manque (Node.js répond alors 500, le serveur natif ferme la connexion).
-- Un middleware n'utilise pas encore les variables partagées, `req.params`, `req.body` ni les en-têtes de la requête (étape P1c).
+- Un middleware lit les en-têtes et le chemin de la requête. Il n'utilise pas encore les variables partagées, `req.params` ni `req.body`.
 
 Voir [middleware.ts](examples/http/middleware.ts), comparé à Node.js par `tests/middleware.test.ts`.
 
@@ -1917,7 +1917,7 @@ fn loud_email(contacts: &Vec<Contact>, name: &str) -> String {
 - `T | undefined` devient `Option<T>`, pour une variable, un paramètre, un champ ou un type de retour. Là où une `Option` est attendue, une valeur devient `Some(valeur)` et `undefined` (ou `return;`) devient `None`, y compris dans un ternaire (`flag ? "yes" : undefined`) et dans un champ facultatif. Un paramètre `x: T | undefined` se passe par valeur, comme `x?: T`.
 - `x === undefined` et `x !== undefined` deviennent `x.is_none()` et `x.is_some()`. Comparer à `undefined` une valeur qui n’est pas optionnelle est refusé.
 - Comme TypeScript, un test rétrécit le type d’une variable locale : dans `if (x !== undefined) { ... }` (aussi en `else if`), `x` est la valeur elle-même (`if let Some(x) = x`), et après `if (x === undefined) { return ...; }` elle l’est dans la suite du bloc (`let Some(x) = x else { ... };`). Le bloc doit sortir (`return`, `throw`, `break` ou `continue`). Une variable modifiée n’est pas rétrécie.
-- `T | null`, les unions plus larges (`string | int | undefined`) et la véracité d’une valeur optionnelle (`if (x)`, `x || ""`) ne sont pas encore pris en charge : utilise `x !== undefined` et `x ?? défaut`.
+- `T | null` et les unions plus larges (`string | int | undefined`) ne sont pas encore pris en charge.
 
 Voir [optional.ts](examples/optional.ts), comparé à Node.js par `tests/optional.test.ts`.
 
@@ -2796,7 +2796,7 @@ Dans [conversions.ts](examples/conversions.ts), `"é🌍!".length` vaut 4 unité
 
 - `split(séparateur, limite)` accepte un séparateur texte et une limite facultative. Il conserve les champs vides.
 - `slice(début, fin)` utilise des indices UTF-16, accepte les indices négatifs et exclut la borne de fin. `"é🌍!".slice(1, -1)` renvoie `"🌍"`.
-- `startsWith(texte)`, `endsWith(texte)` et `includes(texte)` deviennent `starts_with`, `ends_with` et `contains`. L’argument de position n’est pas encore pris en charge.
+- `startsWith(texte)`, `endsWith(texte)` et `includes(texte)` deviennent `starts_with`, `ends_with` et `contains`. L’argument de position est accepté : `texte.startsWith("ca", 2)`.
 - `charAt(i)` renvoie une unité UTF-16 ou une chaîne vide hors limites. Quand `charAt`, `slice` ou `split("")` isolent la moitié d’une paire de substituts, Rust la remplace par `�`. Utilise `chars()` pour conserver chaque valeur scalaire entière.
 
 ## Boucles et tableaux
