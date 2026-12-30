@@ -69,6 +69,9 @@ export function emitCollectionNew(e: NewExpr, ctx: Ctx, expected?: Ty): string {
   const values = !borrowed ? emitOwned(init, ctx, items)
     : wrap(init, ctx, ATOM) + (isCopy(items.args[0] ?? UNKNOWN) ? ".iter().copied()" : ".iter().cloned()");
   if (borrowed) requireBound(items, "Clone", ctx);
+  // Rust does not see through the tuples and the arrays of a literal that `Box<Circle>` is a `Box<dyn Shape>`.
+  if (init.kind === "ArrayExpr" && containsTrait(items))
+    return `{ let entries: ${renderType(items, ctx.uses)} = ${values}; entries.into_iter().collect::<${name}<${isMap ? "_, _" : "_"}>>() }`;
   // An iterator collected into a Vec (`xs.map(...)`) is collected directly into the collection.
   const iter = /\.collect::<Vec<_>>\(\)$/.test(values) ? values.replace(/\.collect::<Vec<_>>\(\)$/, "") : values + ".into_iter()";
   return `${iter}.collect::<${name}<${isMap ? "_, _" : "_"}>>()`;

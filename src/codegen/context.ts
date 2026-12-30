@@ -215,6 +215,8 @@ export interface VarInfo {
   outer?: VarInfo;
   using?: boolean;
   sliceView?: boolean;
+  /** A reference to a boxed interface, `&Box<dyn Shape>`: a module constant (moduleConstants.ts). */
+  boxRef?: boolean;
   /** An optional field read as a variable (narrowing.ts): its code, a recursive link, a value to copy. */
   place?: { code: string; boxed: boolean; clone: boolean };
   mode?: ParamInfo["mode"];

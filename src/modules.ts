@@ -22,6 +22,7 @@ import { applyComments } from "./codegen/comments.js";
 import { Ctx, fail, rustName } from "./codegen/context.js";
 import { generate, prepare } from "./codegen/stmt.js";
 import { usesTimers } from "./codegen/timers.js";
+import { shareInterfaces } from "./codegen/sharedInterfaces.js";
 import { discoverExportedImplReturns, importReturnedInterfaces } from "./codegen/exportedImpl.js";
 import { nameClosedTraits, writeClosedTraits } from "./codegen/closedTraits.js";
 import { reconcileTraits } from "./codegen/traitModules.js";
@@ -492,6 +493,7 @@ export function compileModules(source: string, file: string, program: Program, e
   if (application) application.moduleNames = new Map([...units].map(([path, unit]) => [path, unit.name]));
   if (!application && !sharedModules) discoverExportedImplReturns(emission.filter(unit => !unit.twin), root);
   importReturnedInterfaces(emission);
+  shareInterfaces(emission.filter(unit => !unit.twin));
   reconcileTraits(emission.filter(unit => !unit.twin));
   // Traverse value imports independently: a type-only edge must neither run a
   // module nor move it ahead of its first value import.

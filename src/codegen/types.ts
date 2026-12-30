@@ -394,7 +394,7 @@ export function renderType(t: Ty, uses?: Set<string>): string {
   if (t.name === "$Ptr" || t.name === "$MutPtr")
     return (t.name === "$Ptr" ? "*const " : "*mut ") + renderType(t.args[0]!, uses);
   if (t.name === "Fn") {
-    const args = t.args.slice(0, -1).map(a => a.lentArg ? "&" + renderType(a, uses) : isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : "&" + renderType(a, uses));
+    const args = t.args.slice(0, -1).map(a => a.lentArg ? "&" + renderType(a, uses) : isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : lentValue(a, uses));
     return "impl Fn(" + args.join(", ") + ") -> " + renderType(t.args.at(-1)!, uses);
   }
   const applied = renderApply(t, uses);
@@ -433,6 +433,9 @@ export function isCopy(t: Ty): boolean {
   return !!t.enum || isNumeric(t) || ["bool", "()", "_", TIMER.name, DATE.name, DURATION.name, UUID.name].includes(t.name) ||
     (["Option", "Result", "Tuple"].includes(t.name) && t.args.every(isCopy));
 }
+
+/** The argument of a callback: `&User`, and `&dyn Shape` for a value of an interface. */
+export const lentValue = (t: Ty, uses?: Set<string>): string => "&" + (t.trait && !t.closed ? "dyn " + traitPath(t, uses) : renderType(t, uses));
 
 /** A `Box<dyn Trait>`, lent with as_ref(): the enum of closedTraits.ts is lent as any value. */
 export const isBoxed = (t: Ty): boolean => !!t.trait && !t.closed;

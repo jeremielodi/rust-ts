@@ -78,6 +78,8 @@ import { writeClassClauses, writeTraitClauses } from "./operatorClasses.js";
 import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
 import { implArg } from "./implArgs.js";
+import { selfViewMethods, supertraits } from "./selfViews.js";
+import { givesBox } from "./boxedArgs.js";
 import { narrowedLoop, unionLoop } from "./loopNarrowing.js";
 import { declareRestStructs, isRestStruct } from "./restStructs.js";
 import { isOptionalCall } from "./optionalChain.js";
@@ -1854,9 +1856,10 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
     fail(`the elements of a ${source.kind === "keys" ? "Map's keys" : "Set"} cannot be modified`, s.pos, "copy the element: let y = x; then modify y");
   if (byMut) mutableSource();
   const pattern = !used ? "_" : (local && mutated ? "mut " : "") + rn;
-  const adapter = copy ? ".copied()" : local ? ".cloned()" : isBoxed(item) ? (byMut ? ".map(Box::as_mut)" : ".map(Box::as_ref)")
+  const box = !byMut && givesBox([s.body], s.name, item, ctx);
+  const adapter = copy ? ".copied()" : local ? ".cloned()" : box ? "" : isBoxed(item) ? (byMut ? ".map(Box::as_mut)" : ".map(Box::as_ref)")
     : item.name === "String" ? ".map(String::as_str)" : "";
-  ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable, mode: local ? undefined : byMut ? "mut" : "ref" });
+  ctx.declare(s.name, { rustName: rn, ty: item, mutable: s.mutable, mode: local ? undefined : byMut ? "mut" : "ref", ...(box && { boxRef: true }) });
   return `for ${pattern} in ${recv}.${byMut ? method + "_mut" : method}()${adapter}`;
 }
 
@@ -2362,7 +2365,7 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
   if (info?.isTrait) {
     enterGenerics(s.typeParams, ctx);
     const params = s.typeParams?.filter(p => !p.associated);
-    out.line((s.exported ? "pub " : "") + "trait " + s.name + genericList(params, true) + " {");
+    out.line((s.exported ? "pub " : "") + "trait " + s.name + genericList(params, true) + supertraits(info) + " {");
     out.indent();
     const projected = s.typeParams?.map(p => {
       if (!p.associated) return ty(p.name);
@@ -2377,6 +2380,8 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
     ctx.currentClass = info;
     for (const m of s.methods) emitMethod(m, info, false, out, ctx, receiver && methodSig(receiver, m.name, ctx));
     ctx.currentClass = undefined;
+    const own = { ...ty(s.name, ...projected ?? []), ...(s.typeParams?.some(p => p.associated) && { associated: s.typeParams.map(p => p.associated ? p.name : undefined) }) };
+    selfViewMethods(info, own, false, ctx.uses).forEach(line => out.line(line));
     leaveGenerics(s.typeParams, ctx);
     out.comments(s.endComments, { blankLines: false });
     out.dedent();
@@ -2449,6 +2454,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
     for (const m of s.methods) {
       if (trait.methods.has(m.name)) emitMethod(m, info, false, out, ctx);
     }
+    selfViewMethods(trait, impl, true, ctx.uses).forEach(line => out.line(line));
     out.dedent();
     out.line("}");
   }

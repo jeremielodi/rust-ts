@@ -6,6 +6,7 @@ import { CompileError } from "./diagnostics.js";
 import { allocator, counter } from "./allocations.js";
 import { embeddedProgram, emitEmbedded } from "./embedded.js";
 import { basename } from "node:path";
+import { shareInterfaces } from "./codegen/sharedInterfaces.js";
 import { compileModules } from "./modules.js";
 import { inlineRuntime, linkRuntime, runtimeFiles } from "./runtimeModules.js";
 import { requireApplication } from "./codegen/expressMiddleware.js";
@@ -47,6 +48,7 @@ export function compileProject(source: string, file?: string,
   const testCount = program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
   requireApplication(program);
   const ctx = prepare(program);
+  shareInterfaces([{ program, ctx }]);
   ctx.countingAllocator = heap === counter;
   ctx.plainDoubles = !!embedded;
   let rust = generate(program, { file: file && basename(file), library: options.cLibrary || !!embedded }, ctx);

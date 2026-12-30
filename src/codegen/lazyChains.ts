@@ -22,6 +22,7 @@ import { ATOM, arrayArrow, callbackScope, callbackType, emitAssign, emitExpr, em
 import { requireBound } from "./generics.js";
 import { writesTo } from "./unions.js";
 import { BOOL, I32, UNIT, UNKNOWN, containsTrait, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, ty, type Ty } from "./types.js";
+import { declareBoxes, keepsBox } from "./boxedArgs.js";
 
 /** The type rust-ts gives to a lazy iterator (never written in Rust: chains are consumed where they are built). */
 export const ITERATOR = "Iterator";
@@ -194,7 +195,7 @@ function checkLazy(chain: Chain, bodies: Stmt[], ctx: Ctx): void {
  * The closure parameter of one element, and the lines that bind it as callbacks expect it:
  * a Copy value, or a borrow (`&T`, then `&str` for a String). `viaRef`: the closure receives `&element` (filter, find).
  */
-function elementParam(arrow: ArrowExpr, at: number, el: Element, viaRef: boolean, lines: string[]): string {
+function elementParam(arrow: ArrowExpr, at: number, el: Element, viaRef: boolean, lines: string[], ctx: Ctx): string {
   const p = arrow.params[at], index = arrow.params[at + 1];
   const name = p && usesName(arrow.body, p.name) ? rustName(p.name) : undefined;
   const i = index && usesName(arrow.body, index.name) ? rustName(index.name) : undefined;
@@ -207,7 +208,7 @@ function elementParam(arrow: ArrowExpr, at: number, el: Element, viaRef: boolean
     x = viaRef && i ? "ref " + name : name;
     if (!viaRef) lines.push(`let ${name} = &${name};`);
   }
-  if (name && !copy && (isString(el.item) || isBoxed(el.item))) lines.push(`let ${name} = ${name}.${el.item.trait ? "as_ref" : "as_str"}();`);
+  if (name && !copy && (isString(el.item) || (isBoxed(el.item) && !keepsBox(arrow, p!.name, el.item, ctx)))) lines.push(`let ${name} = ${name}.${el.item.trait ? "as_ref" : "as_str"}();`);
   if (!index) return x;
   const pair = `(${i ?? "_"}, ${x})`;
   return viaRef ? "&" + pair : pair;
@@ -227,10 +228,13 @@ function closure(arrow: ArrowExpr, el: Element, viaRef: boolean, ctx: Ctx, outpu
   const at = acc ? 1 : 0;
   const lines: string[] = [];
   applyComments(lines, arrow.comments);
-  const param = elementParam(arrow, at, el, viaRef, lines);
+  const param = elementParam(arrow, at, el, viaRef, lines, ctx);
+  const item = arrow.params[at]?.name;
+  const box = item && keepsBox(arrow, item, el.item, ctx) ? [item] : [];
   const accName = acc && arrow.params[0] ? rustName(arrow.params[0].name) : "_";
   const types = acc ? [acc, el.item, I32] : [el.item, I32];
   callbackScope(arrow, types, ctx, () => {
+    declareBoxes(box, ctx);
     if (acc && arrow.params[0]) ctx.lookup(arrow.params[0].name)!.mode = "owned";
     const body = arrow.body;
     if (body.kind === "Block") lines.push(...ctx.emitArmBlock!(body, output ?? UNIT));

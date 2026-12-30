@@ -95,7 +95,9 @@ import { textMethodSig } from "./textMethods.js";
 import { openFields, presentFirst, splitTernary } from "./narrowing.js";
 import { emitSqlValue } from "./sqlValues.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
-import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isBoxed, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+import { selfView } from "./selfViews.js";
+import { declareBoxes, keepsBox } from "./boxedArgs.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -1442,7 +1444,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
       const plain = (t: Ty): string => renderType({ ...t, args: t.args.map(x => x.lentArg ? { ...x, lentArg: false } : x) });
       if (plain(actual) !== plain(p.ty)) fail("incompatible callback signature", a.pos);
       const lends = (t: Ty, declared: Ty | undefined, i: number): boolean => !!t.args[i]!.lentArg ||
-        (!!declared && (isCopy(declared.args[i]!) !== isCopy(t.args[i]!) || isString(declared.args[i]!) !== isString(t.args[i]!)));
+        (!!declared && (isCopy(declared.args[i]!) !== isCopy(t.args[i]!) || isString(declared.args[i]!) !== isString(t.args[i]!) || isBoxed(declared.args[i]!) !== isBoxed(t.args[i]!)));
       // A function that takes an i32, where the callback receives a `&A`.
       if (p.ty.args.slice(0, -1).some((_, i) => lends(p.ty, p.genericFn, i) !== lends(actual, undefined, i))) {
         const params = p.ty.args.slice(0, -1).map((_, i) => ({ name: "arg" + i, type: undefined, pos: a.pos }));
@@ -1481,7 +1483,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
       // show(big ? new Circle(1) : new Square(2)): each branch is boxed.
       if (a.kind === "ConditionalExpr" && !p.ty.closed && !isBoxed(actual))
         return `{ let value: ${renderType(p.ty, ctx.uses)} = ${emitOwned(a, ctx, p.ty)}; value }${p.mode === "mut" ? ".as_mut()" : ".as_ref()"}`;
-      if (isBoxed(actual) && mode !== "ref" && mode !== "mut")
+      if (isBoxed(actual) && !p.ty.lentArg && ((mode !== "ref" && mode !== "mut") || (a.kind === "Identifier" && varOf(a, ctx)?.boxRef)))
         return code + (p.mode === "mut" ? ".as_mut()" : ".as_ref()");
     }
     checkFixed(a, p.ty, ctx);
@@ -1489,7 +1491,8 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
     if (p.mode === "ref" && widens(inferType(a, ctx), p.ty)) return `&${code}.to_vec()`;
     // A view of an array where the function takes `&Vec<T>`.
     if (a.kind === "Identifier" && varOf(a, ctx)?.sliceView && p.mode === "ref") return `&${code}.to_vec()`;
-    if (mode === "ref" || mode === "mut" || a.kind === "ThisExpr") return code;
+    if (a.kind === "ThisExpr") return selfView(p, ctx) ?? code;
+    if (mode === "ref" || mode === "mut") return code;
     return (p.mode === "mut" ? "&mut " : "&") + code;
   }).join(", ");
 }
@@ -2144,7 +2147,7 @@ export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?
   const types = sig ? sig.params.map(p => p.ty) : arrow.params.map(p =>
     p.type ? resolveType(p.type, ctx.types) : fail("annotate the closure parameter " + p.name, p.pos));
   const result = sig?.ret ?? callbackType(arrow, types, ctx, true);
-  const views: string[] = [];
+  const views: string[] = [], boxes: string[] = [];
   const params = types.map((t, i) => {
     const p = arrow.params[i];
     const name = p && usesName(arrow.body, p.name) ? rustName(p.name) : "_";
@@ -2154,11 +2157,19 @@ export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?
       if (name !== "_") views.push(`let ${name} = ${name}.as_str();`);
       return name + ": &String";
     }
-    return name + ": " + (isCopy(t) ? renderType(t) : isString(t) ? "&str" : "&" + renderType(t));
+    // (item: T) => ... where T is an interface: the callback receives the box, and reads its value.
+    if (isBoxed(t) && (t.lentArg || (generic && !generic.trait))) {
+      if (p && keepsBox(arrow, p.name, t, ctx)) boxes.push(p.name);
+      else if (name !== "_") views.push(`let ${name} = ${name}.as_ref();`);
+      return name + ": &" + renderType(t, ctx.uses);
+    }
+    return name + ": " + (isCopy(t) ? renderType(t) : isString(t) ? "&str" : lentValue(t, ctx.uses));
   });
-  const body = callbackScope(arrow, types, ctx, () => arrow.body.kind === "Block"
-    ? "{\n" + indent(ctx.emitArmBlock!(arrow.body, result).join("\n")) + "\n}"
-    : arrow.body.kind === "AssignExpr" ? emitAssign(arrow.body, ctx) : emitOwned(arrow.body, ctx, result));
+  const body = callbackScope(arrow, types, ctx, () => {
+    declareBoxes(boxes, ctx);
+    return arrow.body.kind === "Block" ? "{\n" + indent(ctx.emitArmBlock!(arrow.body, result).join("\n")) + "\n}"
+      : arrow.body.kind === "AssignExpr" ? emitAssign(arrow.body, ctx) : emitOwned(arrow.body, ctx, result);
+  });
   if (views.length) return `|${params.join(", ")}| {\n${indent([...views, body].join("\n"))}\n}`;
   return "|" + params.join(", ") + "| " + body;
 }
@@ -2337,9 +2348,10 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
   const lines: string[] = [];
   applyComments(lines, arrow.comments);
   if (indexed) lines.push(`let ${index} = ${index} as i32;`);
+  const boxes = arrow.params.filter(p => keepsBox(arrow, p.name, item, ctx)).map(p => rustName(p.name));
   const element = (n: string) => {
     if (n === "_") return n;
-    if (isString(item) || isBoxed(item)) lines.push(`let ${n} = ${n}.${item.trait ? "as_ref" : "as_str"}();`);
+    if (isString(item) || (isBoxed(item) && !boxes.includes(n))) lines.push(`let ${n} = ${n}.${item.trait ? "as_ref" : "as_str"}();`);
     return isCopy(item) ? "&" + n : n;
   };
   const x = element(names[reduce ? 1 : 0] ?? "_");
@@ -2348,6 +2360,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
     : reduce ? (names[0] ?? "_") + ", " + pair : method === "find" ? "&" + pair : pair;
   let directOrder = false;
   callbackScope(arrow, types, ctx, () => {
+    declareBoxes(arrow.params.map(p => p.name).filter(n => boxes.includes(rustName(n))), ctx);
     if (reduce && arrow.params[0]) ctx.lookup(arrow.params[0].name)!.mode = "owned";
     const body = arrow.body;
     // Only the sign of the final difference matters. Subtracting two valid
@@ -2417,9 +2430,11 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
   applyComments(lines, arg.comments);
   if (i) lines.push(`let ${i} = ${i} as i32;`);
   const copy = isCopy(item);
-  if (x !== "_" && (isBoxed(item) || isString(item)))
+  const box = !!first && keepsBox(arg, first.name, item, ctx);
+  if (x !== "_" && !box && (isBoxed(item) || isString(item)))
     lines.push(`let ${x} = ${x}.${item.trait ? "as_ref" : "as_str"}();`);
   const body = callbackScope(arg, [item, I32], ctx, () => {
+    if (box) declareBoxes([first!.name], ctx);
     if (arg.body.kind === "Block") return ctx.emitArmBlock!(arg.body, output).join("\n");
     return emitOwned(arg.body, ctx, output);
   });

@@ -1139,6 +1139,8 @@ Values of different classes are stored as `Box<dyn Shape>`. A private function t
 
 A parameter `s: Shape` of a private function is `s: &impl Shape` when each call gives a known class, and `s: &dyn Shape` otherwise ([directCalls](examples/directCalls/main.ts)). Nothing is written in the source.
 
+A module constant can hold an interface value (`const DEFAULT = choose(true);`). Its trait is then declared `trait Greeter: Send + Sync`, because Rust shares a static between threads. A generic class cannot stand behind such a constant: the compiler reports it. `this` can be given to an interface parameter, also in a method of an abstract class ([interfaceConstants.ts](examples/interfaceConstants.ts)).
+
 Rust has no `dyn` version of an interface with a generic method (`read<T>(...)`), a callback parameter, or a parameter of such an interface. Its values become an enum of the classes that the program converts to it, and every method works ([anyStore.ts](examples/anyStore.ts)):
 
 | TypeScript | Rust |

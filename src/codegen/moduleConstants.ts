@@ -23,7 +23,7 @@ type ImportBinding = ImportDecl["bindings"][number];
 import { fail, forEachExpr, rustName, type Ctx, type TypeInfo } from "./context.js";
 import { emitOwned, inferType, rustStringLiteral } from "./expr.js";
 import { imported, type Out } from "./stmt.js";
-import { isCopy, isKnown, isNumeric, isString, renderType, resolveType, type Ty } from "./types.js";
+import { isBoxed, isCopy, isKnown, isNumeric, isString, renderType, resolveType, type Ty } from "./types.js";
 import { isLiteralArithmetic } from "./numbers.js";
 import { regexConstant } from "./regex.js";
 import { readAtCompileTime } from "./constantText.js";
@@ -211,7 +211,7 @@ function withConstants<T>(ctx: Ctx, emit: () => T, only?: Set<string>, inPlace =
     for (const c of registry(ctx).values()) {
       if (only && !only.has(c.name)) continue;
       // A Rust const reads the other one by its path: no reference comes before it.
-      ctx.declare(c.name, { rustName: inPlace ? c.path : rustName(c.name), ty: c.ty, mutable: false, ...(!isCopy(c.ty) && { mode: "ref" as const }) });
+      ctx.declare(c.name, { rustName: inPlace ? c.path : rustName(c.name), ty: c.ty, mutable: false, ...(!isCopy(c.ty) && { mode: "ref" as const }), ...(isBoxed(c.ty) && { boxRef: true }) });
     }
     return emit();
   } finally {
@@ -233,7 +233,7 @@ function alias(c: ModuleConstant, ctx?: Ctx): string {
 }
 
 function declareAlias(c: ModuleConstant, ctx: Ctx): void {
-  ctx.declare(c.name, { rustName: rustName(c.name), ty: c.ty, mutable: false, ...(!isCopy(c.ty) && { mode: "ref" as const }) });
+  ctx.declare(c.name, { rustName: rustName(c.name), ty: c.ty, mutable: false, ...(!isCopy(c.ty) && { mode: "ref" as const }), ...(isBoxed(c.ty) && { boxRef: true }) });
 }
 
 /**

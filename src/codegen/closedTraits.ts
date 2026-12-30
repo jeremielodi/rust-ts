@@ -167,7 +167,7 @@ export function lentCallback(t: Ty, declared: Ty | undefined): Ty {
   const last = t.args.length - 1;
   return { ...t, args: t.args.map((a, i) => {
     const d = declared.args[i];
-    return i < last && d && ((isCopy(a) && !isCopy(d)) || (isString(a) && !isString(d))) ? { ...a, lentArg: true } : a;
+    return i < last && d && ((isCopy(a) && !isCopy(d)) || (isString(a) && !isString(d)) || (a.trait && !a.closed && !d.trait)) ? { ...a, lentArg: true } : a;
   }) };
 }
 

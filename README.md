@@ -3550,6 +3550,8 @@ La fonction garde `Box<dyn Shape>` dès qu’un seul de ses résultats est rang�
 
 Les arguments suivent la même idée. Une fonction privée `function show(s: Shape)` reçoit `s: &impl Shape` quand chaque appel donne une classe connue : les méthodes sont appelées directement. Elle garde `s: &dyn Shape` si un appel donne une valeur déjà rangée comme `Shape` (un élément de `Shape[]`, un champ), ou si la fonction est exportée, asynchrone ou utilisée comme valeur. Voir [directCalls](examples/directCalls/main.ts).
 
+Une constante de module peut contenir une interface : `const DEFAULT = choose(true);`. Les fonctions la lisent, donc le trait devient `trait Greeter: Send + Sync`. Seule limite : une classe générique ne peut pas se trouver derrière cette interface, et rust-ts le signale. Tu peux aussi donner `this` à une fonction qui attend une interface, ou écrire une fonction locale `(a: Account) => ...`. Voir [interfaceConstants.ts](examples/interfaceConstants.ts).
+
 Lance [returnedShapes.ts](examples/returnedShapes.ts) avec `rust-ts run examples/returnedShapes.ts`.
 
 ### Interfaces avec une méthode générique (`enum AnyStore`)
