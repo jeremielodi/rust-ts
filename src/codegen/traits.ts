@@ -1,3 +1,4 @@
+import { keepsAlike } from "./storedFunctions.js";
 import type { Program } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { isCopy, renderType, ty, type Ty } from "./types.js";
@@ -85,6 +86,7 @@ export function unifyTraits(ctx: Ctx): boolean {
         }
         spec.params.forEach((p, i) => {
           const q = impl.params[i]!;
+          if (keepsAlike(p, q)) changed = true;
           if (p.mode === q.mode) return;
           p.mode = q.mode = p.mode === "mut" || q.mode === "mut" ? "mut" : "owned";
           changed = true;

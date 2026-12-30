@@ -45,6 +45,8 @@ export interface Ty {
   kindBody?: Ty;
   /** A kind parameter: its Rust path, `M::F`. */
   path?: string;
+  /** A function kept in a field or a collection, `Box<dyn Fn(..)>` (storedFunctions.ts). */
+  stored?: boolean;
   /** User enum: `Copy`, `Eq`, `Hash`, printable through a generated `Display`. */
   enum?: boolean;
 }
@@ -137,7 +139,18 @@ type UserTypes = ReadonlyMap<string, {
   kindPath?: string;
 }>;
 
+export const holdsFunction = (t: Ty): boolean => t.name === "Fn" || t.args.some(holdsFunction);
+/** The type of a place that keeps the value: its functions are boxed. */
+export const asStored = (t: Ty): Ty => !holdsFunction(t) ? t : { ...t, args: t.args.map(asStored), ...(t.name === "Fn" && { stored: true }) };
+
+/** The functions inside a collection are boxed; a parameter or a result of a function type is not. */
 export function resolveType(node: TypeNode, userTypes: UserTypes): Ty {
+  const t = resolveWritten(node, userTypes);
+  if (!t.args.some(holdsFunction)) return t;
+  return { ...t, args: t.args.map(a => t.name === "Option" && a.name === "Fn" ? { ...a, args: a.args.map(asStored) } : asStored(a)) };
+}
+
+function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
   // (string | int | undefined)[]: SQL parameters of several types (sqlUnion.ts).
   const sqlArray = node.kind === "ArrayType" ? node.elem : node.kind === "TypeRef" && node.name === "Array" && node.args.length === 1 ? node.args[0] : undefined;
   if (sqlArray?.kind === "TypeRef" && sqlArray.name === SQL_VALUE) return ty("Vec", PG_VALUE);
@@ -395,7 +408,9 @@ export function renderType(t: Ty, uses?: Set<string>): string {
     return (t.name === "$Ptr" ? "*const " : "*mut ") + renderType(t.args[0]!, uses);
   if (t.name === "Fn") {
     const args = t.args.slice(0, -1).map(a => a.lentArg ? "&" + renderType(a, uses) : isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : lentValue(a, uses));
-    return "impl Fn(" + args.join(", ") + ") -> " + renderType(t.args.at(-1)!, uses);
+    const ret = t.args.at(-1)!;
+    if (t.stored) return `Box<dyn Fn(${args.join(", ")})${ret.name === "()" ? "" : " -> " + renderType(ret, uses)}>`;
+    return "impl Fn(" + args.join(", ") + ") -> " + renderType(ret, uses);
   }
   const applied = renderApply(t, uses);
   if (applied) return applied;
@@ -444,5 +459,5 @@ export const isBoxed = (t: Ty): boolean => !!t.trait && !t.closed;
 
 export function containsTrait(t: Ty): boolean {
   // The enum of a closed interface can be copied when its classes can (closedTraits.ts).
-  return (!!t.trait && !t.closed) || !!t.impl || t.args.some(containsTrait);
+  return (!!t.trait && !t.closed) || !!t.impl || !!t.stored || t.args.some(containsTrait);
 }

@@ -105,7 +105,7 @@ export function timerVariable(s: LetDecl, ctx: Ctx): string | undefined {
 }
 
 /** The local variables a callback reads from outside, with their information. */
-function captures(arrow: ArrowExpr, ctx: Ctx, handle: string | undefined): [string, VarInfo][] {
+export function captures(arrow: ArrowExpr, ctx: Ctx, handle: string | undefined, functions = false): [string, VarInfo][] {
   const inner = new Set<string>(arrow.params.map(p => p.name));
   const body: Stmt[] = arrow.body.kind === "Block" ? arrow.body.body : [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }];
   forEachStmt(body, s => { if (s.kind === "LetDecl") inner.add(s.name); });
@@ -114,7 +114,7 @@ function captures(arrow: ArrowExpr, ctx: Ctx, handle: string | undefined): [stri
   forEachExpr(body, e => { if (e.kind === "Identifier" && !inner.has(e.name) && e.name !== handle) names.add(e.name); });
   return [...names].flatMap((name): [string, VarInfo][] => {
     const v = ctx.lookup(name);
-    return v && v.ty.name !== "Fn" ? [[name, v]] : [];
+    return v && (functions || v.ty.name !== "Fn") ? [[name, v]] : [];
   });
 }
 

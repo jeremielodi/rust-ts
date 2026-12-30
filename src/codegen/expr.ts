@@ -102,7 +102,8 @@ import { textMethodSig } from "./textMethods.js";
 import { openFields, presentFirst, splitTernary } from "./narrowing.js";
 import { emitSqlValue } from "./sqlValues.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
-import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+import { checkStored, lendFilter, emitStored, emitStoredCall, refuseFunctionCopy, storedCallSig } from "./storedFunctions.js";
+import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
 
@@ -240,7 +241,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     }
     case "ArrayExpr":
       if (hasSpread(e)) return arraySpreadType(e, ctx);
-      return ty("Vec", e.items[0] ? inferType(e.items[0].value, ctx) : UNKNOWN);
+      return ty("Vec", e.items[0] ? asStored(inferType(e.items[0].value, ctx)) : UNKNOWN);
     case "SpreadExpr": return UNKNOWN; // Only arrays and calls accept it (arraySpread.ts).
     case "OptionalExpr": return optionalChainType(e, ctx); // u?.name (optionalChain.ts)
     case "RegexExpr": return REGEXP;
@@ -597,6 +598,8 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
     if (expected.closed && !actual.trait) return `${closedVariant(actual, expected, e.pos, ctx)}(${emitOwned(e, ctx)})`;
     if (!actual.trait && !expected.closed) return "Box::new(" + emitOwned(e, ctx) + ")";
   }
+  const boxed = expected && emitStored(e, expected, ctx);
+  if (boxed) return boxed;
   if (expected) checkFixed(e, expected, ctx);
   const lent = e.kind === "CallExpr" && ctx.readInPlace.has(e) && !!borrowOf(e, ctx);
   const code = lent ? borrowedCallCode(e, emitExpr(e, ctx, expected), ctx, true) : emitExpr(e, ctx, expected);
@@ -608,6 +611,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (isCopy(actual)) return code;
   function cloneValue(): string {
     refuseDisposableClone(actual, e.pos, ctx);
+    refuseFunctionCopy(actual, e.pos, ctx);
     requireBound(actual, "Clone", ctx);
     // A parameter `&impl Store` is not the enum.
     const borrowedStore = !!actual.closed && e.kind === "Identifier" && !!varOf(e, ctx)?.decl && "ty" in varOf(e, ctx)!.decl!;
@@ -883,7 +887,7 @@ export function checkFieldValue(value: Expr, expected: Ty, label: string, ctx: C
       ctx.unbound(value.callee.name) && ["Some", "Ok", "Err"].includes(value.callee.name) && actual.name === expected.name) {
     return checkFieldValue(value.args[0], innerOf(expected, value.callee.name === "Err" ? 1 : 0), label, ctx);
   }
-  if (widens(actual, expected)) return;
+  if (widens(actual, expected) || checkStored(value, actual, expected, label, ctx)) return;
   if (actual.name !== expected.name || (fullyKnown(actual) && renderType(actual) !== renderType(expected)))
     fail(`mismatched types for ${label}: expected ${renderType(expected)}, found ${renderType(actual)}`, value.pos);
 }
@@ -1145,6 +1149,7 @@ function generatorField(place: string, write: boolean): string {
 }
 
 function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
+  if (e.property === "length") lendFilter(e.object, ctx);
   const constant = integerConstant(e, ctx);
   if (constant) return constant.code;
   if (isSharedValue(e, ctx)) return emitSharedValue(e, ctx);
@@ -1321,6 +1326,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
+  const stored = !target && storedCallSig(e, ctx);
+  if (stored) return stored;
   if (target) return target.sig && instantiate(target.sig, target.sig.typeParams, e, ctx, inferType).sig;
   if (c.kind === "Identifier") {
     if (!ctx.unbound(c.name)) return;
@@ -1460,6 +1467,10 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
       checkFieldValue(a, p.input, p.name, ctx);
       return "Some(" + emitOwned(a, ctx, p.input) + ")";
     }
+    if (p.ty.name === "Fn" && p.ty.stored) {
+      checkFieldValue(a, p.ty, p.name, ctx);
+      return emitOwned(a, ctx, p.ty);
+    }
     if (p.ty.name === "Fn") {
       if (sig.foreignC) {
         if (a.kind !== "Identifier" || ctx.lookup(a.name) || ctx.localFunctions.get(a.name)?.cAbi !== "export")
@@ -1472,7 +1483,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
       }
       if (a.kind === "ArrowExpr") return emitClosure(a, ctx, p.ty, p.genericFn);
       const actual = inferType(a, ctx);
-      const plain = (t: Ty): string => renderType({ ...t, args: t.args.map(x => x.lentArg ? { ...x, lentArg: false } : x) });
+      const plain = (t: Ty): string => renderType({ ...t, stored: false, args: t.args.map(x => x.lentArg ? { ...x, lentArg: false } : x) });
       if (plain(actual) !== plain(p.ty)) fail("incompatible callback signature", a.pos);
       const lends = (t: Ty, declared: Ty | undefined, i: number): boolean => !!t.args[i]!.lentArg ||
         (!!declared && (isCopy(declared.args[i]!) !== isCopy(t.args[i]!) || isString(declared.args[i]!) !== isString(t.args[i]!) || isBoxed(declared.args[i]!) !== isBoxed(t.args[i]!)));
@@ -1914,6 +1925,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     fail(`unknown function \`${c.name}\``, c.pos, "declare it in the file: function f(...) { ... }");
   }
 
+  const stored = emitStoredCall(e, ctx, sig => emitArgs(e.args, sig, "this function", e.pos, ctx));
+  if (stored) return stored;
   if (c.kind !== "MemberExpr") return fail("this call is not supported", e.pos);
 
   // console.log(a, b) → println!("{} {}", a, b)
@@ -2000,6 +2013,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   if (lazyCall !== undefined) return lazyCall;
   const source = c.object;
   const fused = source.kind === "CallExpr" && pureStage(e, ctx) && pureStage(source, ctx);
+  if (["map", "forEach", "some", "every"].includes(c.property)) lendFilter(source, ctx);
   const slice = objTy.name === "Vec" && source.kind === "CallExpr" && source.callee.kind === "MemberExpr" &&
     ["slice", "subarray"].includes(source.callee.property) && source.callee.object.kind === "Identifier" &&
     inferType(source.callee.object, ctx).name === "Vec" && !mutators.has(c.property) ? source.callee.object : undefined;
@@ -2338,6 +2352,7 @@ export function emitSlice(e: CallExpr, recv: string, item: Ty, ctx: Ctx, borrow:
   const move = source && local?.ty.name === "Vec" && local.rustName === recv &&
     (!local.mode || local.mode === "owned") && !ctx.reused.has(source);
   if (move && !e.args.length) return recv;
+  if (!borrow && !move) refuseFunctionCopy(item, e.pos, ctx);
   if (!borrow && !move && containsTrait(item)) fail("slice cannot copy trait objects", e.pos);
   if (!borrow && !move) requireBound(item, "Clone", ctx);
   const bounds = e.args.map(a => {
@@ -2452,6 +2467,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
   if (method === "find") {
     const found = `${iter}.find(${callback})` + (indexed ? ".map(|(_, v)| v)" : "");
     if (ctx.borrowedFind === e) return found;
+    refuseFunctionCopy(item, c.pos, ctx);
     if (containsTrait(item)) fail("find cannot copy trait objects", c.pos);
     requireBound(item, "Clone", ctx);
     return found + (isCopy(item) ? ".copied()" : ".cloned()");
@@ -2498,6 +2514,8 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
   let chain = recv + (fused ? "" : move ? ".into_iter()" : ".iter()") + (i ? ".enumerate()" : "");
   chain += `.${c.property}(|${pattern}| ${code})`;
   if (filter) {
+    if (!move && ctx.lentFilters.has(c)) return chain + (i ? ".map(|(_, value)| value)" : "") + ".collect::<Vec<_>>()";
+    if (!move) refuseFunctionCopy(item, c.pos, ctx);
     if (!move && containsTrait(item)) fail("filter cannot copy trait objects", c.pos);
     if (!move) requireBound(item, "Clone", ctx);
     if (i) chain += ".map(|(_, value)| value)";

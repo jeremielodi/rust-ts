@@ -383,6 +383,12 @@ export class Ctx {
   readonly following = new WeakMap<Stmt, Stmt[]>();
   /** Statements already emitted with the declaration before them (let-else guards). */
   readonly absorbed = new WeakSet<Stmt>();
+  /** The variables read again after an arrow function that is stored (storedFunctions.ts). */
+  readonly keptArrows = new WeakMap<object, Set<string>>();
+  /** `rules.filter(f)` whose elements are only read: a list of borrows. */
+  readonly lentFilters = new WeakSet<object>();
+  /** Variables whose arrow function moves into an object. */
+  readonly keptFunctions = new WeakSet<object>();
   /** Liveness of the variables captured by each `spawn` (from the ownership pass). */
   readonly spawns = new WeakMap<CallExpr, SpawnInfo>();
   /**

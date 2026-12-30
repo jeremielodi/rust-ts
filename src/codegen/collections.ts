@@ -163,7 +163,7 @@ export function entryUpdate(e: CallExpr, ctx: Ctx): EntryUpdate | undefined {
 // ---------- method calls ----------
 
 /** A key passed by reference: `&word`, `"a"` for a string literal, `word` if it is already a reference. */
-function emitKey(a: Expr, keyTy: Ty, label: string, ctx: Ctx): string {
+export function emitKey(a: Expr, keyTy: Ty, label: string, ctx: Ctx): string {
   checkFieldValue(a, keyTy, label, ctx);
   if (isString(keyTy) && a.kind === "Literal" && a.litKind === "string") return rustStringLiteral(String(a.value));
   const v = a.kind === "Identifier" ? ctx.lookup(a.name) : undefined;

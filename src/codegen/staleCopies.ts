@@ -12,6 +12,7 @@ import { fail, type Ctx, type FnSig, type TypeInfo } from "./context.js";
 import { inferType } from "./expr.js";
 import { chosenPlace, resultPlace, sharedValue } from "./mutableReturns.js";
 import { followTwins, refuseTwins, type Rules, type Twins } from "./slotCopies.js";
+import { captures } from "./timers.js";
 import { isCopy, isString, renderType, type Ty } from "./types.js";
 
 /** `xs[0].tags` → root `xs`, path `[0]`, `tags`. `[]` is any element, `*` any part. */
@@ -161,7 +162,7 @@ export class CopyFlow {
     this.nodes.push({ kind: "kill", key, path: [], ...(holder && { holder }) });
     if (own?.ctor) this.nodes.push({ kind: "call", sig: own.ctor, places: new Map([[THIS, { key, name, path: [] }]]) });
     if (init?.kind === "ArrowExpr" && this.lastBody) this.bodies.set(key, this.lastBody);
-    if (init) this.store(init, { key, name, path: [] });
+    if (init && init.kind !== "ArrowExpr") this.store(init, { key, name, path: [] });
   }
 
   /** `return value;` */
@@ -201,6 +202,7 @@ export class CopyFlow {
       });
       this.nodes.push({ kind: "call", sig, places });
     }
+    if (c.kind === "Identifier" && this.ctx.lookup(c.name)) this.read(c, []);
     const body = c.kind === "Identifier" && this.ctx.lookup(c.name) ? this.bodies.get(this.keyOf(c.name)!) : undefined;
     if (body) {
       body.params.forEach((key, i) => {
@@ -242,6 +244,10 @@ export class CopyFlow {
           if (from) for (const [name, field] of info?.fields ?? []) share({ ...from, path: [...from.path, name] }, present(field.ty), under(name));
         }
         return;
+      // A stored function owns a copy of what it reads (storedFunctions.ts).
+      case "ArrowExpr":
+        for (const [name, v] of captures(e, this.ctx, undefined)) share(this.place({ kind: "Identifier", name, pos: e.pos }), present(v.ty), under(ANY));
+        return;
       case "ConditionalExpr": this.store(e.then, to); this.store(e.else, to); return;
       case "BinaryExpr": if (e.op === "??" || e.op === "||") { this.store(e.left, to); this.store(e.right, to); } return;
       case "NewExpr":
@@ -251,6 +257,10 @@ export class CopyFlow {
         return;
       case "CallExpr":
         if (e.callee.kind === "MemberExpr" && e.callee.property === "fill" && e.callee.object.kind === "NewExpr") this.fill(e, to);
+        if (this.callees.get(e)?.ret.name === "Fn") {
+          for (const a of e.args) share(this.place(a), present(inferType(a, this.ctx)), under(ANY));
+          return;
+        }
         if (this.callees.has(e)) this.nodes.push({ kind: "call", sig: this.callees.get(e)!, places: new Map([[RESULT, to]]) });
         if (e.callee.kind === "Identifier" && e.callee.name === "Some" && e.args[0]) return this.store(e.args[0], to);
         if (e.callee.kind === "MemberExpr" && ["slice", "filter", "concat", "toSorted", "toReversed"].includes(e.callee.property) &&

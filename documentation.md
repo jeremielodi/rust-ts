@@ -146,7 +146,7 @@ A program starts with its top-level statements, or with a function named `main`.
 | `Map<K, V>`, `Set<T>` | `HashMap`, `HashSet`, or a table that keeps insertion order when the program iterates |
 | `Record<string, T>` | an ordered dictionary with JavaScript's key order |
 | `Date`, `RegExp`, `Buffer` | support types; `Buffer` is `Vec<u8>` |
-| `(x: int) => int` | `impl Fn(i32) -> i32` |
+| `(x: int) => int` | `impl Fn(i32) -> i32`, or `Box<dyn Fn(i32) -> i32>` in a field or a collection |
 
 `null` and `any` are refused. `undefined` is the absent value.
 
@@ -412,6 +412,24 @@ Output:
 *Node.js: same output.*
 
 Annotate the parameters of an arrow function stored in a variable when the context does not give their types. An arrow function declared at the top level can be called from any function, exported, `async`, or have optional, default and rest parameters: it becomes a Rust function. Write the type of its result when it is `async` or recursive.
+
+**Stored functions.** A function kept in a field, a list or a Map becomes a `Box<dyn Fn(...)>`: one allocation when it is stored, and an indirect call. A parameter that is only called stays an `impl Fn`.
+
+```typescript
+class Button {
+  onClick: (times: int) => string;
+
+  constructor(onClick: (times: int) => string) {
+    this.onClick = onClick;
+  }
+}
+
+const user = "Ada";
+const button = new Button(times => `${user} saved ${times}x`);
+console.log(button.onClick(2));
+```
+
+The stored function owns what it reads: `Box::new(move |times: i32| ...)`, with a clone when the program reads the variable again. Compilation stops with a message when a variable that it reads changes afterwards, when it modifies a variable of the program (share it with `Rc<RefCell<int>>`), when it uses `this`, and when an object that holds a function is copied (`{ ...button }`, `list.slice()`, `list.find(...)`). Loops, `list.filter(...).map(...)` and `const f = byName.get("save")` borrow instead. See [storedFunctions.ts](examples/storedFunctions.ts).
 
 ### Enums
 

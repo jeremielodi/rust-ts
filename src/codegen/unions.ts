@@ -10,7 +10,7 @@ import {
   type Ctx, type FieldInfo, type Narrowing, type TypeInfo, type UnionInfo, type VarInfo, type VariantInfo,
 } from "./context.js";
 import { emitExpr, inferType } from "./expr.js";
-import { containsTrait, isCopy, renderType, resolveType, ty } from "./types.js";
+import { asStored, containsTrait, isCopy, renderType, resolveType, ty } from "./types.js";
 import { leaves, copiedVariant, primitiveUnionDisplay, primitiveUnionInfo, typeofAccess } from "./primitiveUnions.js";
 
 // ---------- declarations ----------
@@ -52,7 +52,7 @@ export function unionInfo(decl: UnionDecl, ctx: Ctx): UnionInfo {
       if (f.name === tag) continue;
       if (!f.type) fail(`field \`${f.name}\` has no type`, f.pos, `${f.name}: int;`);
       if (f.type.kind === "LiteralType") fail("a union member can only have one string literal field: its tag", f.pos, `use string, or an enum`);
-      const fty = resolveType(f.type, ctx.types);
+      const fty = asStored(resolveType(f.type, ctx.types));
       fields.set(f.name, { ty: f.optional ? ty("Option", fty) : fty, optional: f.optional });
     }
     variants.set(value, { variant, tagValue: value, fields, struct: m.ref });

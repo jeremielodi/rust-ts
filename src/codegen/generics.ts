@@ -10,6 +10,7 @@ import { bindProjections, leaveProjections, projectionParams } from "./projectio
 import { sizeBound, takesUnsized } from "./unsizedParams.js";
 import { closedBounds, satisfies } from "./closedTraits.js";
 import { callbackType } from "./expr.js";
+import { storedInstance } from "./storedFunctions.js";
 import { applyKind, isKindTy, kindPaths, OpaqueBounds } from "./kinds.js";
 
 // Type parameters are visible only while processing their declaration.
@@ -135,6 +136,7 @@ export function substitute(t: Ty, bindings: Bindings): Ty {
     // Inside the class itself, F is still F.
     return applyKind(!known || (known.name === kind.name && !known.path && !known.kindBody) ? kind : known, substitute(t.args[1]!, bindings));
   }
+  if (t.stored) return storedInstance(t, a => substitute(a, bindings));
   return bindings.get(t.name) ?? (t.args.length ? { ...t, args: t.args.map(a => substitute(a, bindings)),
     ...(t.size && { size: substitute(t.size, bindings) }), ...(t.kindBody && { kindBody: substitute(t.kindBody, bindings) }) } : t);
 }

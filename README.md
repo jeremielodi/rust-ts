@@ -2860,6 +2860,28 @@ Le paramètre `f` devient `impl Fn(i32) -> i32`. Annote les paramètres d’une 
 
 Dans [iterators.ts](examples/iterators.ts), `values.slice(1, -1).map(scale)` emprunte une tranche du tableau. Une tranche stockée séparément garde sa propre copie. Le compilateur fusionne les chaînes simples de `map` et `filter` sur des valeurs copiables. Les blocs et les appels de fonctions conservent l’ordre d’évaluation par étape.
 
+### Fonctions rangées dans un objet, une liste ou une Map
+
+```ts
+class Button {
+  onClick: (times: int) => string;
+  constructor(onClick: (times: int) => string) { this.onClick = onClick; }
+}
+
+const user = "Ada";
+const button = new Button(times => `${user} a cliqué ${times} fois`);
+console.log(button.onClick(2));
+```
+
+Le champ devient un `Box<dyn Fn(i32) -> String>` : une allocation au rangement, puis un appel indirect. Un paramètre seulement appelé reste un `impl Fn`.
+
+- La fonction rangée possède ce qu'elle lit. rust-ts clone une variable seulement si le programme la relit ensuite.
+- Si cette variable change après le rangement, rust-ts refuse : JavaScript montrerait la nouvelle valeur.
+- Une fonction rangée ne peut ni modifier une variable du programme (partage-la avec un `Rc<RefCell<int>>`), ni utiliser `this`.
+- Un objet qui contient une fonction ne se copie pas : `find`, `slice` et `[...list]` sont refusés. Les boucles, `list.filter(...).map(...)` et `const f = byName.get("save")` empruntent.
+
+Voir [storedFunctions.ts](examples/storedFunctions.ts).
+
 ### Fonctions fléchées en haut du fichier
 
 Une fonction fléchée déclarée en haut du fichier peut être appelée depuis une autre fonction, exportée ou importée : elle devient une fonction Rust.

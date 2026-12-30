@@ -42,7 +42,8 @@ import { parallelLoop, type ParallelLoop } from "./parallelArrays.js";
 import { innerStarts, simpleStart, splitLoop } from "./fastForms.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
-import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
+import { boxedArrowType, emitStoredLet, keptArrow } from "./storedFunctions.js";
+import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, asStored, containsTrait, holdsFunction, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { constTextHeader, emitConstLet, lendConstTexts } from "./constTexts.js";
 import { explicitDerives, fieldAttributes } from "./derives.js";
 import { inferArrowResults, liftArrows } from "./topLevelArrows.js";
@@ -392,6 +393,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
         let fty: Ty = f.type ? resolveType(f.type, names) : UNKNOWN;
         if (!f.type && f.init) fty = literalType(f.init);
         if (!isKnown(fty)) fail(`field \`${f.name}\` has no type`, f.pos, `${f.name}: int;`);
+        fty = asStored(fty);
         info.fields.set(f.name, { ty: f.optional ? ty("Option", fty) : fty, optional: f.optional });
       }
       if (s.kind === "ClassDecl" && (s.ctor || s.typeParams)) {
@@ -2217,7 +2219,10 @@ export function emitLet(s: LetDecl, ctx: Ctx): string {
   }
   if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
   // Views and borrowed results, without a copy (borrows.ts, views.ts).
-  const view = emitConstLet(s, ctx) ?? emitAliasLet(s, ctx.reassigned.has(s), ctx) ?? emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
+  if (declared && declared.name !== "Fn") declared = asStored(declared);
+  const kept = keptArrow(s, ctx);
+  if (kept) declared = boxedArrowType(s, declared, ctx);
+  const view = emitStoredLet(s, ctx) ?? emitConstLet(s, ctx) ?? emitAliasLet(s, ctx.reassigned.has(s), ctx) ?? emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
@@ -2241,7 +2246,7 @@ export function emitLet(s: LetDecl, ctx: Ctx): string {
   ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s, using: s.using });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
   const shown = declared ?? (s.init?.kind === "NewExpr" && isCollection(t) ? t : undefined);
-  const annotation = shown && shown.name !== "Fn" ? `: ${renderType(generatorOutput(shown, ctx), ctx.uses)}` : "";
+  const annotation = shown && (shown.name !== "Fn" || shown.stored) ? `: ${renderType(generatorOutput(shown, ctx), ctx.uses)}` : "";
   const guard = s.patternConstant ? "#[allow(unused_variables, non_snake_case)]\n" : s.using ? "#[allow(unused_variables)]\n"
     : /[A-Z]/.test(rn) ? "#[allow(non_snake_case)]\n" : "";
   return guard + `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
@@ -2346,6 +2351,8 @@ function emitStruct(
       all.add("Clone");
     }
     if ((closed && (exported || !all.has("Clone") || info.derive)) || [...info.fields.values()].some(f => containsTrait(f.ty))) {
+      if (!exported && all.has("Clone") && [...info.fields.values()].some(f => holdsFunction(f.ty)))
+        fail(`\`${name}\` holds a function and cannot be copied, but the program copies it`, decls[0]?.pos ?? 0, "read the values where they are (for...of, forEach), or share them with Rc");
       if (info.derive) fail("cannot derive on trait object fields", decls[0]?.pos ?? 0);
       return;
     }

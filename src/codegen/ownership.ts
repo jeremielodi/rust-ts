@@ -17,6 +17,7 @@ import { callSig, inferType, patternBindingType } from "./expr.js";
 import { patternLeaf } from "./matchPatterns.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
+import { keepsFunction, keptParam, storedCallee } from "./storedFunctions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { hasMutableNext, iteratorMode } from "./classIterators.js";
@@ -163,6 +164,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     const inPlace = new Set<object>();
     const storedArrows = new Set<object>();
     const returnedArrows = new Set<object>();
+    /** Arrow functions given to a field or a collection (storedFunctions.ts). */
+    const keptArrows = new Set<object>();
+    const arrowTypes = new Map<object, Ty[]>();
+    /** Variables declared outside the loop around an arrow function: the next turn reads them again. */
+    const outer = new Map<object, Set<string>>();
     const unsure: LetDecl[] = [];
     let assigning = false;
     let trail: string[] = [];
@@ -323,11 +329,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (spawning && b.depth < spawning.depth) spawning.crossing.add(b.name);
           // A parameter captured by a thread is taken by value: the caller hands it over, no copy here.
           // So is one read by a returned function, which outlives the call.
-          if (((spawning && b.depth <= spawning.depth) || closures.some(c => b.depth < c.depth && returnedArrows.has(c.arrow))) &&
+          if (((spawning && b.depth <= spawning.depth) || closures.some(c => b.depth < c.depth && (returnedArrows.has(c.arrow) || keptArrows.has(c.arrow)))) &&
               b.param && !b.param.input && !b.param.fixed && b.param.mode === "ref" && !isCopy(b.param.ty)) {
             b.param.mode = "owned";
             changed = true;
           }
+          for (const c of closures) if (b.depth < c.depth - 1) (outer.get(c.arrow) ?? outer.set(c.arrow, new Set()).get(c.arrow)!).add(b.name);
           uses.push(live => {
             if (live.has(b)) ctx.reused.add(e);
             live.add(b);
@@ -349,6 +356,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (b.depth < closure.depth) ctx.mutated.add(closure.arrow);
           }
           const p = b.param;
+          if (p && mode === "owned" && sig?.ret.name !== "Fn" && keepsFunction(p)) changed = true;
+          if (mode === "owned" && b.decl && (b.decl as LetDecl).kind === "LetDecl" && sig?.ret.name !== "Fn") ctx.keptFunctions.add(b.decl);
           if (p?.mode && !p.input && !p.fixed && mode && mode !== "ref" && p.mode !== mode && p.mode !== "mut") {
             p.mode = mode;
             changed = true;
@@ -378,16 +387,19 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           visit(e.index);
           break;
         case "ArrowExpr": {
+          if (mode === "owned" && !returnedArrows.has(e) && !storedArrows.has(e)) keptArrows.add(e);
           ctx.pushScope();
           depth++;
           closures.push({ arrow: e, depth });
           callbackDepth++;
           armDepth++;
-          e.params.forEach(p => bind(p.name, p.type ? resolveType(p.type, ctx.types) : UNKNOWN, p));
+          e.params.forEach((p, i) => bind(p.name, p.type ? resolveType(p.type, ctx.types) : arrowTypes.get(e)?.[i] ?? UNKNOWN, p));
           flow.arrow(() => {
             if (e.body.kind === "Block") stmt(e.body);
             else visit(e.body, "owned");
           }, e.params.map(p => p.name));
+          if (keptArrows.has(e) || storedArrows.has(e))
+            uses.push(live => ctx.keptArrows.set(e, new Set([...live].map(b => (b as { name: string }).name).concat([...outer.get(e) ?? []]))));
           closures.pop();
           armDepth--;
           callbackDepth--;
@@ -533,6 +545,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             writesReceiver = !!mut;
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
+          if (e.kind === "CallExpr" && e.callee.kind !== "Identifier" && e.callee.kind !== "MemberExpr" && storedCallee(e, ctx)) {
+            if (isNonNull(e.callee)) ctx.readInPlace.add(e.callee);
+            visit(e.callee, "ref");
+          }
           noteSelfArgs(e, fn, ctx);
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier") {
             lendSlices(e.args, fn, e.callee.name, ctx);
@@ -553,7 +569,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           e.args.forEach((a, i) => {
             // ws.on(event, listener): the listener's parameters have their declared types (see ws.ts).
-            if (a.kind === "ArrowExpr" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && !isWs(inferType(e.callee.object, ctx))) {
+            // button.onClick(f), list.push(f): the function is stored (storedFunctions.ts).
+            const kept = a.kind === "ArrowExpr" ? keptParam(e, i, consumesArg, fn, ctx) : undefined;
+            if (kept) arrowTypes.set(a, kept.args);
+            if (a.kind === "ArrowExpr" && !kept && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && !isWs(inferType(e.callee.object, ctx))) {
               const item = inferType(e.callee.object, ctx).args[0] ?? UNKNOWN;
               ctx.pushScope();
               depth++;
