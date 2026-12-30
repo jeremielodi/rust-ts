@@ -262,6 +262,8 @@ export class Ctx {
   readonly privateFns = new Set<string>();
   readonly borrowedReturns = new Map<string, import("./borrows.js").BorrowedReturn>();
   borrowedCalls = new WeakMap<CallExpr, import("./borrows.js").BorrowedReturn>();
+  /** The method being written returns a reference (lentReturns.ts). */
+  currentLent?: import("./borrows.js").BorrowedReturn;
   lastCallInputs = new WeakSet<Expr>();
   /** Texts stored in one kind of record, and not changed, moved or captured elsewhere (borrowedRecords.ts). */
   recordInputs = new WeakMap<Expr, string>();

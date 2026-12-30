@@ -5,7 +5,8 @@ import { applyComments } from "./comments.js";
 import { arithmeticType, emitArithmeticOperator, emitIndexOperator, emitNegOperator, indexType, negationType } from "./operators.js";
 import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from "./dispose.js";
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
-import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
+import { lendsArgument, readTexts } from "./lentReturns.js";
+import { borrowOf, borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { lentSlice } from "./lentSlices.js";
 import { constText, constTextTest, givesConstText } from "./constTexts.js";
 import { checkPrintedArgs } from "./printedArgs.js";
@@ -487,6 +488,7 @@ export function emitPanic(message: Expr, ctx: Ctx): string {
 function buildFormat(parts: Part[], ctx: Ctx): string {
   let fmt = "";
   const args: string[] = [];
+  readTexts(parts.flatMap(p => "text" in p ? [] : [p.expr]), ctx);
   for (const part of parts) {
     if ("text" in part) {
       fmt += part.text.replace(/\{/g, "{{").replace(/\}/g, "}}");
@@ -593,7 +595,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
     if (!actual.trait && !expected.closed) return "Box::new(" + emitOwned(e, ctx) + ")";
   }
   if (expected) checkFixed(e, expected, ctx);
-  const lent = e.kind === "CallExpr" && ctx.readInPlace.has(e) && ctx.borrowedCalls.has(e);
+  const lent = e.kind === "CallExpr" && ctx.readInPlace.has(e) && !!borrowOf(e, ctx);
   const code = lent ? borrowedCallCode(e, emitExpr(e, ctx, expected), ctx, true) : emitExpr(e, ctx, expected);
   const actual = inferType(e, ctx);
   if (actual === DATA_VIEW) fail("a DataView is a local borrow and cannot be copied or returned", e.pos);
@@ -627,7 +629,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
     while (root.kind === "MemberExpr") root = root.object;
     // Rust forbids moving a field out of a value whose destructor still needs it.
     const owner = root.kind === "Identifier" ? ctx.lookup(root.name) : undefined;
-    if (root.kind === "IndexExpr" || root.kind === "ThisExpr" || (root.kind === "Identifier" &&
+    if (root.kind === "IndexExpr" || root.kind === "ThisExpr" || (root.kind === "CallExpr" && borrowOf(root, ctx)?.kind === "field") || (root.kind === "Identifier" &&
         (ctx.reused.has(root) || ownsDestructor(owner, ctx) || owner?.mode === "ref" || owner?.mode === "mut"))) return cloneValue();
   }
   return code;
@@ -1057,6 +1059,7 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): 
   const dated = emitDateBinary(e, ctx);
   if (dated) return dated;
   const op = e.op === "===" ? "==" : e.op === "!==" ? "!=" : e.op;
+  if (op === "==" || op === "!=") readTexts([e.left, e.right], ctx);
   const p = PREC[e.op] ?? ATOM;
   const lt = inferType(e.left, ctx);
   const rt = inferType(e.right, ctx);
@@ -1499,6 +1502,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
     // size("abc") where size borrows a union of primitives: &Id::String(...) (primitiveUnions.ts).
     const union = borrowedUnionArg(a, p.ty, p.mode, ctx);
     if (union) return union;
+    if (p.mode === "ref" && !p.genericRef && !p.ty.trait && !lentSlice(p) && lendsArgument(a, args, sig, ctx)) return emitExpr(a, ctx);
     const code = wrap(a, ctx, UNARY, p.ty);
     const mode = a.kind === "Identifier" ? varOf(a, ctx)?.mode : a.kind === "MemberExpr" ? narrowedField(a, ctx)?.mode : undefined;
     if (p.ty.trait) {

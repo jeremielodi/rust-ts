@@ -3991,7 +3991,11 @@ fn parser<'a>(input: &'a str) -> Parser<'a> { Parser { input } }
 fn read_input<'a>(parser: &'a Parser) -> &'a str { parser.input }
 ```
 
-L'inférence vise les fonctions synchrones qui renvoient une partie d'un argument : un texte, un tableau ou une structure (`p.name`, `rows[i]`, `s.items[0].tags`), y compris les fonctions génériques et exportées. Elle couvre aussi les retours de `xs.subarray(...)` et `s.slice(...)` dans les fonctions privées. Une tranche de texte utilise `Cow<'a, str>` pour pouvoir remplacer un demi-caractère UTF-16 si nécessaire. Une structure privée peut emprunter plusieurs textes, avec une seule durée de vie. Elle est créée par une fonction ou par un littéral (`const e: Entry = { key, value };`). Une vue locale constante reste empruntée tant que sa source n'est ni modifiée, ni déplacée, ni capturée. Les fonctions passées en rappel gardent leur signature possédée. Sous Node.js, lance l'exemple avec `node --import tsx --import ./prelude/node.mjs examples/async/run.mjs examples/borrowedReturns.ts`.
+L'inférence vise les fonctions synchrones qui renvoient une partie d'un argument : un texte, un tableau ou une structure (`p.name`, `rows[i]`, `s.items[0].tags`), y compris les fonctions génériques et exportées. Elle couvre aussi les retours de `xs.subarray(...)` et `s.slice(...)` dans les fonctions privées. Une tranche de texte utilise `Cow<'a, str>` pour pouvoir remplacer un demi-caractère UTF-16 si nécessaire. Une structure privée peut emprunter plusieurs textes, avec une seule durée de vie. Elle est créée par une fonction ou par un littéral (`const e: Entry = { key, value };`). Une vue locale constante reste empruntée tant que sa source n'est ni modifiée, ni déplacée, ni capturée. Les fonctions passées en rappel gardent leur signature possédée. La valeur renvoyée peut aussi être un ternaire (`ok ? p.a : p.b`), la variable d'une boucle ou un texte littéral.
+
+Les méthodes suivent la même règle quand le programme lit une partie du résultat : `top(): Row { return this.rows[0]; }` devient `fn top(&self) -> &Row`, et `table.top().tags.length` ne copie rien. Un texte prêté est affiché ou comparé sans copie. La copie reste là où la valeur est gardée, ou quand l'objet change dans la même expression. Voir [lentParts.ts](examples/lentParts.ts).
+
+Sous Node.js, lance l'exemple avec `node --import tsx --import ./prelude/node.mjs examples/async/run.mjs examples/borrowedReturns.ts`.
 
 ### Modifier une valeur renvoyée
 

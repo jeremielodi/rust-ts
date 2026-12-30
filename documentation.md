@@ -608,7 +608,7 @@ let x
 
 See [views.ts](examples/views.ts) and [borrowedReturns.ts](examples/borrowedReturns.ts).
 
-A function that returns a part of its argument returns a reference (`fn last<'a>(xs: &'a Vec<Task>) -> &'a Task`), and a private record can borrow several texts (`struct Label<'a> { text: &'a str, color: &'a str }`). A value is copied only where an owned one is needed.
+A function that returns a part of its argument returns a reference (`fn last<'a>(xs: &'a Vec<Task>) -> &'a Task`), and a private record can borrow several texts (`struct Label<'a> { text: &'a str, color: &'a str }`). A value is copied only where an owned one is needed. The returned value can be a ternary, the variable of a loop or a literal text. A method lends too when the program reads a part of its result: `top(): Row { return this.rows[0]; }` becomes `fn top(&self) -> &Row`. See [lentParts.ts](examples/lentParts.ts).
 
 A change made through a returned value reaches the original, as in JavaScript. rust-ts adds a variant that lends for writing:
 

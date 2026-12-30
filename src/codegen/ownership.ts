@@ -31,6 +31,7 @@ import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
 import { inferBorrows, readsBorrow } from "./borrows.js";
 import { factoryRecord } from "./borrowedRecords.js";
+import { recordMethods, wantLentMethod, wantTexts } from "./lentReturns.js";
 import { CopyFlow, indexPart } from "./staleCopies.js";
 import { heldMethod } from "./optionalWrites.js";
 import { lendsResult, printedParts, isAlias, lostAlias, markAlias, markAliasAssign, keptByFunction, mayShare, overlapping, storedBack, sourceOf, usedWhileLent } from "./mutableAliases.js";
@@ -62,6 +63,7 @@ function analyzeAgain(program: Program, ctx: Ctx): void {
 // Follow calls until mutation and ownership requirements stop changing.
 export function analyzeOwnership(program: Program, ctx: Ctx): void {
   recordDeclarations(program, ctx);
+  recordMethods(program, ctx);
   for (const item of program.body) if (item.kind === "FnDecl") ownGeneratorParams(item, ctx.fns.get(item.name));
   let changed = true;
   let flows: (() => void)[] = [];
@@ -188,8 +190,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     }
     // println! borrows all its arguments at once: a number read through an alias is copied first.
     function holdPrinted(args: Expr[]): void {
-      if (!lentParts.size) return;
       const parts = args.flatMap(printedParts);
+      wantTexts(parts, ctx);
+      if (!lentParts.size) return;
       const bound = (part: Expr): Set<unknown> => {
         const found = new Set<unknown>();
         forEachExpr([{ kind: "ExprStmt", expr: part, pos: part.pos }], x => {
@@ -436,6 +439,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(e.left, "owned");
             branches([() => visit(e.right, "owned"), () => {}]);
           } else {
+            if (e.op === "===" || e.op === "!==") wantTexts([e.left, e.right], ctx);
             visit(e.left);
             visit(e.right);
           }
@@ -444,6 +448,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "CastExpr": visit(e.value, !isNonNull(e) ? undefined : mode === "mut" ? "mut" : ctx.readInPlace.has(e) ? "ref" : "owned"); break;
         case "NewExpr":
         case "CallExpr": {
+          if (mode === "ref" && e.kind === "CallExpr") wantLentMethod(e, ctx);
           // dotenv.config({ path }) reads its options (dotenv.ts).
           const options = e.kind === "CallExpr" ? dotenvOptions(e) : undefined;
           if (options) {

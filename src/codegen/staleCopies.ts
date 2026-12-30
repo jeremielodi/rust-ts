@@ -284,15 +284,20 @@ export class CopyFlow {
     return names.some(n => effects.has(`${n}.*`) || effects.has(`${n}.${part}`));
   }
 
+  private partType(t: Ty, part: string): Ty | undefined {
+    const next = part[0] === "[" ? t.args.at(-1) : this.ctx.types.get(t.name)?.fields.get(part)?.ty;
+    return next && present(next);
+  }
+
   /** Does reading `path` of a value of type `t` show one of the changes? */
   private shows(t: Ty, path: string[], effects: Set<string>): boolean {
     t = present(t);
     for (const part of path) {
       if (part === "*") break;
       if (this.changed(t, part, effects)) return true;
-      const next = part[0] === "[" ? t.args.at(-1) : this.ctx.types.get(t.name)?.fields.get(part)?.ty;
+      const next = this.partType(t, part);
       if (!next) return false;
-      t = present(next);
+      t = next;
     }
     const seen = new Set<string>();
     const below = (x: Ty): boolean => {
@@ -386,6 +391,16 @@ export class CopyFlow {
     const meets = (s: Spot, p: Place): boolean => s.key === p.key && comparable(s.path, p.path) && !s.dead?.some(d => starts(p.path, d));
     /** `p`, with the index that `s` gives: `xs[0]` for `xs[]`. */
     const narrow = (s: Place, p: Place): Place => ({ ...p, path: p.path.map((x, i) => x === "[]" ? s.path[i] ?? x : x) });
+    /** The place `seen`, known now as `now`, down to the part that `at` names. */
+    const down = (seen: Place, now: Place, at: Place): Place => ({ ...seen, path: cut([...seen.path, ...at.path.slice(now.path.length)]) });
+    /** With `probe`: the two places at the same depth, and the type of the value that they share. */
+    const meeting = (s: Seen, a: Place, b: Place, type: Ty): [Place, Place, Ty] => {
+      const more = s.change!.path.slice(a.path.length), rest = s.read.path.slice(b.path.length);
+      const all = more.length > rest.length ? more : rest;
+      const x = down(s.through ?? s.change!, s.change!, a), y = down(s.shown ?? s.read, s.read, b);
+      return [{ ...x, path: [...x.path, ...all.slice(more.length)] }, { ...y, path: [...y.path, ...all.slice(rest.length)] },
+        all.reduce((t, part) => this.partType(t, part) ?? t, type)];
+    };
     /** The value of `to` came from `from`: the same part of it there. */
     const before = (s: Spot, n: Copy): Spot => ({ ...n.from, path: cut([...n.from.path, ...n.to.path.includes(ANY) ? [] : s.path.slice(n.to.path.length)]) });
     const exact = (p: Place): boolean => !p.path.some(x => x === "[]" || x === ANY);
@@ -404,14 +419,14 @@ export class CopyFlow {
         for (const [a, b] of [[n.from, n.to], [n.to, n.from]] as const) {
           if (!meets(change, a) || !meets(read, b)) continue;
           if (!this.shows(n.type, b.path.includes(ANY) ? [] : read.path.slice(b.path.length), effects)) continue;
-          const changed = s.through ?? (probe ? narrow(change, a) : change), kept = s.shown ?? narrow(read, b);
+          const [changed, kept, type] = probe ? meeting(s, a, b, n.type) : [s.through ?? change, s.shown ?? narrow(read, b), n.type];
           if (changed.key === kept.key && comparable(changed.path, kept.path)) continue;
-          report(changed, kept, n.type, s.origin);
+          if (sharedValue(type, this.ctx)) report(changed, kept, type, s.origin);
         }
         // The value was in `from` before: another copy of it may have been made there.
         if (!exact(n.from)) continue;
-        if (meets(read, n.to)) add(state, { ...s, read: before(read, n), shown: s.shown ?? narrow(read, n.to) });
-        if (meets(change, n.to)) add(state, { ...s, change: before(change, n), through: s.through ?? (probe ? narrow(change, n.to) : change) });
+        if (meets(read, n.to)) add(state, { ...s, read: before(read, n), shown: probe ? down(s.shown ?? read, read, n.to) : s.shown ?? narrow(read, n.to) });
+        if (meets(change, n.to)) add(state, { ...s, change: before(change, n), through: probe ? down(s.through ?? change, change, n.to) : s.through ?? change });
       }
     };
     const kill = (state: State, key: object, path: string[]): void => {

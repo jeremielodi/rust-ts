@@ -6,6 +6,7 @@ import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { borrowRecords } from "./borrowedRecords.js";
 import { emitCall, emitExpr, emitSlice, emitStringOperation, inferType, rustStringLiteral } from "./expr.js";
 import { forEachNode } from "./lending.js";
+import { emitLentValue, lendable, lentMethodCall, lentValues, wantLentMethod } from "./lentReturns.js";
 import { requireBound } from "./generics.js";
 import { UNKNOWN, containsTrait, isCopy, isString, renderType, type Ty } from "./types.js";
 
@@ -109,43 +110,12 @@ export function inferBorrows(program: Program, ctx: Ctx): void {
   borrowRecords(program, functions, { calls, refs, locals, indirect, readers }, ctx);
 }
 
-/** Every return reads a string field, or a string of an array, of the same argument: `p.a`, `names[i]`. */
+/** Every return reads a part of the same argument: `p.a`, `names[i]`, `ok ? p.a : p.b` (lentReturns.ts). */
 function branches(fn: FnDecl, ctx: Ctx): BorrowedReturn | undefined {
   const sig = ctx.fns.get(fn.name);
   if (!sig || !lendable(sig.ret, ctx) || fn.typeParams?.some(p => p.const || p.associated || names(sig.ret, p.name)) || ctx.errors.results.has(sig) || sig.params.some(p => p.input || p.rest)) return undefined;
-  const values: Expr[] = [];
-  let clear = true;
-  forEachNode(fn.body, n => {
-    if (n.kind === "ArrowExpr" || n.kind === "TryStmt" || n.kind === "MatchExpr" || n.kind === "SwitchStmt") clear = false;
-    if (n.kind === "LetDecl" && fn.params.some(p => p.name === (n as LetDecl).name)) clear = false;
-    if (n.kind === "ReturnStmt") {
-      const value = (n as Stmt & { kind: "ReturnStmt" }).value;
-      if (value) values.push(value);
-    }
-    return undefined;
-  });
-  const [first] = values;
-  if (!clear || !first) return undefined;
-  // `p.a`, `names[i]`, `grid.rows[i].cells`: the parameter, and the type of the place.
-  const place = (e: Expr): { name: string; ty: Ty } | undefined => {
-    if (e.kind === "Identifier") {
-      const p = sig.params.find(p => p.name === e.name);
-      return p && p.mode === "ref" && !p.ty.trait ? { name: p.name, ty: p.ty } : undefined;
-    }
-    if ((e.kind !== "MemberExpr" && e.kind !== "IndexExpr") || e.optional || (e.kind === "MemberExpr" && e.nonNull)) return undefined;
-    const from = place(e.object);
-    if (!from) return undefined;
-    if (e.kind === "IndexExpr") return from.ty.name === "Vec" && !from.ty.size && !from.ty.typedBytes ? { name: from.name, ty: from.ty.args[0]! } : undefined;
-    const info = ctx.types.get(from.ty.name), field = info?.fields.get(e.property);
-    return field && !field.optional && !field.boxedLink && !field.generatorShared && !info!.typeParams?.some(p => names(field.ty, p.name)) && !info!.layout ? { name: from.name, ty: field.ty } : undefined;
-  };
-  const base = (e: Expr): string | undefined => {
-    const found = e.kind === "Identifier" ? undefined : place(e);
-    return found && renderType(found.ty) === renderType(sig.ret) ? found.name : undefined;
-  };
-  const name = base(first);
-  if (!name || values.some(v => base(v) !== name)) return undefined;
-  return { kind: "field", param: sig.params.findIndex(p => p.name === name), value: first, others: new Set(values) };
+  const found = lentValues(fn.body, fn.params.map(p => p.name), sig, ctx);
+  return found && { kind: "field", param: sig.params.findIndex(p => p.name === found.root), value: [...found.values][0]!, others: found.values };
 }
 
 const names = (t: Ty, name: string): boolean => t.name === name || t.args.some(a => names(a, name));
@@ -179,14 +149,6 @@ export function inferExportedBorrows(units: { program: Program; ctx: Ctx }[], ro
   for (const { ctx, sig, call } of calls) if (plans.has(sig)) ctx.borrowedCalls.set(call, plans.get(sig)!.plan);
 }
 
-/** A value that a function can return as a reference: a text, an array or a plain structure. */
-function lendable(t: Ty, ctx: Ctx): boolean {
-  if (isString(t)) return true;
-  if (isCopy(t) || containsTrait(t) || t.typedBytes || t.size) return false;
-  const info = ctx.types.get(t.name);
-  return t.name === "Vec" || (!!info && !info.nativeType && !info.isTrait && !info.parameter && !info.unionInfo && !t.closed);
-}
-
 /** Methods of a text that Rust has on `&str` too. */
 const TEXT_READS = new Set(["toUpperCase", "toLowerCase", "trim", "startsWith", "endsWith", "includes"]);
 
@@ -198,11 +160,15 @@ export function readsBorrow(object: Expr, reader: Expr, ctx: Ctx): void {
   if (reader.kind === "CallExpr" && isString(inferType(object, ctx)) &&
       !(reader.callee.kind === "MemberExpr" && TEXT_READS.has(reader.callee.property) && reader.args.every(a => a.kind === "Literal"))) return;
   ctx.readInPlace.add(object);
+  wantLentMethod(object, ctx);
 }
+
+/** The function or the method called returns a reference. */
+export const borrowOf = (e: CallExpr, ctx: Ctx): BorrowedReturn | undefined => ctx.borrowedCalls.get(e) ?? lentMethodCall(e, ctx);
 
 /** A call of a function that returns a borrow, used as a value: an owned copy. */
 export function borrowedCallCode(e: CallExpr, code: string, ctx: Ctx, owned = false): string {
-  const borrow = ctx.borrowedCalls.get(e);
+  const borrow = borrowOf(e, ctx);
   if (!borrow || (!owned && borrow.kind !== "text" && ctx.readInPlace.has(e))) return code;
   if (borrow.kind !== "field") return code + (borrow.kind === "array" ? ".to_vec()" : ".into_owned()");
   const t = inferType(e, ctx);
@@ -244,7 +210,11 @@ export function borrowedParam(rn: string, t: Ty, type: string, borrow: BorrowedR
 
 /** The returned value of a function that returns a borrow; undefined for the other returns. */
 export function emitBorrowedReturn(value: Expr, ret: Ty, ctx: Ctx): string | undefined {
-  const borrow = ctx.borrowedReturns.get(ctx.currentFn);
+  const borrow = ctx.currentLent ?? ctx.borrowedReturns.get(ctx.currentFn);
+  if (borrow?.others && !(value.kind === "MemberExpr" && ctx.borrowedFields.size)) {
+    const lent = emitLentValue(value, borrow.others, ctx);
+    if (lent) return lent;
+  }
   if (borrow?.others?.has(value) && (value.kind === "IndexExpr" || value.kind === "MemberExpr"))
     return value.kind === "MemberExpr" && !!ctx.borrowedFields.get(inferType(value.object, ctx).name)?.has(value.property) ? emitExpr(value, ctx) : "&" + emitExpr(value, ctx);
   if (borrow?.value === value && borrow.kind === "field" && value.kind === "MemberExpr") {

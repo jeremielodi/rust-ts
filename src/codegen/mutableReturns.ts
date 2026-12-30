@@ -206,7 +206,7 @@ export function resultPlace(e: CallExpr, ctx: Ctx): Expr | undefined {
 const lost = (name: string, pos: number): never => fail(`\`${name}\` returns a part of its argument that rust-ts copies: this change would be lost`, pos,
   "change it where it is stored (xs[i].n = 1), or do it in a function that receives it");
 
-function methodOf(e: CallExpr, ctx: Ctx): { sig: MethodInfo; owner: TypeInfo } | undefined {
+export function methodOf(e: CallExpr, ctx: Ctx): { sig: MethodInfo; owner: TypeInfo } | undefined {
   if (e.callee.kind !== "MemberExpr") return undefined;
   const { object, property } = e.callee;
   if (object.kind === "Identifier" && !ctx.lookup(object.name) && ctx.types.has(object.name)) return undefined;

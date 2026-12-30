@@ -28,6 +28,7 @@ import { typeReceived } from "./sentValues.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
+import { lentMethod } from "./lentReturns.js";
 import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn, inferBorrows, type BorrowedReturn } from "./borrows.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
@@ -2502,7 +2503,9 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   const self = dispose || isIteratorNext(info, m.name) || mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
   const params = m.params.map((p, i) => declareParam(p.name, mi.params[i]!, ctx));
   const vis = exported && !m.isPrivate ? "pub " : "";
-  const retCode = mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${writableResult(mi, renderType(mi.ret, ctx.uses)) ?? renderType(generatorOutput(mi.ret, ctx), ctx.uses)}`;
+  const lent = info.isTrait ? undefined : lentMethod(mi);
+  ctx.currentLent = lent;
+  const retCode = lent ? borrowedReturnType(lent, mi.ret, ctx)!.replace("&'a ", "&") : mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${writableResult(mi, renderType(mi.ret, ctx.uses)) ?? renderType(generatorOutput(mi.ret, ctx), ctx.uses)}`;
   out.comments(m.comments, { doc: true });
   if (writtenThrough(mi) && !info.isTrait) out.line("#[allow(dead_code)]");
   const display = m.name === "toString" && info.standard?.display &&
@@ -2519,6 +2522,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
     leaveMethod(ctx);
     out.line("}");
   }
+  ctx.currentLent = undefined;
   out.comments(m.after);
   ctx.popScope();
   leaveGenerics(m.typeParams, ctx);
