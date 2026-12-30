@@ -41,7 +41,7 @@ describe("@const functions", () => {
   });
 
   it.each([
-    ["a text parameter", "function f(s: string): int { return 1; }", "the parameter `s` cannot be computed at compile time"],
+    ["a list of texts", "function f(s: string[]): int { return 1; }", "the parameter `s` cannot be computed at compile time"],
     ["a growable array", "function f(): int { let xs: int[] = []; return 1; }", "`xs` cannot be computed at compile time"],
     ["console.log", "function f(): int { console.log(1); return 1; }", "`log` cannot run at compile time"],
     ["for...of", "function f(xs: FixedArray<int, 2>): int { let t = 0; for (const x of xs) t += x; return t; }", "for...of cannot run at compile time"],

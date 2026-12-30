@@ -4053,6 +4053,58 @@ task.minutes = 5;       // refusé si `tasks` est lu ensuite : change `task` ava
 
 Voir [writtenReturns.ts](examples/writtenReturns.ts) et [changedElements.ts](examples/changedElements.ts).
 
+## Arguments variables, constantes et macros d'autres crates
+
+### Un nombre quelconque d'arguments
+
+En Rust, il faudrait une `macro_rules!`. Ici, tu écris un paramètre rest générique :
+
+```ts
+function show<A extends Display[]>(...args: A): string {
+  let out = "";
+  for (const a of args) out += `[${a}]`;
+  return out;
+}
+show(1, "a", true);
+```
+
+rust-ts crée une fonction par nombre d'arguments (`show_3<A1, A2, A3>`), où la boucle est écrite en entier. Rien n'est mis dans une `Box`.
+
+- `A extends Display[]` accepte tout ce qui s'affiche, `A extends Shape[]` tout ce qui implémente `Shape`.
+- Dans le corps, utilise `for (const a of args)`, `args.length`, `args[0]` ou `autre(...args)`.
+- Pas encore possible : `break` et `continue` dans cette boucle, et l'export d'une telle fonction.
+
+Voir [variadics.ts](examples/variadics.ts).
+
+### Une constante calculée par rustc dans une fonction
+
+```ts
+function rent(days: int): int {
+  /** @const */
+  const perDay = price("large"); // price est une fonction @const
+  return days * perDay;          // const PER_DAY: i32 = price("large");
+}
+```
+
+La compilation s'arrête si la valeur dépend de l'exécution. Une fonction `@const` peut aussi recevoir et renvoyer des textes, choisis parmi des textes littéraux ou ses paramètres. Voir [compileTimeTexts.ts](examples/compileTimeTexts.ts).
+
+### Les macros derive de n'importe quelle crate
+
+```ts
+import { Builder } from "rust:derive_builder@0.20";
+
+/** @derive(Builder) @builder(setter(into)) */
+export interface Job {
+  title: string;
+  /** @builder(default = "3") */
+  retries: int;
+}
+```
+
+La version va dans `Cargo.toml`. Un tag suivi de parenthèses devient un attribut Rust, sur le type ou sur un champ (`@source()` donne `#[source]`). Pour `serde`, `thiserror` et `clap`, rust-ts choisit la version : importe-les sans `@`. Une macro derive est du code que Cargo télécharge et exécute pendant la compilation : n'importe que des crates en qui tu as confiance.
+
+Voir [crateDerives.ts](examples/crateDerives.ts).
+
 ## Libération des ressources avec `using`
 
 Une classe qui déclare une méthode publique synchrone `[Symbol.dispose](): void` reçoit une implémentation de `std::ops::Drop`. Le compilateur applique donc le destructeur à toutes les instances de cette classe, même celles créées avec `let` ou `const`.

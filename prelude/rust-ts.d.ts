@@ -132,6 +132,11 @@ declare module "rust:serde" {
 }
 declare module "rust:thiserror" { export const Error: unique symbol; }
 declare module "rust:clap" { export const Parser: unique symbol; }
+/** Any value that can be printed: function show<A extends Display[]>(...args: A). */
+interface Display { toString(): string; }
+
+/** The derive macros of any crate, with its version: import { Builder } from "rust:derive_builder@0.20"; */
+declare module "rust:*";
 declare module "rust:std/time" {
   export class Duration {
     private constructor();

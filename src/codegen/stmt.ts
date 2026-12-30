@@ -42,7 +42,8 @@ import { innerStarts, simpleStart, splitLoop } from "./fastForms.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, containsTrait, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
-import { explicitDerives } from "./derives.js";
+import { constTextHeader, emitConstLet, lendConstTexts } from "./constTexts.js";
+import { explicitDerives, fieldAttributes } from "./derives.js";
 import { inferArrowResults, liftArrows } from "./topLevelArrows.js";
 import { liftGeneratorExpressions } from "./generatorExpressions.js";
 import { checkConstFunction } from "./constFunctions.js";
@@ -338,7 +339,10 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       ctx.localFunctions.set(s.name, s);
       ctx.fns.set(s.name, { ...sigOf(s.params, s.returnType), typeParams: s.typeParams, async: s.async });
       if (s.generator) ctx.fns.get(s.name)!.ret.generatorName = s.name;
-      if (s.constant) ctx.fns.get(s.name)!.constant = true;
+      if (s.constant) {
+        ctx.fns.get(s.name)!.constant = true;
+        lendConstTexts(ctx.fns.get(s.name)!);
+      }
       if (s.cAbi) {
         const sig = ctx.fns.get(s.name)!;
         if (s.cAbi === "import") sig.foreignC = true;
@@ -562,6 +566,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   const result = writableResult(sig, renderType(ret, ctx.uses)) ?? renderType(ret, ctx.uses);
   const retCode = borrowedReturnType(borrow, ret, ctx) ?? (ctx.resultMode ? ` -> Result<${result}, crate::RustTsError>`
     : ret.name === "()" ? "" : ` -> ${result}`);
+  const texts = constTextHeader(fn, sig, params);
   const header = out.lines.length;
   beginBounds(sig, fn.typeParams, ctx);
   out.line();
@@ -572,7 +577,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   ctx.resultMode = false;
   ctx.genericHeaders.push(() => {
     const generics = borrow && !(borrow.kind === "struct" && borrow.param < 0) ? withLifetime(genericList(fn.typeParams, true, ctx.inferredBounds.get(sig))) : writableGenerics(sig, genericList(fn.typeParams, true, ctx.inferredBounds.get(sig)));
-    out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}${fn.constant ? "const " : ""}fn ${name}${generics}(${params.join(", ")})${retCode}${projectionClauses(fn.typeParams, ctx.inferredBounds.get(sig))} {`;
+    out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}${fn.constant ? "const " : ""}fn ${name}${texts?.lifetime ? withLifetime(generics) : generics}(${(texts?.params ?? params).join(", ")})${texts?.ret ?? retCode}${projectionClauses(fn.typeParams, ctx.inferredBounds.get(sig))} {`;
   });
   out.line("}");
   out.comments(fn.after);
@@ -2201,7 +2206,7 @@ export function emitLet(s: LetDecl, ctx: Ctx): string {
   }
   if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
   // Views and borrowed results, without a copy (borrows.ts, views.ts).
-  const view = emitAliasLet(s, ctx.reassigned.has(s), ctx) ?? emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
+  const view = emitConstLet(s, ctx) ?? emitAliasLet(s, ctx.reassigned.has(s), ctx) ?? emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
@@ -2349,6 +2354,7 @@ function emitStruct(
     // A field read only by typeof (typeofCheck.ts) is not read by the Rust code.
     if ((f.optional || typeofField(name, fname, ctx)) && !fvis) out.line("#[allow(dead_code)]");
     out.comments(fieldDecls.get(fname)?.comments, { doc: true });
+    fieldAttributes(name, fieldDecls.get(fname)?.comments, fieldDecls.get(fname)?.pos ?? 0, ctx).forEach(attr => out.line(attr));
     const storage = f.boxedLink ? ty("Option", ty("Box", f.ty.args[0]!)) : f.ty;
     if (rustName(fname) !== fname) renames.push([out.lines.length, fname]);
     if (storage.name === "Option") optionals.push(out.lines.length);

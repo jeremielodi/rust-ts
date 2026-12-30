@@ -1,9 +1,10 @@
 // Explicit bindings only. Never interpolate arbitrary import paths into Rust.
+import { crateImport } from "../crateDerives.js";
 import { macroBindings } from "./derives.js";
 import type { CallExpr, ImportDecl } from "../ast.js";
 import { fail, type Ctx, type FnSig } from "./context.js";
 import { ATOM, emitExpr, inferType, wrap } from "./expr.js";
-import type { CargoFeature } from "../cargo.js";
+import { MANAGED_CRATES, type CargoFeature } from "../cargo.js";
 import { BOOL, DURATION, F64, STRING, UUID, isInt, ty, type Ty } from "./types.js";
 
 interface Binding {
@@ -49,8 +50,24 @@ export function importRust(imp: ImportDecl, ctx: Ctx): void {
     }
     return;
   }
+  const crate = crateImport(imp.source);
+  if (crate) {
+    const name = crate.crate.replaceAll("-", "_");
+    if (macroBindings.has("rust:" + name)) fail(`rust-ts chooses the version of ${name}`, imp.pos, `import it without a version: "rust:${name}"`);
+    if (MANAGED_CRATES.has(crate.crate)) fail(`rust-ts already manages the crate ${crate.crate}`, imp.pos);
+    if ([...ctx.features].some(f => f.startsWith(`crate:${crate.crate}@`) && f !== `crate:${crate.crate}@${crate.version}`))
+      fail(`${crate.crate} is imported with two versions`, imp.pos);
+    if (!imp.bindings.length) fail("import a named derive macro", imp.pos);
+    for (const b of imp.bindings) {
+      if (b.typeOnly || !/^[A-Za-z_]\w*$/.test(b.name) || b.name === "default") fail("expected a derive macro: import { Name }", b.pos);
+      if (!ctx.unbound(b.local) || ctx.deriveImports.has(b.local)) fail("duplicate import " + b.local, b.pos);
+      ctx.deriveImports.set(b.local, name + "::" + b.name);
+    }
+    ctx.features.add(`crate:${crate.crate}@${crate.version}`);
+    return;
+  }
   const binding = bindings.get(imp.source);
-  if (!binding) fail("unsupported Rust module " + imp.source, imp.pos, "supported: " + [...bindings.keys()].join(", "));
+  if (!binding) fail("unsupported Rust module " + imp.source, imp.pos, "supported: " + [...bindings.keys()].join(", ") + "; for a derive macro, give the version: rust:derive_builder@0.20");
   const [b] = imp.bindings;
   if (imp.bindings.length !== 1 || b?.name !== binding.name)
     fail(`use import { ${binding.name} } from "${imp.source}"`, imp.pos);

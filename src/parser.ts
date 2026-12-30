@@ -7,6 +7,7 @@ import type {
   LetDecl, Literal, MatchArm, MatchExpr, MethodDecl, ObjectExpr, ObjectSpreadExpr, Param, Pattern, Program, Stmt, TypeNode,
 } from "./ast.js";
 import { CompileError } from "./diagnostics.js";
+import { expandVariadics } from "./variadics.js";
 import { readDerives } from "./derives.js";
 import { readLayout } from "./layout.js";
 import { SourceComments } from "./sourceComments.js";
@@ -276,12 +277,16 @@ function generics(list: O.TSTypeParameterDeclaration | null | undefined) {
         inBound = false;
       }
     }
-    if (p.constraint) addBound(p.constraint);
+    // A extends Display[]: any number of types (variadics.ts). What they need is inferred from the body.
+    const list = p.constraint?.type === "TSArrayType" ? p.constraint.elementType : undefined;
+    const any = list?.type === "TSUnknownKeyword" || (list?.type === "TSTypeReference" && list.typeName.type === "Identifier" && list.typeName.name === "Display");
+    if (list && !any) addBound(list);
+    else if (p.constraint && !list) addBound(p.constraint);
     if (bounds.has("Kind") && !ownKind) {
       if (bounds.size > 1) fail(p, "a kind parameter has no other bound", name + " extends Kind");
       return { name, pos: p.start, kind: true };
     }
-    return { name, pos: p.start, ...(bounds.size && { bounds: [...bounds] }),
+    return { name, pos: p.start, ...(list && { variadic: true }), ...(bounds.size && { bounds: [...bounds] }),
       ...(boundTypes.some(Boolean) && { boundTypes }) };
   });
   return { typeParams };
@@ -452,10 +457,18 @@ class Lowering {
     if (localExports.length)
       exportLocals(localExports, program, referencedNames(n.body.filter(s => s.type !== "ImportDeclaration" && !isReexport(s))));
     this.constant?.finish(program);
+    expandVariadics(program);
     return program;
   }
 
+  /** How many blocks hold the statement being read: a @const variable inside one is computed by rustc. */
+  private inBody = 0;
   private block(n: O.FunctionBody, functionBody = false): Block {
+    this.inBody++;
+    try { return this.blockBody(n, functionBody); } finally { this.inBody--; }
+  }
+
+  private blockBody(n: O.FunctionBody, functionBody: boolean): Block {
     const body: Stmt[] = [];
     const contracts: Contract[] = [];
     const list = splitDeclarations(n.body);
@@ -518,7 +531,12 @@ class Lowering {
         }
       }
       // The @const of JSDoc on a variable says nothing new.
-      if (/(?:^|\n)\s*(?:\/\*\*|\*)?\s*@const\b/.test(doc.text) && stmt.kind !== "LetDecl") {
+      if (/(?:^|\n)\s*(?:\/\*\*|\*)?\s*@const\b/.test(doc.text) && (stmt.kind !== "LetDecl" || this.inBody)) {
+        if (stmt.kind === "LetDecl") {
+          if (stmt.mutable || stmt.pattern || !stmt.init || stmt.using) fail(s, "@const requires a const with a plain name and a value");
+          stmt.constant = true;
+          return stmt;
+        }
         if (stmt.kind !== "FnDecl") fail(s, "@const requires a function");
         stmt.constant = true;
       }

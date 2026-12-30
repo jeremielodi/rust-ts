@@ -23,7 +23,7 @@ export interface BorrowedReturn {
 // passed as a callback must retain its original owned return type.
 export function inferBorrows(program: Program, ctx: Ctx): void {
   const candidates = program.body.filter((s): s is FnDecl => s.kind === "FnDecl" && !s.exported &&
-    !s.async && !s.generator && !s.body.contracts?.length &&
+    !s.async && !s.generator && !s.constant && !s.body.contracts?.length &&
     s.body.body.length === 1 && s.body.body[0]?.kind === "ReturnStmt");
   const branching = program.body.filter((s): s is FnDecl => s.kind === "FnDecl" && !s.exported && !s.async && !s.generator &&
     !s.body.contracts?.length && !s.blanket && !s.cAbi && !s.constant && !candidates.includes(s) && lendable(ctx.fns.get(s.name)?.ret ?? UNKNOWN, ctx));

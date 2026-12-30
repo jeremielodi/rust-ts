@@ -439,6 +439,10 @@ export interface TypeParam {
   name: string;
   /** `N extends number`: the size of an array (codegen/constGenerics.ts). */
   const?: boolean;
+  /** `A extends Display[]`: the types of a rest parameter (variadics.ts). */
+  variadic?: boolean;
+  /** Printed with `Display`, as JavaScript shows a text, and not with `Debug`. */
+  printed?: boolean;
   /** `F extends Kind`: stands for a type constructor (codegen/kinds.ts). */
   kind?: boolean;
   associated?: boolean;
@@ -495,6 +499,8 @@ export type BindingPattern =
       rest?: Binding };
 
 export interface LetDecl extends Commented {
+  /** `@const` above a local variable: rustc computes it (constTexts.ts). */
+  constant?: boolean;
   patternConstant?: boolean;
   /** Temporary for an object rest on a possible Express request body. */
   restBody?: boolean;
@@ -555,6 +561,8 @@ export interface KindDecl extends Commented {
 /** Fields only → struct; methods only → trait (decided during codegen). */
 export interface DeriveOptions {
   names: string[];
+  /** The attributes of a derive macro, as Rust writes them (crateDerives.ts). */
+  attributes?: string[];
   error?: string;
   rename?: string;
   command?: string;

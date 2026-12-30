@@ -11,13 +11,14 @@ import { isNonNull } from "../nonNull.js";
 import type { Expr, FnDecl, Stmt } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { constEnumTest, isConstMath, isEnumMember } from "./constMath.js";
+import { isConstTextTest } from "./constTexts.js";
 import { inferType } from "./expr.js";
 import { mathFunction } from "./math.js";
 import { integerMethod } from "./integers.js";
 import { moduleConstants } from "./moduleConstants.js";
-import { isFloat, isInt, isKnown, isNumeric, renderType, resolveType, type Ty } from "./types.js";
+import { isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, type Ty } from "./types.js";
 
-const HINT = "a @const function works on numbers, booleans, enums, and fixed arrays and objects of them";
+const HINT = "a @const function works on numbers, booleans, enums, literal texts, and fixed arrays and objects of them";
 
 /** A type that rustc can compute: a number, a boolean, or a FixedArray of them. */
 const isConstType = (t: Ty): boolean => t.name === "Vec" ? !!t.size && isConstType(t.args[0]!) : isNumeric(t) || t.name === "bool" || !!t.enum;
@@ -37,7 +38,7 @@ function refuseCopy(e: Expr | undefined, ctx: Ctx): void {
 }
 
 function checkType(t: Ty, what: string, pos: number, ctx: Ctx): void {
-  if (!isConstType(t) && !isConstStruct(t, ctx)) fail(`${what} cannot be computed at compile time${isKnown(t) ? `: \`${renderType(t)}\`` : ""}`, pos, HINT);
+  if (!isString(t) && !isConstType(t) && !isConstStruct(t, ctx)) fail(`${what} cannot be computed at compile time${isKnown(t) ? `: \`${renderType(t)}\`` : ""}`, pos, HINT);
 }
 
 /** Checks the body of a @const function: what is left is valid in a Rust `const fn`. */
@@ -84,6 +85,7 @@ export function checkConstFunction(fn: FnDecl, ctx: Ctx): void {
           stmt(s.body);
         });
       case "SwitchStmt":
+        if (isString(inferType(s.subject, ctx))) fail("a switch on a text cannot run at compile time", s.pos, 'compare the text: if (kind === "big") { ... }');
         expr(s.subject);
         for (const c of s.cases) scoped(() => { c.tests.forEach(t => expr(t)); stmts(c.body); });
         return;
@@ -106,7 +108,6 @@ function checkExpr(e: Expr, ctx: Ctx, statement = false, body = false): void {
   const refuse = (what: string, hint = HINT): never => fail(`${what} cannot run at compile time`, e.pos, hint);
   switch (e.kind) {
     case "Literal":
-      if (e.litKind !== "number" && e.litKind !== "boolean") refuse("a text");
       return;
     case "Identifier":
       if (ctx.lookup(e.name)) return;
@@ -114,6 +115,8 @@ function checkExpr(e: Expr, ctx: Ctx, statement = false, body = false): void {
       return;
     case "UnaryExpr": return visit(e.operand);
     case "BinaryExpr":
+      if (isString(inferType(e, ctx))) refuse("building a text", "choose between literal texts");
+      if (isString(inferType(e.left, ctx)) && !(body && isConstTextTest(e, ctx))) refuse("this comparison", 'compare with a literal: kind === "big"');
       if (inferType(e.left, ctx).enum && !(body && constEnumTest(e, ctx))) refuse("this comparison", "compare with a member: color === Color.Red");
       visit(e.left);
       visit(e.right);
@@ -172,6 +175,13 @@ function filledItem(e: Expr): Expr | undefined {
   return made.kind === "NewExpr" && made.className === "Array" && made.args[0]?.kind === "Literal" ? e.args[0] : undefined;
 }
 
+/** The value of a local constant. */
+export function checkConstValue(e: Expr, t: Ty, ctx: Ctx): void {
+  checkType(t, "this value", e.pos, ctx);
+  checkExpr(e, ctx, false, true);
+  refuseCopy(e, ctx);
+}
+
 /** The expression calls a @const function. */
 export function callsConst(e: Expr, ctx: Ctx): boolean {
   let found = false;
@@ -191,7 +201,7 @@ export function callsConst(e: Expr, ctx: Ctx): boolean {
  * holds nothing that needs the program to run. Otherwise it stays a LazyLock.
  */
 export function isConstInit(e: Expr, t: Ty, ctx: Ctx): boolean {
-  if (!isConstType(t) || !callsConst(e, ctx)) return false;
+  if (!(isConstType(t) || isString(t)) || !callsConst(e, ctx)) return false;
   try {
     checkExpr(e, ctx);
     return true;

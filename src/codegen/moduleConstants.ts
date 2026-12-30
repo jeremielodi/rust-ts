@@ -190,7 +190,7 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
     const literal = init.kind === "Literal" && (isCopy(t) && (init.litKind === "number" || init.litKind === "boolean") ||
       init === decl.init && init.litKind === "string" && isString(t)) ||
       // const DAY_MS = 24 * 3600 * 1000: a Rust const too (numbers.ts).
-      (isNumeric(t) && isLiteralArithmetic(decl.init)) || (isCopy(t) && !t.size && isConstInit(decl.init, t, ctx));
+      (isNumeric(t) && isLiteralArithmetic(decl.init)) || ((isCopy(t) || isString(t)) && !t.size && isConstInit(decl.init, t, ctx));
     const computed = !literal && isConstInit(decl.init, t, ctx);
     const staticName = staticNameOf(decl, taken, literal);
     constants.set(decl.name, { name: decl.name, path: staticName, staticName, ty: t, decl, ...(literal && { literal }), ...(computed && { computed }) });
@@ -309,7 +309,9 @@ export function emitConstantStatics(ctx: Ctx): string[] {
     const reads = names([{ kind: "ExprStmt", expr: decl.init!, pos: decl.pos }]);
     const others = [...registry(ctx).values()].filter(o => o !== c && reads.has(o.name));
     // const SLUG = /[^a-z0-9]+/g: the static compiles the pattern itself (regex.ts).
+    ctx.inConst = !!(c.literal || c.computed) && callsConst(decl.init!, ctx);
     const init = regexConstant(decl.init!, ctx) ?? withConstants(ctx, () => emitOwned(decl.init!, ctx, c.ty), new Set(others.map(o => o.name)), c.literal || c.computed);
+    ctx.inConst = false;
     const vis = decl.exported ? "pub(crate) " : "";
     const type = renderType(c.ty, ctx.uses);
     if (decl.patternConstant) lines.push("#[allow(dead_code)]");
@@ -320,7 +322,7 @@ export function emitConstantStatics(ctx: Ctx): string[] {
       continue;
     }
     if (c.literal) {
-      lines.push(`${vis}const ${c.staticName}: ${type} = ${init};`);
+      lines.push(`${vis}const ${c.staticName}: ${isString(c.ty) ? "&str" : type} = ${init};`);
       continue;
     }
     if (c.computed) {

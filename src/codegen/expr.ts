@@ -7,6 +7,8 @@ import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { lentSlice } from "./lentSlices.js";
+import { constText, constTextTest, givesConstText } from "./constTexts.js";
+import { checkPrintedArgs } from "./printedArgs.js";
 import { heldCall, heldField, heldMethod } from "./optionalWrites.js";
 import { emitAliasAssign } from "./mutableAliases.js";
 import { chosenPlace, emitChosen, lendsForWriting, ownedChain } from "./mutableReturns.js";
@@ -511,7 +513,9 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     // A double has the digits of JavaScript (doubleText.ts).
     const double = optional ? undefined : shownDouble(part.expr, t, !!part.printed, ctx);
     const shown = optional ?? (double ? { spec: "", code: double } : undefined);
-    const spec = shown ? shown.spec : isDisplay(t) || ctx.types.get(t.name)?.standard?.display ? "" : ":?";
+    const printed = !shown && ctx.types.get(t.name)?.parameter?.printed;
+    if (printed) requireBound(t, "std::fmt::Display", ctx);
+    const spec = printed ? "" : shown ? shown.spec : isDisplay(t) || ctx.types.get(t.name)?.standard?.display ? "" : ":?";
     if (spec && !shown) requireBound(t, "std::fmt::Debug", ctx);
     const v = part.expr.kind === "Identifier" ? ctx.lookup(part.expr.name) : undefined;
     if (v && !shown && !part.comments && !part.after && /^[a-z_][a-z0-9_]*$/.test(v.rustName)) {
@@ -554,6 +558,8 @@ function checkEnumValue(e: Expr, expected: Ty, ctx: Ctx): void {
  */
 // A value context consumes its operand. Reads, receivers and formatting borrow it.
 export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
+  const text = constText(e, ctx);
+  if (text !== undefined) return text;
   const decided = typeofRewrite(e, ctx);
   if (decided) return emitOwned(decided, ctx, expected);
   // A value of an array of SQL parameters of several types (sqlValues.ts).
@@ -1011,6 +1017,8 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): 
   if (e.right.kind === "Identifier" && e.right.name === "None" && inferType(e.left, ctx).name === "RustTsOutcome")
     return (e.op === "!==" ? "!" : "") + wrap(e.left, ctx, ATOM) + ".done";
   const enums = ctx.inConst ? constEnumTest(e, ctx) : undefined;
+  const texts = constTextTest(e, ctx);
+  if (texts) return texts;
   if (enums) return `${enums.negated ? "!" : ""}matches!(${emitExpr(enums.value, ctx)}, ${emitExpr(enums.member, ctx)})`;
   if (e.op === "??") return emitPatternDefault(e, ctx) ?? emitCoalesce(e.left, e.right, ctx);
   if (e.op === "&&" || e.op === "||") {
@@ -1644,7 +1652,15 @@ function isCStrRead(e: CallExpr, ctx: Ctx): boolean {
     c.object.name === "CStr" && ctx.unbound("CStr");
 }
 
+/** Calls being written without the copy of their text (constTexts.ts). */
+const plainText = new WeakSet<CallExpr>();
+
 export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false): string {
+  if (givesConstText(e, ctx) && !plainText.has(e)) {
+    plainText.add(e);
+    try { return emitCall(e, ctx) + ".to_string()"; } finally { plainText.delete(e); }
+  }
+  checkPrintedArgs(e, ctx);
   const received = emitReceived(e);
   if (received) return e.args[0] ? inlineYield(e.args[0], received, ctx) : received;
   const simd = simdCall(e, ctx);

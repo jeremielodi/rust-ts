@@ -1,4 +1,5 @@
 import type { DeriveOptions, Stmt } from "./ast.js";
+import { helperAttributes } from "./crateDerives.js";
 import { CompileError } from "./diagnostics.js";
 
 export function readDerives(doc: string, stmt: Stmt): void {
@@ -31,4 +32,5 @@ export function readDerives(doc: string, stmt: Stmt): void {
     }
     stmt.derive = options;
   }
+  if (options.names.length) options.attributes = helperAttributes(doc, stmt.pos);
 }

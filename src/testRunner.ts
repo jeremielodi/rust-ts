@@ -26,7 +26,7 @@ function invoke(tool: string, args: string[]): number {
 function runHarness(rust: string, args: string[], features: Features, runtime: RuntimeFile[]): number {
   const dir = mkdtempSync(join(tmpdir(), "rust-ts-test-"));
   try {
-    if (features.has("fs") || features.has("json") || features.has("fetch") || features.has("http") || features.has("postgres")) {
+    if (features.has("fs") || features.has("json") || features.has("fetch") || features.has("http") || features.has("postgres") || [...features].some(f => f.startsWith("crate:"))) {
       const manifest = writeCargoProject(dir, rust, features, runtime);
       return invoke("cargo", ["test", "--manifest-path", manifest, "--", ...args]);
     }

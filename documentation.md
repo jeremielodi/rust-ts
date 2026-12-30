@@ -631,6 +631,18 @@ A variable that holds a part of another value, and changes it, borrows that part
 
 Compilation stops with a message when `tasks` is used while `first` is still needed, when a stored function uses `first`, and when the value may or may not be shared (`ok ? tasks[0] : new Task()`). A value that is stored again (`groups.set(k, list)`) stays a copy. Two names for one value are followed too: after `const x = tasks[0]; tasks[0].minutes = 9;` or `tasks.push(task); task.minutes = 5;`, reading the changed field through the other name is refused, since the native program would show the old value. Read the value again, change it before it is stored, or copy it on purpose (`{ ...value }`, `[...list]`). See [changedElements.ts](examples/changedElements.ts).
 
+### Any number of arguments, local constants and other crates
+
+| TypeScript | Rust |
+|---|---|
+| `function show<A extends Display[]>(...args: A)` called as `show(1, "a")` | `fn show_2<A1: Display, A2: Display>(args1: &A1, args2: &A2)` |
+| `/** @const */ const side = sq(3);` inside a function | `const SIDE: i32 = sq(3);` |
+| `/** @const */ function size(n: int): string` | `const fn size(n: i32) -> &'static str` |
+| `import { Builder } from "rust:derive_builder@0.20";` with `@derive(Builder)` | `#[derive(derive_builder::Builder)]` and the dependency |
+| `/** @builder(default = "3") */` above a field | `#[builder(default = "3")]` |
+
+The body of a function with any number of arguments reads them with `for...of`, `args.length`, `args[0]` or `other(...args)`. It cannot be exported yet. A derive macro is code that Cargo downloads and runs during the build. See [variadics.ts](examples/variadics.ts), [compileTimeTexts.ts](examples/compileTimeTexts.ts) and [crateDerives.ts](examples/crateDerives.ts).
+
 ## 6. Arrays and collections
 
 ```typescript

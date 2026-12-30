@@ -1,4 +1,5 @@
-import type { ClassDecl, EnumDecl, InterfaceDecl, UnionDecl } from "../ast.js";
+import { docOf, helperAttributes } from "../crateDerives.js";
+import type { ClassDecl, Comment, EnumDecl, InterfaceDecl, UnionDecl } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { rustStringLiteral } from "./expr.js";
 import { isCopy, isFloat } from "./types.js";
@@ -62,5 +63,14 @@ export function explicitDerives(s: Decl, ctx: Ctx) {
     if (!serde) error("@serde requires a Serialize or Deserialize derive");
     attrs.push(`#[serde(rename_all = "${config.rename}")]`);
   }
+  // Only a macro reads attributes: without one, the tags are documentation.
+  const macros = [...traits].filter(t => t.includes("::"));
+  if (macros.length) attrs.push(...config.attributes ?? []);
   return { traits, attrs };
+}
+
+/** The attributes written above a field (`@builder(default = "3")`), when its type derives a macro. */
+export function fieldAttributes(type: string, comments: Comment[] | undefined, pos: number, ctx: Ctx): string[] {
+  const names = ctx.types.get(type)?.derive?.names ?? [];
+  return names.some(n => ctx.deriveImports.has(n)) ? helperAttributes(docOf(comments), pos, true) : [];
 }
