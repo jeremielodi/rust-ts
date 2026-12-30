@@ -130,7 +130,11 @@ type Bindings = Map<string, Ty>;
 
 export function substitute(t: Ty, bindings: Bindings): Ty {
   // Apply<F, T>: the type itself, once F is known (kinds.ts).
-  if (t.name === "Apply" && t.args[0]?.path) return applyKind(bindings.get(t.args[0].name) ?? t.args[0], substitute(t.args[1]!, bindings));
+  if (t.name === "Apply" && t.args[0]?.path) {
+    const kind = t.args[0], known = bindings.get(kind.name);
+    // Inside the class itself, F is still F.
+    return applyKind(!known || (known.name === kind.name && !known.path && !known.kindBody) ? kind : known, substitute(t.args[1]!, bindings));
+  }
   return bindings.get(t.name) ?? (t.args.length ? { ...t, args: t.args.map(a => substitute(a, bindings)),
     ...(t.size && { size: substitute(t.size, bindings) }), ...(t.kindBody && { kindBody: substitute(t.kindBody, bindings) }) } : t);
 }

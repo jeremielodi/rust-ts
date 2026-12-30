@@ -8,7 +8,7 @@ import { isNonNull } from "../nonNull.js";
 import { compoundSet, discoverAssigns, takeAssignInterfaces, takenAssigns } from "./assignOperators.js";
 import { ATOM, emitArgs, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { enterGenerics, leaveGenerics, methodSig, requireBound } from "./generics.js";
-import { checkOperatorBounds, declareOperator, implementOperator } from "./operatorBounds.js";
+import { declareOperator, implementOperator } from "./operatorBounds.js";
 import { arithmeticMethod, emitArithmeticOperator, emitNegOperator, type ArithmeticOp, type OperatorMethods } from "./operators.js";
 import { declareParam, type Out } from "./stmt.js";
 import { isCopy, isInt, renderType } from "./types.js";
@@ -68,7 +68,6 @@ export function registerOperator(info: TypeInfo, method: string, op: CallKind): 
 
 /** After discoverAllOperators: the operator methods of the classes that implement the interfaces. */
 export function discoverOperatorInterfaces(program: Program, ctx: Ctx): void {
-  checkOperatorBounds(program, ctx);
   discoverAssigns(program, ctx);
   for (const s of program.body) {
     const refs = s.kind === "ClassDecl" ? implemented.get(s) : undefined;
@@ -197,7 +196,7 @@ export function emitOperatorCall(e: CallExpr, ctx: Ctx): string | undefined {
     return emitNegOperator({ kind: "UnaryExpr", op: "-", operand: receiver, pos: e.pos }, t, ctx);
   const binary = { kind: "BinaryExpr" as const, op: kind, left: receiver, right: e.args[0]!, pos: e.pos };
   const code = arithmeticMethod(ctx.types.get(t.name), kind) && emitArithmeticOperator(binary, t, kind, PRECEDENCE[kind]!, ctx);
-  if (!code) fail(`${e.callee.property}() must only read this and its operand, a number or a value of its class`, e.pos,
+  if (!code) fail(`${e.callee.property}() must only read this and its operand, a number or an object`, e.pos,
     "an operator method returns a new value and changes neither operand");
   return code;
 }

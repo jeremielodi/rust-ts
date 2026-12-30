@@ -421,8 +421,10 @@ export function renderType(t: Ty, uses?: Set<string>): string {
     name = collectionName(name);
     if (name === t.name) uses?.add(`use std::collections::${name};`);
   }
-  if (t.args.length === 0) return name;
-  return `${name}<${t.args.map((a) => renderType(a, uses)).join(", ")}>`;
+  // `Box<ListOf, Lists>`: Lists already tells the kind.
+  const args = t.args.filter(a => !a.kindBody && !a.path);
+  if (args.length === 0) return name;
+  return `${name}<${args.map((a) => renderType(a, uses)).join(", ")}>`;
 }
 
 export function isCopy(t: Ty): boolean {

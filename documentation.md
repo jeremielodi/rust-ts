@@ -3063,7 +3063,7 @@ Output:
 
 The interfaces are `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg` and `Index` (`get` and `set` become `t[i]`, and `t.set(i, t.get(i) + 1)` becomes `t[i] += 1`). `get` may also read a `Map` field: `return this.map.get(key)!;`. `AddAssign`, `SubAssign`, `MulAssign`, `DivAssign` and `RemAssign` turn `a.addAssign(b)` into `a += &b`.
 
-An operator interface is also a bound: `function total<T extends Add<T, T>>(xs: T[], zero: T): T` becomes `where for<'a> &'a T: std::ops::Add<&'a T, Output = T>`. The operand is `T` or a number. See [operatorBounds.ts](examples/operatorBounds.ts).
+An operator interface is also a bound: `function total<T extends Add<T, T>>(xs: T[], zero: T): T` becomes `where for<'a> &'a T: std::ops::Add<&'a T, Output = T>`. The operand is `T`, another class (`T extends Add<Vat, T>`), another type parameter or a number. See [operatorBounds.ts](examples/operatorBounds.ts).
 
 The bounds also work on classes, interfaces, generators and generic methods of interfaces ([operatorClasses.ts](examples/operatorClasses.ts)):
 
@@ -3275,6 +3275,8 @@ ready
 *Node.js: same output.*
 
 Every class that implements `Show` also receives `Print` in Rust.
+
+The interfaces can be generic, with the parameters of the target written before the receiver: `function pair<T, S extends Source<T>>(source: S): T[]` gives `impl<T, S: Source<T>> Pairs<T> for S`. An operator can be a bound (`T extends Priced & Add<Vat, T>`), and a body that copies the value adds `Clone` to the implementation. See [genericImpls.ts](examples/genericImpls.ts).
 
 ### Associated types
 
@@ -3563,6 +3565,8 @@ Output:
 ```
 
 *Node.js: same output.*
+
+A class can take a kind too, when another parameter knows it: `class Shelf<F extends Kind, C extends Container<F>>` becomes `struct Shelf<C: Container>`. An abstract class can have generic methods. See [genericImpls.ts](examples/genericImpls.ts).
 
 An interface with a `Kind` parameter, or with both type parameters and a generic method, is a constraint only: it cannot be the type of a value.
 

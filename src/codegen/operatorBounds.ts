@@ -4,7 +4,7 @@
 //     →  fn total<T>(xs: &[T], zero: T) -> T where for<'a> &'a T: std::ops::Add<&'a T, Output = T>
 //
 // The body borrows both operands (`&sum + &x`), as it does on a class: nothing is cloned.
-import type { Program, TypeNode, TypeParam } from "../ast.js";
+import type { TypeNode, TypeParam } from "../ast.js";
 import { fail, type Ctx, type MethodInfo, type ParamInfo, type TypeInfo } from "./context.js";
 import { assignOperand, registerAssign } from "./assignOperators.js";
 import { arithmeticMethod, type ArithmeticOp } from "./operators.js";
@@ -44,9 +44,11 @@ export function operatorBound(p: TypeParam, name: string, node: TypeNode, ctx: C
     return t;
   }
   const rhs = name === "Neg" ? undefined : t.args[0]!;
-  if (rhs && rhs.name !== p.name && !isNumeric(rhs))
-    fail(`the operand of ${name} is ${p.name} or a number`, node.pos, `${p.name} extends ${name}<${p.name}${ASSIGN.has(name) ? "" : `, ${p.name}`}>`);
-  const operand = rhs && (isNumeric(rhs) ? renderType(rhs) : `&'a ${p.name}`);
+  // `T extends Add<Vat, T>`: another class, or another type parameter.
+  const other = !!rhs && (ctx.types.get(rhs.name)?.isClass || !!ctx.types.get(rhs.name)?.parameter);
+  if (rhs && rhs.name !== p.name && !isNumeric(rhs) && !other)
+    fail(`the operand of ${name} is ${p.name}, a class or a number`, node.pos, `${p.name} extends ${name}<${p.name}${ASSIGN.has(name) ? "" : `, ${p.name}`}>`);
+  const operand = rhs && (isNumeric(rhs) ? renderType(rhs) : `&'a ${renderType(rhs, ctx.uses)}`);
   const clause = ASSIGN.has(name) ? `${p.name}: ${isNumeric(rhs!) ? "" : "for<'a> "}std::ops::${name}<${operand}>`
     : `for<'a> &'a ${p.name}: std::ops::${name}<${operand ? operand + ", " : ""}Output = ${renderType(t.args.at(-1)!, ctx.uses)}>`;
   const list = clauses.get(p) ?? [];
@@ -106,15 +108,4 @@ export function checkOperator(actual: Ty, name: string, ctx: Ctx, pos: number): 
   const sig = info.methods.get(methodOf(name))!;
   const borrows = op ? arithmeticMethod(info, op) : isNumeric(sig.params[0]!.ty) || assignOperand(info, methodOf(name), ctx)?.startsWith("&");
   if (!borrows) fail(`${methodOf(name)}() of ${actual.name} must only read its operand${op ? "s" : ""}`, pos, "Rust gives a borrow to the operator");
-}
-
-/** The bounds of a @blanket function are those of an impl for every type. */
-export function checkOperatorBounds(program: Program, ctx: Ctx): void {
-  const refuse = (params: TypeParam[] | undefined, what: string): void => {
-    for (const p of params ?? []) for (const b of p.bounds ?? [])
-      if (isOperatorBound(b, ctx)) fail(`${b} as a bound of ${what} is not supported yet`, p.pos, "give the bound to the functions that use the operator");
-  };
-  for (const s of program.body) {
-    if (s.kind === "FnDecl" && s.blanket) refuse(s.typeParams, "a @blanket function");
-  }
 }

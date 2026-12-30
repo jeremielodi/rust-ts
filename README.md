@@ -3139,7 +3139,23 @@ Le compilateur génère une seule fois `impl<T: Show> Print for T`. Le premier a
 
 Sous Node.js, le commentaire ne modifie aucun prototype. Utilise `print(value)` pour exécuter le même fichier dans les deux environnements. Les appels `value.print()` qui reposent uniquement sur cette annotation et les contraintes déduites sont propres au compilateur rust-ts.
 
-Cette version accepte une seule contrainte, deux traits sans paramètres génériques, une cible locale et des fonctions synchrones à arguments obligatoires. Elle refuse les cycles et les implémentations qui se chevauchent. Voir [blankets.ts](examples/blankets.ts).
+La cible est une interface du même fichier, et les fonctions sont synchrones, à arguments obligatoires. Les cycles et les implémentations qui se chevauchent sont refusés. Voir [blankets.ts](examples/blankets.ts).
+
+Les interfaces peuvent être génériques, et un opérateur peut servir de contrainte :
+
+```ts
+/** @blanket Pairs */
+function pair<T, S extends Source<T>>(source: S): T[] {   // impl<T, S: Source<T>> Pairs<T> for S
+  return [source.get(), source.get()];
+}
+
+/** @blanket Bill */
+function bill<T extends Priced & Add<Vat, T>>(price: T, vat: Vat): string {
+  return price.add(vat).label();
+}
+```
+
+Si le corps copie la valeur, rust-ts ajoute la contrainte `Clone` à l'implémentation. Voir [genericImpls.ts](examples/genericImpls.ts).
 
 La contrainte peut nommer plusieurs interfaces : `T extends Show & Named`.
 
@@ -3502,6 +3518,7 @@ En Rust, `F` devient un type associé générique : `trait Family { type F<T>; f
 
 - Dans une fonction écrite pour tous les conteneurs, une valeur `Apply<F, int>` est opaque. Seules les méthodes de l’interface peuvent la lire : le compilateur refuse de la copier, de la comparer ou de l’afficher.
 - Une contrainte ne peut pas fixer le conteneur : remplace `M extends Family<ListOf>` par `F extends Kind, M extends Family<F>`, ou nomme la classe.
+- Une classe peut prendre un `Kind`, si un autre paramètre le connaît : `class Shelf<F extends Kind, C extends Container<F>>`. Une classe abstraite peut avoir des méthodes génériques. Voir [genericImpls.ts](examples/genericImpls.ts).
 - Une interface qui a une méthode générique ou un paramètre `Kind` ne peut pas être le type d’une valeur. Utilise-la comme contrainte.
 
 Lance [kinds.ts](examples/kinds.ts) avec `rust-ts run examples/kinds.ts`. Il affiche la même sortie que sous Node.js.
@@ -4171,7 +4188,7 @@ function middle(a: Vec2, b: Vec2): Vec2 {
 ```
 
 - `Add`, `Sub`, `Mul`, `Div` et `Rem` prennent le type de l'opérande de droite et celui du résultat. `Neg` ne prend que le type du résultat. Chaque appel devient l'opérateur Rust, `&a + &b`, à travers `impl std::ops::Add for &Vec2`. Les deux opérandes sont seulement empruntés.
-- Une méthode d'opérateur lit `this` et son opérande sans les modifier, et renvoie une nouvelle valeur. L'opérande est un nombre ou une valeur de la même classe.
+- Une méthode d'opérateur lit `this` et son opérande sans les modifier, et renvoie une nouvelle valeur. L'opérande est un nombre ou un objet, de la même classe ou d'une autre : `class Price implements Add<Vat, Price>`.
 - `implements Index<int, Value>` transforme `t.get(i)` en `t[i]` (`impl Index`) et `t.set(i, v)` en `t[i] = v` (`impl IndexMut`). `get` renvoie un élément d'un tableau de la classe (`return this.items[i];`), et `set`, facultatif, l'écrit (`this.items[i] = value;`).
 - Une méthode `add` sans l'interface reste un appel de méthode ordinaire.
 - L'ordre, l'égalité et le hachage (`compareTo`, clés de `Map`) viendront dans une étape suivante.

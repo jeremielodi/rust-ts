@@ -5,6 +5,7 @@ import { applyComments } from "./comments.js";
 import { arithmeticType, emitArithmeticOperator, emitIndexOperator, emitNegOperator, indexType, negationType } from "./operators.js";
 import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from "./dispose.js";
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
+import { blanketPath } from "./blankets.js";
 import { lendsArgument, readTexts } from "./lentReturns.js";
 import { borrowOf, borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { lentSlice } from "./lentSlices.js";
@@ -1822,7 +1823,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     // A free @blanket call and a method call dispatch through the same trait.
     const blanket = c.kind === "Identifier" && target.symbol.kind === "function" && ctx.localFunctions.get(c.name)?.blanket;
     const path = blanket && c.kind === "Identifier"
-      ? `<${renderType(instance.args[0]!, ctx.uses)} as ${blanket}>::${rustName(c.name)}`
+      ? blanketPath(ctx.localFunctions.get(c.name)!, instance.args, ctx)
       : target.path + turbofish(instance.args, ctx);
     const declared = target.sig;
     return orderArguments(e, undefined, instance.sig, ctx, values => {

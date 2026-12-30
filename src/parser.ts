@@ -844,8 +844,8 @@ class Lowering {
         if (!("kind" in m) || m.kind === "get" || m.kind === "set" || m.optional) return unsupported(m);
         const fn = "params" in m ? m : m.value;
         const isAsync = "async" in fn && fn.async;
-        if (abstract && (isAsync || fn.typeParameters || isPrivate || m.static))
-          fail(m, "an abstract trait requires public synchronous instance methods without method type parameters");
+        if (abstract && (isAsync || isPrivate || m.static))
+          fail(m, "an abstract trait requires public synchronous instance methods");
         if (isAsync && m.kind === "constructor") fail(m, "a constructor cannot be async");
         // The return type of [Symbol.iterator]() (`this`, or the iterator) is the class itself.
         // `*walk(): Generator<T>`: a generator method (codegen/iterables.ts).
@@ -905,10 +905,12 @@ class Lowering {
       return { kind: "TypeRef" as const, name: t.expression.name, args: t.typeArguments?.params.map(typeNode) ?? [], pos: t.start };
     });
     if (base) traits.unshift({ kind: "TypeRef", name: base, args: s.superTypeArguments?.params.map(typeNode) ?? [], pos: s.start });
-    if (s.typeParameters?.params.some(p => p.constraint?.type === "TSTypeReference" && p.constraint.typeName.type === "Identifier" &&
-        p.constraint.typeName.name === "Kind") && !ownKind)
-      fail(s, "a kind parameter belongs to an interface, a function or a method", "class Lists implements Family<ListOf> { ... }");
-    return { kind: "ClassDecl", ...common, ...generics(s.typeParameters), ctor, implements: traits, ...(base && { base }) };
+    const own = generics(s.typeParameters);
+    // `class Box<F extends Kind, C extends Family<F>>`: C tells what F is.
+    const kinds = ownKind ? [] : own.typeParams?.filter(p => p.kind) ?? [];
+    if (kinds.some(k => !own.typeParams!.some(p => p.boundTypes?.some(b => b?.kind === "TypeRef" && b.args.some(a => a.kind === "TypeRef" && a.name === k.name)))))
+      fail(s, "a kind parameter belongs to an interface, a function or a method", "class Lists implements Family<ListOf> { ... }, or class Box<F extends Kind, M extends Family<F>>");
+    return { kind: "ClassDecl", ...common, ...own, ctor, implements: traits, ...(base && { base }) };
   }
 
   /** A field type. A string literal type (`kind: "circle"`) is a tag: only interface and union members may declare one. */

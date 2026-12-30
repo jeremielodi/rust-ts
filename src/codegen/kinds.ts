@@ -22,6 +22,9 @@ import { Out } from "./stmt.js";
 /** A kind, or a parameter that stands for one. */
 export const isKindTy = (t: Ty) => !!t.path || !!t.kindBody;
 
+/** `M::F<T>` somewhere in the type: Rust must know that M implements the interface. */
+export const appliesKind = (t: Ty): boolean => !!t.path || t.args.some(appliesKind);
+
 type KindTypes = ReadonlyMap<string, { typeParams?: TypeParam[]; parameter?: TypeParam; kindBody?: Ty; kindPath?: string }>;
 
 /** `Apply<F, T>`, a kind and `this["T"]`; undefined for every other type. */

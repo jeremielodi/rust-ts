@@ -71,7 +71,7 @@ import { emitUploadStatics, uploadParams } from "./expressMulter.js";
 import { asyncPrefix, enterMethod, leaveMethod, methodAsync } from "./asyncMethods.js";
 import { readPattern, unusedPattern } from "./patterns.js";
 import { discoverLending, emitLentLet, emitLentReturn, lentLet, lentLoop, lentReturnType, lentType } from "./lending.js";
-import { checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding } from "./kinds.js";
+import { appliesKind, checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding } from "./kinds.js";
 import { indexedIterator } from "./arrayCopies.js";
 import { closedMethod, closedUses, discoverClosedTraits, markClosedTrait, writeClosedTraits } from "./closedTraits.js";
 import { refuseGenericObjects } from "./genericMethods.js";
@@ -414,6 +414,8 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       for (const p of info.typeParams ?? []) {
         if (info.isTrait && [...info.methods.values()].some(m =>
           uses(m.ret, p.name) || m.params.some(arg => uses(arg.ty, p.name)))) continue;
+        // `Box<F extends Kind, M extends Family<F>>`: F is part of the bound of M.
+        if (p.kind) continue;
         if (![...info.fields.values()].some(f => uses(f.ty, p.name)))
           fail("unused " + (s.kind === "ClassDecl" ? "class" : "interface") + " type parameter " + p.name, p.pos, "use it in a field");
       }
@@ -2347,7 +2349,7 @@ function emitStruct(
     return;
   }
   const borrowedField = ctx.borrowedFields.get(name);
-  out.line(`${vis}struct ${name}${borrowedField ? "<'a>" : genericList(info.typeParams, info.typeParams?.some(p => p.const) || [...info.fields.values()].some(f => namesProjection(f.ty)))} {`);
+  out.line(`${vis}struct ${name}${borrowedField ? "<'a>" : genericList(info.typeParams, info.typeParams?.some(p => p.const) || [...info.fields.values()].some(f => namesProjection(f.ty) || appliesKind(f.ty)))} {`);
   out.indent();
   for (const [fname, f] of info.fields) {
     const fvis = exported && !privateFields.has(fname) ? "pub " : exported && iteratedField(info, fname) ? "pub(crate) " : "";

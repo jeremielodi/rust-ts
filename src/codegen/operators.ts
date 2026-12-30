@@ -1,5 +1,6 @@
 // P8-3 backend: class methods that become Rust operators (add → impl Add, index → impl Index),
 // and the expressions that use them.
+import { declaresOperator } from "./operatorBounds.js";
 import { fail, rustName, type Ctx, type TypeInfo } from "./context.js";
 import { genericList, methodSig } from "./generics.js";
 import { ownPath } from "./operatorClasses.js";
@@ -52,6 +53,10 @@ export function discoverOperators(cls: ClassDecl, info: TypeInfo, ctx: Ctx): Ope
 
 // Borrow class operands so the same instance can participate in several operations.
 // A scalar right operand is passed by value, exactly as in an ordinary method call.
+/** `class Price implements Add<Vat, Price>`: a value of another class, when the program asks for it. */
+const otherOperand = (info: TypeInfo, t: Ty, op: ArithmeticOp): boolean =>
+  !t.trait && !["String", "Vec", "Option", "Tuple", "HashMap", "HashSet", "Fn"].includes(t.name) && (!!info.parameter || declaresOperator(info, arithmeticTraits[op]));
+
 export function arithmeticMethod(info: TypeInfo | undefined, op: string) {
   const method = info?.operators?.arithmetic.get(op as ArithmeticOp);
   if (!info || !method) return;
@@ -60,7 +65,7 @@ export function arithmeticMethod(info: TypeInfo | undefined, op: string) {
       sig.params.length !== (op === "neg" ? 0 : 1)) return;
   const rhs = sig.params[0];
   if (rhs && (rhs.input || rhs.rest || (isCopy(rhs.ty) ? !isNumeric(rhs.ty) :
-      rhs.mode !== "ref" || rhs.ty.name !== info.name))) return;
+      rhs.mode !== "ref" || (rhs.ty.name !== info.name && !otherOperand(info, rhs.ty, op as ArithmeticOp))))) return;
   return { method, sig };
 }
 
