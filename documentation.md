@@ -1135,7 +1135,9 @@ Output:
 
 *Node.js: same output.*
 
-Values of different classes are stored as `Box<dyn Shape>`. A private function that always creates the same class returns `impl Shape` instead, without an allocation ([returnedShapes.ts](examples/returnedShapes.ts)).
+Values of different classes are stored as `Box<dyn Shape>`. A private function that always creates the same class returns `impl Shape` instead, without an allocation ([returnedShapes.ts](examples/returnedShapes.ts)). An exported function does too, when every module of the program accepts it.
+
+A parameter `s: Shape` of a private function is `s: &impl Shape` when each call gives a known class, and `s: &dyn Shape` otherwise ([directCalls](examples/directCalls/main.ts)). Nothing is written in the source.
 
 Rust has no `dyn` version of an interface with a generic method (`read<T>(...)`), a callback parameter, or a parameter of such an interface. Its values become an enum of the classes that the program converts to it, and every method works ([anyStore.ts](examples/anyStore.ts)):
 

@@ -1478,6 +1478,9 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
       const actual = inferType(a, ctx);
       checkImplementation(actual, p.ty, a.pos, ctx);
       if (p.exact && !actual.trait) return "&" + emitOwned(a, ctx, p.ty);
+      // show(big ? new Circle(1) : new Square(2)): each branch is boxed.
+      if (a.kind === "ConditionalExpr" && !p.ty.closed && !isBoxed(actual))
+        return `{ let value: ${renderType(p.ty, ctx.uses)} = ${emitOwned(a, ctx, p.ty)}; value }${p.mode === "mut" ? ".as_mut()" : ".as_ref()"}`;
       if (isBoxed(actual) && mode !== "ref" && mode !== "mut")
         return code + (p.mode === "mut" ? ".as_mut()" : ".as_ref()");
     }

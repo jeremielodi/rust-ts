@@ -117,12 +117,12 @@ function rustPath(source: string, input: string, out: string): string {
   return join(out, "packages", ...tail).replace(/\.ts$/, ".rs");
 }
 
-function compileProgram(entry: string, input: string, out: string, enumsApart = false): Compiled {
+function compileProgram(entry: string, input: string, out: string, sharedModules = false): Compiled {
   const { source } = parsed(entry);
   const rs = rustPath(entry, input, out);
   const at = (path: string) => posix(relative(dirname(rs), path));
   try {
-    const project = compileProject(source, entry, { modulePath: src => at(rustPath(src, input, out)), enumsApart });
+    const project = compileProject(source, entry, { modulePath: src => at(rustPath(src, input, out)), sharedModules });
     const modules = new Map<string, RuntimeFile>();
     const files = [...project.runtime];
     for (const m of project.moduleFiles) {
@@ -164,13 +164,13 @@ export function mergeDerives(a: string, b: string): string | undefined {
   return merged.join("\n");
 }
 
-/** A module of several programs is not the same Rust for each, and holds the enum of an interface. */
+/** A module of several programs is not the same Rust for each. */
 function differ(compiled: Compiled[]): boolean {
   const seen = new Map<string, string>();
   return compiled.some(program => [...program.modules].some(([path, { code }]) => {
     const other = seen.get(path);
     seen.set(path, other ?? code);
-    return other !== undefined && mergeDerives(other, code) === undefined && /^(?:pub )?enum Any\w/m.test(other + "\n" + code);
+    return other !== undefined && mergeDerives(other, code) === undefined;
   }));
 }
 
@@ -192,7 +192,8 @@ export function compileFolder(options: FolderOptions, tools: FolderTools): void 
   // Several programs may share a module: it must compile to the same Rust for each, but
   // for the serde derives that one of them needs (a struct sent as JSON by the server).
   let compiled = programs.map(entry => compileProgram(entry, input, out));
-  // `enum AnyStore` lists the classes of one program: each program then writes its own (closedTraits.ts).
+  // `enum AnyStore` lists the classes of one program, and `impl Shape` depends on its calls
+  // (closedTraits.ts, exportedImpl.ts): the shared modules are then written without them.
   if (differ(compiled)) compiled = programs.map(entry => compileProgram(entry, input, out, true));
   const shared = new Map<string, { code: string; by: string }>();
   for (const program of compiled) {

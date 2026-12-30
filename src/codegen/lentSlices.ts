@@ -20,6 +20,9 @@ export function usedAsValue(sig: FnSig | undefined): void {
   if (sig) values.add(sig);
 }
 
+/** A function that is given as a value keeps its signature. */
+export const isFunctionValue = (sig: FnSig): boolean => values.has(sig);
+
 /** The arguments of a call by name, seen by the ownership pass. */
 export function lendSlices(args: Expr[], sig: FnSig | undefined, name: string, ctx: Ctx): void {
   if (!sig || ctx.importedFns.has(name) || ctx.lookup(name) || !ctx.privateFns.has(name)) return;

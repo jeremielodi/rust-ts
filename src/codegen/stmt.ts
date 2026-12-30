@@ -77,6 +77,7 @@ import { operatorClauses } from "./operatorBounds.js";
 import { writeClassClauses, writeTraitClauses } from "./operatorClasses.js";
 import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
+import { implArg } from "./implArgs.js";
 import { narrowedLoop, unionLoop } from "./loopNarrowing.js";
 import { declareRestStructs, isRestStruct } from "./restStructs.js";
 import { isOptionalCall } from "./optionalChain.js";
@@ -580,7 +581,7 @@ export function declareParam(name: string, param: ParamInfo, ctx: Ctx, borrow?: 
     const mut = !param.defaultValue && ctx.mutated.has(param) ? "mut " : "";
     return `${mut}${rn}: Option<${renderType(param.input, ctx.uses)}>`;
   }
-  const type = t.trait && mode !== "owned" ? (t.closed ? "impl " : "dyn ") + traitPath(t, ctx.uses) : renderType(t, ctx.uses);
+  const type = t.trait && mode !== "owned" ? (t.closed || implArg(param) ? "impl " : "dyn ") + traitPath(t, ctx.uses) : renderType(t, ctx.uses);
   if (borrow) return borrowedParam(rn, t, type, borrow, ctx);
   if (t === DATA_VIEW) return viewParam(name, param, ctx);
   if (lentSlice(param)) {

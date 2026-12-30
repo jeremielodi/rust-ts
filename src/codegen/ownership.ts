@@ -21,6 +21,7 @@ import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
+import { noteImplArgs } from "./implArgs.js";
 import { lendSlices, usedAsValue } from "./lentSlices.js";
 import { isNonNull } from "./nonNull.js";
 import { readsIterator } from "./lazyChains.js";
@@ -350,7 +351,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               (property === "release" && recvTy.name === PG_CLIENT.name);
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
-          if (e.kind === "CallExpr" && e.callee.kind === "Identifier") lendSlices(e.args, fn, e.callee.name, ctx);
+          if (e.kind === "CallExpr" && e.callee.kind === "Identifier") {
+            lendSlices(e.args, fn, e.callee.name, ctx);
+            noteImplArgs(e, a => a.kind === "Identifier" ? bindings.get(ctx.lookup(a.name)!)?.param : undefined, ctx);
+          }
           const consumesArg = e.kind === "CallExpr" && (
             (e.callee.kind === "Identifier" && e.callee.name === "drop" && ctx.unbound("drop")) ||
             (e.callee.kind === "Identifier" && ctx.unbound(e.callee.name) && ["Some", "Ok", "Err"].includes(e.callee.name)) ||

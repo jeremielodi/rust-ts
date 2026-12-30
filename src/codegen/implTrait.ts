@@ -4,10 +4,12 @@
 //
 // Every return creates the same class, and every use of the result accepts its hidden type:
 // a method call, an argument, a value returned or stored as a `Shape`. Any other use, two
-// different classes, an exported function or a function given as a value keep `Box<dyn Shape>`.
+// different classes or a function given as a value keep `Box<dyn Shape>`. The functions that a
+// module exports follow the same rules once every module is analyzed (exportedImpl.ts).
 import type { CallExpr, Expr, FnDecl, LetDecl, NewExpr, Program, Stmt } from "../ast.js";
-import type { Ctx } from "./context.js";
+import type { Ctx, FnSig, TypeInfo } from "./context.js";
 import { forEachNode } from "./lending.js";
+import { isConstantDecl } from "./moduleConstants.js";
 import type { Ty } from "./types.js";
 
 /** The class created by a returned value, and undefined when it is not known. */
@@ -44,12 +46,12 @@ function returnsOneClass(fn: FnDecl, ctx: Ctx, forwarded: (name: string) => stri
   return clear && classes.size === 1 && !!name && !!ctx.types.get(name)?.isClass && !ctx.types.get(name)!.typeParams ? name : undefined;
 }
 
-/** Marks the functions whose result is one hidden type. */
-export function discoverImplReturns(program: Program, ctx: Ctx): void {
+/** The functions that always create the same class for a result declared as an interface. */
+export function singleClassFunctions(program: Program, ctx: Ctx, exported: boolean): Map<string, FnDecl> {
   const candidates = new Map<string, FnDecl>();
   const functions = new Map<string, FnDecl>();
   for (const s of program.body) {
-    if (s.kind !== "FnDecl" || s.exported || s.generator || s.testName || s.body.contracts?.length) continue;
+    if (s.kind !== "FnDecl" || !!s.exported !== exported || s.generator || s.testName || s.body.contracts?.length) continue;
     const ret = ctx.fns.get(s.name)?.ret;
     if (ret?.trait && !ret.closed) functions.set(s.name, s);
   }
@@ -63,7 +65,35 @@ export function discoverImplReturns(program: Program, ctx: Ctx): void {
     return classes.get(name);
   };
   for (const [name, fn] of functions) if (classOf(name)) candidates.set(name, fn);
+  return candidates;
+}
+
+/** The result of these functions is one hidden type. */
+export function hideReturns(sigs: Iterable<FnSig>): void {
+  for (const sig of sigs) {
+    const { trait: _, ...hidden } = sig.ret;
+    sig.ret = { ...hidden, impl: true };
+  }
+}
+
+/** Marks the functions whose result is one hidden type. */
+export function discoverImplReturns(program: Program, ctx: Ctx): void {
+  const candidates = singleClassFunctions(program, ctx, false);
   if (!candidates.size) return;
+  const { boxed, annotated } = refusedUses(program, ctx, new Set(candidates.keys()));
+  hideReturns([...candidates.keys()].filter(name => !boxed.has(name)).map(name => ctx.fns.get(name)!));
+  // const s: Shape = make(1): the variable has the hidden type too.
+  for (const { fn, decl } of annotated) if (!boxed.has(fn)) decl.type = undefined;
+}
+
+/**
+ * The functions with a use that needs `Box<dyn Shape>`, and the variables declared `s: Shape`.
+ * `library`: the variables of the module are statics, whose type is written.
+ */
+export function refusedUses(program: Program, ctx: Ctx, candidates: Set<string>, library = false, traits: (name: string) => TypeInfo | undefined = name => ctx.types.get(name)):
+  { boxed: Set<string>; annotated: { fn: string; decl: LetDecl }[]; called: Set<string> } {
+  /** The interfaces whose methods are called on a result. */
+  const called = new Set<string>();
 
   const boxed = new Set<string>();
   const parents = new Map<object, object | undefined>();
@@ -89,7 +119,10 @@ export function discoverImplReturns(program: Program, ctx: Ctx): void {
     }
     if (parent?.kind === "MemberExpr") {
       const call = parents.get(parent) as Expr | undefined;
-      return call?.kind === "CallExpr" && call.callee === parent && !!ctx.types.get(result(e)!.name)?.methods.has(parent.property);
+      const trait = result(e)!.name;
+      if (call?.kind !== "CallExpr" || call.callee !== parent || !traits(trait)?.methods.has(parent.property)) return false;
+      called.add(trait);
+      return true;
     }
     return parent?.kind === "CallExpr" && parent.args.includes(e) && parent.callee.kind === "Identifier" &&
       !!ctx.fns.get(parent.callee.name)?.params[parent.args.indexOf(e)]?.ty.trait;
@@ -102,7 +135,8 @@ export function discoverImplReturns(program: Program, ctx: Ctx): void {
     const ret = ctx.fns.get(name)!.ret;
     types.set(call, ret);
     const decl = parents.get(call) as Stmt | undefined;
-    if (decl?.kind === "LetDecl" && decl.init === call && !decl.pattern && !decl.exported && !decl.using) {
+    if (decl?.kind === "LetDecl" && decl.init === call && !decl.pattern && !decl.exported && !decl.using &&
+        !(parents.get(decl) === undefined && (library || isConstantDecl(decl, ctx)))) {
       const uses: Expr[] = [];
       let unique = 0;
       // The names of the function around the variable; of the whole program at the top level.
@@ -121,12 +155,5 @@ export function discoverImplReturns(program: Program, ctx: Ctx): void {
     } else if (accepts(call)) continue;
     boxed.add(name);
   }
-  for (const [name] of candidates) {
-    if (boxed.has(name)) continue;
-    const sig = ctx.fns.get(name)!;
-    const { trait: _, ...hidden } = sig.ret;
-    sig.ret = { ...hidden, impl: true };
-  }
-  // const s: Shape = make(1): the variable has the hidden type too.
-  for (const { fn, decl } of annotated) if (!boxed.has(fn)) decl.type = undefined;
+  return { boxed, annotated, called };
 }

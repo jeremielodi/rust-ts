@@ -3546,7 +3546,9 @@ function shape(width: double, height: double): Shape {
 }
 ```
 
-La fonction garde `Box<dyn Shape>` dès qu’un seul de ses résultats est rangé dans un tableau ou un champ, renvoyé par une autre fonction, ou placé dans une variable réaffectée. C’est aussi le cas des fonctions exportées, asynchrones, génériques ou avec des contrats.
+La fonction garde `Box<dyn Shape>` dès qu’un seul de ses résultats est rangé dans un tableau ou un champ, renvoyé par une autre fonction, ou placé dans une variable réaffectée. C’est aussi le cas des fonctions avec des contrats. Pour une fonction exportée, rust-ts regarde comment tous les modules du programme utilisent son résultat, sauf dans une application Express ou dans un module partagé par deux programmes qui l’utilisent différemment.
+
+Les arguments suivent la même idée. Une fonction privée `function show(s: Shape)` reçoit `s: &impl Shape` quand chaque appel donne une classe connue : les méthodes sont appelées directement. Elle garde `s: &dyn Shape` si un appel donne une valeur déjà rangée comme `Shape` (un élément de `Shape[]`, un champ), ou si la fonction est exportée, asynchrone ou utilisée comme valeur. Voir [directCalls](examples/directCalls/main.ts).
 
 Lance [returnedShapes.ts](examples/returnedShapes.ts) avec `rust-ts run examples/returnedShapes.ts`.
 

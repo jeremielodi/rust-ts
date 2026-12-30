@@ -22,6 +22,7 @@ import { applyComments } from "./codegen/comments.js";
 import { Ctx, fail, rustName } from "./codegen/context.js";
 import { generate, prepare } from "./codegen/stmt.js";
 import { usesTimers } from "./codegen/timers.js";
+import { discoverExportedImplReturns, importReturnedInterfaces } from "./codegen/exportedImpl.js";
 import { nameClosedTraits, writeClosedTraits } from "./codegen/closedTraits.js";
 import { reconcileTraits } from "./codegen/traitModules.js";
 import { CompileError } from "./diagnostics.js";
@@ -177,10 +178,11 @@ const STREAMS = ["RustTsGenerator", "RustTsStream", "RustTsExchange", "RustTsAsy
 /**
  * `modulePath` puts each imported module in its own file, at the path it returns relative
  * to the entry (`#[path = "http/users.rs"] mod users;`); without it, the modules are inline.
- * `enumsApart` keeps the enums of closedTraits.ts out of the modules, which other programs share.
+ * `sharedModules`: other programs compile the same modules, whose Rust cannot depend on this one
+ * (the enums of closedTraits.ts have a module of their own, exported results are not hidden types).
  */
 export function compileModules(source: string, file: string, program: Program, entryTestsOnly = false,
-  modulePath?: (source: string) => string, enumsApart = false) {
+  modulePath?: (source: string) => string, sharedModules = false) {
   const moduleFiles: ModuleFile[] = [];
   // Scope Oxc's filesystem cache to one compilation so edits to manifests are visible.
   const resolver = new ResolverFactory({
@@ -488,6 +490,8 @@ export function compileModules(source: string, file: string, program: Program, e
 
   const root = visit(existsSync(file) ? realpathSync(file) : resolve(file), source, program);
   if (application) application.moduleNames = new Map([...units].map(([path, unit]) => [path, unit.name]));
+  if (!application && !sharedModules) discoverExportedImplReturns(emission.filter(unit => !unit.twin), root);
+  importReturnedInterfaces(emission);
   reconcileTraits(emission.filter(unit => !unit.twin));
   // Traverse value imports independently: a type-only edge must neither run a
   // module nor move it ahead of its first value import.
@@ -516,7 +520,7 @@ export function compileModules(source: string, file: string, program: Program, e
     unit.ctx.captureTimerStores = true;
     timerWork = (unit === root ? "" : unit.name + "::") + "rust_ts_local_stores(" + timerWork + ")";
   }
-  nameClosedTraits(emission, enumsApart);
+  nameClosedTraits(emission, sharedModules);
   const modules: string[] = [];
   let rust = "";
   // Dependencies precede their users. All modules must agree on collection

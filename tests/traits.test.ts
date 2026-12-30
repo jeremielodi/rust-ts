@@ -8,7 +8,7 @@ it.skipIf(!hasRustc())("emits an associated type and a mutable trait object bind
   const r = compileAndRun(readFileSync("examples/associatedTypes.ts", "utf8"));
   expect(r.rust).toContain("fn read(&mut self) -> Self::Item;");
   expect(r.rust).toContain("impl Source for Counter {\n    type Item = i32;");
-  expect(r.rust).toContain("&mut dyn Source<Item = i32>");
+  expect(r.rust).toContain("&mut impl Source<Item = i32>");
   expect(r).toMatchObject({ warnings: "", code: 0, stdout: "3\n" });
 });
 
@@ -46,7 +46,7 @@ it.each([
 it.skipIf(!hasRustc())("dispatches a mutable generic repository through a trait object", () => {
   const r = compileAndRun(readFileSync("examples/genericTraits.ts", "utf8"));
   expect(r.rust).toContain("impl Repository<User> for Users");
-  expect(r.rust).toContain("repo: &mut dyn Repository<User>");
+  expect(r.rust).toContain("repo: &mut impl Repository<User>");
   expect(r).toMatchObject({ code: 0, stdout: "Ada\n", warnings: "" });
 });
 
@@ -97,7 +97,7 @@ it("separates trait methods from public inherent methods and preserves comments"
   expect(out).toContain("impl Shape for Rectangle {");
   expect(out).toContain("pub fn perimeter(&self)");
   expect(out).not.toContain("pub side:");
-  expect(out).toContain("fn print_area(shape: &dyn Shape)");
+  expect(out).toContain("fn print_area(shape: &impl Shape)");
   expect(out).toContain("print_area(&square)");
   expect(out).toContain("Vec<Box<dyn Shape>>");
   expect(out).toContain("Box::new(square), // first shape");
@@ -122,7 +122,7 @@ console.log(nextValue(fixed), nextValue(counter), nextValue(counter));
 it("unifies mutable receivers across all implementations", () => {
   const out = rust(mutation);
   expect(out.match(/fn advance\(&mut self\)/g)).toHaveLength(3);
-  expect(out).toContain("fn next_value(step: &mut dyn Step)");
+  expect(out).toContain("fn next_value(step: &mut impl Step)");
   expect(out).toContain("next_value(&mut counter)");
   expect(() => rust(mutation.replace("let counter", "const counter"))).toThrow(/constant/);
 });
