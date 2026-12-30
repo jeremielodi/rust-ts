@@ -3991,7 +3991,36 @@ fn parser<'a>(input: &'a str) -> Parser<'a> { Parser { input } }
 fn read_input<'a>(parser: &'a Parser) -> &'a str { parser.input }
 ```
 
-Cette première inférence vise les fonctions privées synchrones à retour direct. Elle couvre aussi les retours de `xs.subarray(...)` et `s.slice(...)`. Une tranche de texte utilise `Cow<'a, str>` pour pouvoir remplacer un demi-caractère UTF-16 si nécessaire. Les structures prises en charge ont un champ texte emprunté et une seule fonction de construction. Les appels directs peuvent conserver une vue locale constante au dernier usage de la source. Les fonctions passées en rappel gardent leur signature possédée. Sous Node.js, lance l'exemple avec `node --import tsx --import ./prelude/node.mjs examples/async/run.mjs examples/borrowedReturns.ts`.
+L'inférence vise les fonctions synchrones qui renvoient une partie d'un argument : un texte, un tableau ou une structure (`p.name`, `rows[i]`, `s.items[0].tags`), y compris les fonctions génériques et exportées. Elle couvre aussi les retours de `xs.subarray(...)` et `s.slice(...)` dans les fonctions privées. Une tranche de texte utilise `Cow<'a, str>` pour pouvoir remplacer un demi-caractère UTF-16 si nécessaire. Une structure privée peut emprunter plusieurs textes, avec une seule durée de vie. Elle est créée par une fonction ou par un littéral (`const e: Entry = { key, value };`). Une vue locale constante reste empruntée tant que sa source n'est ni modifiée, ni déplacée, ni capturée. Les fonctions passées en rappel gardent leur signature possédée. Sous Node.js, lance l'exemple avec `node --import tsx --import ./prelude/node.mjs examples/async/run.mjs examples/borrowedReturns.ts`.
+
+### Modifier une valeur renvoyée
+
+Comme en JavaScript, une modification faite à travers une valeur renvoyée atteint la valeur d'origine :
+
+```ts
+function last(tasks: Task[]): Task { return tasks[tasks.length - 1]; }
+
+last(tasks).minutes = 15;
+tasks.find(t => t.id === 1)!.title = "parse files";
+last(tasks).spend(5).spend(10); // spend se termine par `return this`
+```
+
+rust-ts ajoute alors une variante qui prête en écriture, et garde la fonction qui lit :
+
+```rust
+fn last<'a>(tasks: &'a Vec<Task>) -> &'a Task { ... }
+fn last_mut<'a>(tasks: &'a mut Vec<Task>) -> &'a mut Task { ... }
+
+last_mut(&mut tasks).minutes = 15;
+```
+
+- Cela vaut pour les fonctions, les méthodes (`board.column(1).push(x)`), les autres modules, et `find`, `findLast`, `at` et `get` suivis de `!`.
+- Une méthode qui renvoie `this` devient `-> &mut Self`.
+- Déclare la valeur modifiée avec `let`.
+- Si Rust ne peut pas prêter le résultat (une copie locale renvoyée, un mélange de valeurs neuves et d'éléments, une méthode d'interface), rust-ts refuse la modification avec un message.
+- `let x = last(tasks);` reste une copie : modifier `x` ne change pas le tableau.
+
+Voir [writtenReturns.ts](examples/writtenReturns.ts).
 
 ## Libération des ressources avec `using`
 

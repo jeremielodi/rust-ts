@@ -29,6 +29,9 @@ import { readsIterator } from "./lazyChains.js";
 import { mergeTypeofExit } from "./primitiveUnions.js";
 import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
+import { inferBorrows, readsBorrow } from "./borrows.js";
+import { factoryRecord } from "./borrowedRecords.js";
+import { chosenPlace, lentForWriting, recordDeclarations, writeThroughCall } from "./mutableReturns.js";
 import { isValueOr } from "./valueOr.js";
 import { dotenvOptions } from "./dotenv.js";
 import { assignedTarget } from "./records.js";
@@ -41,12 +44,43 @@ import { regExpNewFails } from "./regexNew.js";
 import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeofOperands, typeofRewrite } from "./typeofCheck.js";
 
 
+/** `const e: Entry = { ... }`: the record of a literal. */
+const literalOf = new WeakMap<Expr, string>();
+
+/** A module analyzed before its importer, which writes through one of its functions. */
+function analyzeAgain(program: Program, ctx: Ctx): void {
+  analyzeOwnership(program, ctx);
+  ctx.borrowedReturns.clear();
+  ctx.borrowedFields.clear();
+  ctx.borrowedCalls = new WeakMap();
+  inferBorrows(program, ctx);
+}
+
 // Follow calls until mutation and ownership requirements stop changing.
 export function analyzeOwnership(program: Program, ctx: Ctx): void {
+  recordDeclarations(program, ctx);
   for (const item of program.body) if (item.kind === "FnDecl") ownGeneratorParams(item, ctx.fns.get(item.name));
   let changed = true;
+  // The variables given to a function or to a record: a view of one lasts while it is not changed, moved or captured.
+  let steady: { arg: Expr; decl: object; result?: object }[] = [];
+  let result: object | undefined, suspends = false;
+  // Where a text is stored: the name of the only kind of record, or "" when it also goes elsewhere.
+  let stores = new Map<object, string>();
+  let storing: string | undefined;
+  const captured = new WeakSet<object>();
+  function keepViews(): void {
+    ctx.recordInputs = new WeakMap();
+    for (const { arg, decl, result } of steady) {
+      if (!result || captured.has(result) || ctx.mutated.has(decl) || captured.has(decl)) continue;
+      const record = stores.get(decl);
+      if (record === undefined) ctx.lastCallInputs.add(arg);
+      else if (record) ctx.recordInputs.set(arg, record);
+    }
+  }
   while (changed) {
     changed = false;
+    steady = [];
+    stores = new Map();
     ctx.reused = new WeakSet();
     ctx.lastCallInputs = new WeakSet();
     ctx.writes = new WeakSet();
@@ -55,7 +89,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     ctx.errors = newErrorFlow();
     const top: Stmt[] = [];
     for (const item of program.body) {
-      if (item.kind === "FnDecl") scan([item.body], ctx.fns.get(item.name));
+      if (item.kind === "FnDecl") {
+        suspends = !!item.generator;
+        scan([item.body], ctx.fns.get(item.name));
+        suspends = false;
+      }
       else if (item.kind === "ClassDecl" || (item.kind === "InterfaceDecl" && item.methods.length)) {
         const cls = ctx.types.get(item.name)!;
         if (item.kind === "ClassDecl" && item.ctor?.body) scan([item.ctor.body], cls.ctor, cls);
@@ -65,6 +103,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       } else top.push(item);
     }
     scan(top);
+    keepViews();
     if (unifyTraits(ctx)) changed = true;
   }
   analyzeErrors(ctx);
@@ -152,7 +191,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         fail("a contract cannot modify a value", e.pos);
       switch (e.kind) {
         case "ArrayExpr": e.items.forEach(item => visit(item.value, "owned")); break;
-        case "ObjectExpr": e.fields.forEach(field => visit(field.value, "owned")); break;
+        case "ObjectExpr": e.fields.forEach(field => {
+          storing = field.value.kind === "Identifier" ? literalOf.get(e) : undefined;
+          visit(field.value, "owned");
+          storing = undefined;
+        }); break;
         // A spread reads the fields of its value: they are moved or copied one by one (objectSpread.ts).
         case "ObjectSpreadExpr": e.parts.forEach(part => "spread" in part ? visit(part.spread) : visit(part.value, "owned")); break;
         // The elements of a spread array are moved or copied into the new one (arraySpread.ts).
@@ -184,6 +227,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           markRead(b.decl, false);
           // Values defined before a loop must survive the next iteration.
           if (depth > b.depth) ctx.reused.add(e);
+          if (closures.some(c => b.depth < c.depth) || spawnStack.length) captured.add(b.decl);
+          if (mode === "owned") {
+            const record = storing ?? "";
+            stores.set(b.decl, (stores.get(b.decl) ?? record) === record ? record : "");
+            if (storing && !suspends) steady.push({ arg: e, decl: b.decl, result });
+          }
           const spawning = spawnStack.at(-1);
           if (spawning && b.depth < spawning.depth) spawning.crossing.add(b.name);
           // A parameter captured by a thread is taken by value: the caller hands it over, no copy here.
@@ -226,9 +275,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         case "MemberExpr":
           if (mode === "mut") refuseSharedChange(e, ctx);
+          readsBorrow(e.object, e, ctx);
+          if (isNonNull(e.object)) ctx.readInPlace.add(e.object);
           visit(e.object, mode === "mut" ? "mut" : "ref");
           break;
         case "IndexExpr":
+          readsBorrow(e.object, e, ctx);
           visit(e.object, mode === "mut" ? "mut" : "ref");
           visit(e.index);
           break;
@@ -276,7 +328,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "UnaryExpr": visit(e.operand, e.op === "delete" ? "mut" : undefined); break;
-        case "CastExpr": visit(e.value, isNonNull(e) ? "owned" : undefined); break;
+        case "CastExpr": visit(e.value, !isNonNull(e) ? undefined : mode === "mut" ? "mut" : ctx.readInPlace.has(e) ? "ref" : "owned"); break;
         case "NewExpr":
         case "CallExpr": {
           // dotenv.config({ path }) reads its options (dotenv.ts).
@@ -308,6 +360,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               visit(from, iteratorMode(from, ctx));
               break;
             }
+          }
+          // last(xs).n = 9: the function lends its result for writing (mutableReturns.ts).
+          if (e.kind === "CallExpr" && mode === "mut") {
+            const written = writeThroughCall(e, ctx);
+            if (written.other) analyzeAgain(written.other.program, written.other.ctx);
+            if (written.changed) changed = true;
           }
           const fn = e.kind === "NewExpr" ? ctx.types.get(e.className)?.ctor : callSig(e, ctx);
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier" &&
@@ -346,7 +404,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const mut = (hasMutableNext(recvTy, ctx) && readsIterator(recvTy, property, ctx)) || (fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && (!held || held.receiver === "mut") && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
               (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property) ||
               (recvTy.name === "RustTsArena" && (property === "alloc" || property === "reset")) ||
-              (recvTy === DATA_VIEW && property.startsWith("set")));
+              (recvTy === DATA_VIEW && property.startsWith("set"))) || (mode === "mut" && chosenPlace(e, ctx));
+            readsBorrow(object, e, ctx);
+            if (isNonNull(object)) ctx.readInPlace.add(object);
             // Joining a thread consumes its handle.
             const consumes = consumingMethods.has(property) || wrapperConsumes(recvTy, property) || syncConsumes(recvTy, property) || (property === "join" && recvTy.name === "JoinHandle") ||
               (property === "release" && recvTy.name === PG_CLIENT.name);
@@ -396,7 +456,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               visit(a, "owned");
               return;
             }
+            storing = passing === "owned" && a.kind === "Identifier" && e.kind === "CallExpr" ? factoryRecord(e, ctx) : undefined;
             visit(a, passing);
+            storing = undefined;
             // A shared reference remains live through evaluation of sibling arguments.
             if (passing === "ref") {
               let base = a;
@@ -413,6 +475,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               if (arg.kind !== "Identifier") continue;
               const v = ctx.lookup(arg.name);
               const b = v && bindings.get(v);
+              if (b && !suspends) steady.push({ arg, decl: b.decl, result });
               if (b && depth === b.depth) uses.push(live => {
                 if (!live.has(b)) ctx.lastCallInputs.add(arg);
               });
@@ -521,7 +584,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (binding) viewSources.set(s, binding);
           }
           const place = s.pattern && s.init && ["Identifier", "MemberExpr", "IndexExpr", "ThisExpr"].includes(s.init.kind);
+          if (s.init?.kind === "ObjectExpr" && s.type?.kind === "TypeRef" && !s.mutable) literalOf.set(s.init, s.type.name);
+          const outer = result;
+          result = s.mutable ? undefined : s;
           if (s.init) visit(s.init, place ? "ref" : "owned");
+          result = outer;
           let t = bytes ? DATA_VIEW : s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
           if (s.type && s.init && hasMutableNext(t, ctx)) {
             const source = inferType(s.init, ctx);
@@ -536,7 +603,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (s.kind === "ThrowStmt") {
             visit(s.message, s.rethrow ? "owned" : "ref");
             site(s, s.rethrow ? "rethrow" : "throw", s.pos);
-          } else if (s.value) visit(s.value, "owned");
+          } else if (s.value) visit(s.value, lentForWriting(s.value) ? "mut" : "owned");
           // A throw caught here goes on in the catch block.
           if (!armDepth && !(s.kind === "ThrowStmt" && ctx.errors.byNode.get(s)?.target === "try")) {
             // A return runs the finally blocks around it first.
@@ -548,7 +615,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             });
           }
           break;
-        case "ExprStmt": visit(s.expr); break;
+        case "ExprStmt": ctx.readInPlace.add(s.expr); visit(s.expr); break;
         // A yielded value goes to the loop that reads the stream.
         case "YieldStmt": visit(s.value, "owned"); break;
         case "TryStmt": {

@@ -7,6 +7,7 @@ import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { lentSlice } from "./lentSlices.js";
+import { chosenPlace, emitChosen, lendsForWriting, ownedChain } from "./mutableReturns.js";
 import { emitNonNull, isNonNull, nonNullValue } from "./nonNull.js";
 import { emitAssignCall } from "./assignOperators.js";
 import { emitOperatorCall, operatorCallPrecedence } from "./operatorInterfaces.js";
@@ -44,7 +45,7 @@ import { emitJoin, emitMutexCall, emitMutexNew, emitSpawn, isMutexNew, isSpawn, 
 import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, tagBranches, readsPayload, narrowArm, subjectCode, withNarrowing, unionVariantOf, varOf } from "./unions.js";
 import { checkFixed, checkSize, emitFilled, refuseResize, widens } from "./constGenerics.js";
 import { sameProjection } from "./projections.js";
-import { blockCalls, orderArguments } from "./argumentOrder.js";
+import { appendBeforeWrite, blockCalls, orderArguments, readBeforeWrite } from "./argumentOrder.js";
 import { outerTarget } from "./loopNarrowing.js";
 import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
 import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optional.js";
@@ -581,7 +582,8 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
     if (!actual.trait && !expected.closed) return "Box::new(" + emitOwned(e, ctx) + ")";
   }
   if (expected) checkFixed(e, expected, ctx);
-  const code = emitExpr(e, ctx, expected);
+  const lent = e.kind === "CallExpr" && ctx.readInPlace.has(e) && ctx.borrowedCalls.has(e);
+  const code = lent ? borrowedCallCode(e, emitExpr(e, ctx, expected), ctx, true) : emitExpr(e, ctx, expected);
   const actual = inferType(e, ctx);
   if (actual === DATA_VIEW) fail("a DataView is a local borrow and cannot be copied or returned", e.pos);
   if (widens(actual, expected)) return wrap(e, ctx, ATOM) + ".to_vec()";
@@ -795,7 +797,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (isRowsAccess(e, x => inferType(x, ctx))) return emitRows(e, expected, ctx);
       return emitMember(e, ctx);
     case "CallExpr":
-      return borrowedCallCode(e, emitCall(e, ctx, expected), ctx);
+      return borrowedCallCode(e, readBeforeWrite(e, ctx, call => emitCall(call, ctx, expected)), ctx) + (ownedChain(e, ctx) ? ownedChainCopy(e, ctx) : "");
     case "NewExpr": {
       if (ctx.express && ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) {
         if (e.args.length > 1 || e.typeArgs) fail("expected new Error(message)", e.pos);
@@ -1176,8 +1178,8 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   }
   const objTy = e.nonNull ? nonNullType(e, ctx) : inferType(e.object, ctx);
   // req.user!.id: TypeError in Node when the value is not set.
-  const obj = e.nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` +
-    `.expect("TypeError: Cannot read properties of undefined (reading '${e.property}')")` : wrap(e.object, ctx, ATOM);
+  const missing = `.expect("TypeError: Cannot read properties of undefined (reading '${e.property}')")`;
+  const obj = e.nonNull && ctx.writes.has(e) && chosenPlace(e.object, ctx) ? emitChosen(e.object, ctx) + missing : e.nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` + missing : wrap(e.object, ctx, ATOM);
   if (objTy.name === processSig.ret.name) {
     if (ctx.writes.has(e)) fail("process output fields are read-only", e.pos);
     processField(e.property, e.pos);
@@ -1237,6 +1239,14 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
 }
 
 // ---------- calls ----------
+
+/** `const c = b.add(1);` where add returns `this`: a copy, as for every value stored twice. */
+function ownedChainCopy(e: CallExpr, ctx: Ctx): string {
+  const t = inferType(e, ctx);
+  refuseDisposableClone(t, e.pos, ctx);
+  requireBound(t, "Clone", ctx);
+  return ".clone()";
+}
 
 const CONSOLE: Record<string, string> = { log: "println!", info: "println!", debug: "println!", error: "eprintln!", warn: "eprintln!" };
 
@@ -1492,7 +1502,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
     // A view of an array where the function takes `&Vec<T>`.
     if (a.kind === "Identifier" && varOf(a, ctx)?.sliceView && p.mode === "ref") return `&${code}.to_vec()`;
     if (a.kind === "ThisExpr") return selfView(p, ctx) ?? code;
-    if (mode === "ref" || mode === "mut") return code;
+    if (mode === "ref" || mode === "mut" || (ctx.writes.has(a) && lendsForWriting(a, ctx))) return code;
     return (p.mode === "mut" ? "&mut " : "&") + code;
   }).join(", ");
 }
@@ -2464,7 +2474,9 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
 
 // ---------- assignments (statements) ----------
 
-export function emitAssign(e: AssignExpr, ctx: Ctx): string {
+export const emitAssign = (e: AssignExpr, ctx: Ctx): string => appendBeforeWrite(e, ctx, assign => emitAssignment(assign, ctx));
+
+function emitAssignment(e: AssignExpr, ctx: Ctx): string {
   const env = emitEnvWrite(e, ctx) ?? emitRecordWrite(e, ctx);
   if (env) return env;
   const next = outerTarget(e, ctx, (value, expected) => emitOwned(value, ctx, expected));

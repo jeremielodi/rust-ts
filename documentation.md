@@ -608,6 +608,19 @@ let x
 
 See [views.ts](examples/views.ts) and [borrowedReturns.ts](examples/borrowedReturns.ts).
 
+A function that returns a part of its argument returns a reference (`fn last<'a>(xs: &'a Vec<Task>) -> &'a Task`), and a private record can borrow several texts (`struct Label<'a> { text: &'a str, color: &'a str }`). A value is copied only where an owned one is needed.
+
+A change made through a returned value reaches the original, as in JavaScript. rust-ts adds a variant that lends for writing:
+
+| TypeScript | Rust |
+|---|---|
+| `last(tasks).minutes = 15;` | `last_mut(&mut tasks).minutes = 15;` |
+| `board.column(1).push(task);` | `board.column_mut(1).push(task);` |
+| `task.spend(5).spend(10);` with `return this` | `fn spend(&mut self, ...) -> &mut Self` |
+| `week.get("mon")!.push(45);` | `week.get_mut("mon").expect(...).push(45);` |
+
+The value must be declared with `let`. When Rust cannot lend the result (a local copy, a mix of new values and elements, a method of an interface), the change is refused with a message. `let x = last(tasks);` is still a copy. See [writtenReturns.ts](examples/writtenReturns.ts).
+
 ## 6. Arrays and collections
 
 ```typescript

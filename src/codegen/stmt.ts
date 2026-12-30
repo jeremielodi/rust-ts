@@ -79,6 +79,7 @@ import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
 import { implArg } from "./implArgs.js";
 import { selfViewMethods, supertraits } from "./selfViews.js";
+import { leavesWithElement, withLifetime, dropUnread, writtenThrough, emitWritableReturn, writableGenerics, writableParam, writableResult } from "./mutableReturns.js";
 import { givesBox } from "./boxedArgs.js";
 import { narrowedLoop, unionLoop } from "./loopNarrowing.js";
 import { declareRestStructs, isRestStruct } from "./restStructs.js";
@@ -136,6 +137,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   setOrderedCollections(ordered);
   declareRestStructs(program, ctx);
   prepareDerives(program, ctx);
+  dropUnread(program, ctx);
   // setTimeout / setInterval: main runs in Tokio and waits for the timers (timers.ts).
   ctx.timers ||= usesTimers(program.body);
 
@@ -488,6 +490,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   const out = new Out();
   out.comments(comments, { doc: fn.cAbi !== "import" });
   if (fn.testName) out.line("#[test]");
+  if (fn.exported && writtenThrough(ctx.fns.get(fn.name)!)) out.line("#[allow(dead_code)]");
   const sig = ctx.fns.get(fn.name) ?? { params: [], ret: UNIT };
   if (fn.cAbi === "import") {
     if (fn.link) out.line(`#[link(name = "${fn.link}")]`);
@@ -554,9 +557,10 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   }
   ctx.pushScope();
   const borrow = ctx.borrowedReturns.get(fn.name);
-  const params = fn.params.map((p, i) => declareParam(p.name, sig.params[i]!, ctx, borrow?.param === i ? borrow.kind : undefined));
-  const retCode = borrowedReturnType(borrow, ret, ctx) ?? (ctx.resultMode ? ` -> Result<${renderType(ret, ctx.uses)}, crate::RustTsError>`
-    : ret.name === "()" ? "" : ` -> ${renderType(ret, ctx.uses)}`);
+  const params = fn.params.map((p, i) => writableParam(sig, i, declareParam(p.name, sig.params[i]!, ctx, borrow?.param === i || borrow?.params?.has(i) ? borrow.kind : undefined)));
+  const result = writableResult(sig, renderType(ret, ctx.uses)) ?? renderType(ret, ctx.uses);
+  const retCode = borrowedReturnType(borrow, ret, ctx) ?? (ctx.resultMode ? ` -> Result<${result}, crate::RustTsError>`
+    : ret.name === "()" ? "" : ` -> ${result}`);
   const header = out.lines.length;
   beginBounds(sig, fn.typeParams, ctx);
   out.line();
@@ -566,7 +570,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   ctx.inConst = false;
   ctx.resultMode = false;
   ctx.genericHeaders.push(() => {
-    const generics = borrow ? "<'a>" : genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
+    const generics = borrow && !(borrow.kind === "struct" && borrow.param < 0) ? withLifetime(genericList(fn.typeParams, true, ctx.inferredBounds.get(sig))) : writableGenerics(sig, genericList(fn.typeParams, true, ctx.inferredBounds.get(sig)));
     out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}${fn.constant ? "const " : ""}fn ${name}${generics}(${params.join(", ")})${retCode}${projectionClauses(fn.typeParams, ctx.inferredBounds.get(sig))} {`;
   });
   out.line("}");
@@ -1195,7 +1199,7 @@ function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
     checkFieldValue(value, type, "the final value of the generator", ctx);
     return `{ *${slot}.lock().unwrap() = Some(${emitOwned(value, ctx, type)}); }`;
   }
-  const borrowed = emitBorrowedReturn(value, ret, ctx) ?? emitLentReturn(value, ctx);
+  const borrowed = emitWritableReturn(value, ctx) ?? emitBorrowedReturn(value, ret, ctx) ?? emitLentReturn(value, ctx);
   if (borrowed) return borrowed;
   if (ret.name === "Fn" && value.kind === "ArrowExpr") return "move " + emitOwned(value, ctx, ret);
   if (ret.name === "()") fail("this function returns nothing (`void`)", pos, "remove the value, or declare a return type");
@@ -1798,7 +1802,7 @@ function forOfHeader(s: ForOfStmt, ctx: Ctx): string {
   const source = iterSource(s.iterable, ctx);
   if (!source || !fullyKnown(source.item)) fail("for...of requires a typed array, Set or Map", s.pos);
   const what = source.kind === "vec" ? "array" : source.kind === "set" ? "Set" : "Map";
-  if (writesTo(source.collection, [s.body], ctx)) {
+  if (writesTo(source.collection, [s.body], ctx) && !leavesWithElement(source.collection, s.body, ctx)) {
     const name = source.collection.kind === "Identifier" ? source.collection.name : "xs";
     fail(`\`${name}\` is modified while it is iterated`, s.pos, source.kind === "vec"
       ? `iterate over a copy: for (const x of [...${name}])`
@@ -2350,7 +2354,7 @@ function emitStruct(
       const wrapper = isString(storage) ? "PgText" : "PgNullableText";
       pgText.push([out.lines.length, [`    #[sqlx(try_from = "crate::rust_ts::postgres::${wrapper}")]`]]);
     }
-    const fieldTypeName = borrowedField === fname ? "&'a str" : renderType(storage, ctx.uses);
+    const fieldTypeName = borrowedField?.has(fname) ? "&'a str" : renderType(storage, ctx.uses);
     out.line(`${fvis}${rustName(fname)}: ${f.generatorShared ? "std::sync::Arc<std::sync::Mutex<" + fieldTypeName + ">>" : fieldTypeName},`);
     out.comments(fieldDecls.get(fname)?.after);
   }
@@ -2490,8 +2494,9 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   const self = dispose || isIteratorNext(info, m.name) || mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
   const params = m.params.map((p, i) => declareParam(p.name, mi.params[i]!, ctx));
   const vis = exported && !m.isPrivate ? "pub " : "";
-  const retCode = mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${renderType(generatorOutput(mi.ret, ctx), ctx.uses)}`;
+  const retCode = mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${writableResult(mi, renderType(mi.ret, ctx.uses)) ?? renderType(generatorOutput(mi.ret, ctx), ctx.uses)}`;
   out.comments(m.comments, { doc: true });
+  if (writtenThrough(mi) && !info.isTrait) out.line("#[allow(dead_code)]");
   const display = m.name === "toString" && info.standard?.display &&
     ![...info.traits].some(t => ctx.types.get(t)?.methods.has(m.name));
   const method = dispose ? "drop" : display ? "__rust_ts_display" :

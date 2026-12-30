@@ -1161,6 +1161,11 @@ class Lowering {
             fail(n, "a contract must be at the start of the function body");
         }
         const callee = this.expr(n.callee);
+        // m.get(k)!.push(4): the method belongs to the value, not to the optional one.
+        if (callee.kind === "MemberExpr" && callee.nonNull) {
+          callee.object = { kind: "CastExpr", value: callee.object, target: nonNullTarget(callee.object.pos), pos: callee.object.pos };
+          callee.nonNull = undefined;
+        }
         // app.get("/path", authenticate, async (req, res) => ...), app.use(async (req, res, next) => ...):
         // async arrows of a route (handler and middleware) and of app.use.
         const [path, ...handlers] = n.arguments;

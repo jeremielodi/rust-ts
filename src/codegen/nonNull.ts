@@ -4,7 +4,10 @@ import type { Expr } from "../ast.js";
 import { isNonNull } from "../nonNull.js";
 import type { Ctx } from "./context.js";
 import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
+import { emitNonNullPlace } from "./mutableReturns.js";
 import { isCopy, type Ty } from "./types.js";
+
+const MESSAGE = '.expect("a value asserted with ! is undefined")';
 
 type Cast = Expr & { kind: "CastExpr" };
 export { isNonNull };
@@ -19,6 +22,8 @@ export function nonNullValue(e: Cast, ctx: Ctx): Ty {
 export function emitNonNull(e: Cast, ctx: Ctx, expected?: Ty): string {
   const t = inferType(e.value, ctx);
   if (t.name !== "Option") return emitExpr(e.value, ctx, expected);
+  const place = emitNonNullPlace(e, MESSAGE, ctx);
+  if (place) return place;
   const code = isCopy(t.args[0]!) ? wrap(e.value, ctx, ATOM) : emitOwned(e.value, ctx, t);
-  return `${code}.expect("a value asserted with ! is undefined")`;
+  return code + MESSAGE;
 }

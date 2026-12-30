@@ -22,6 +22,7 @@ import { applyComments } from "./codegen/comments.js";
 import { Ctx, fail, rustName } from "./codegen/context.js";
 import { generate, prepare } from "./codegen/stmt.js";
 import { usesTimers } from "./codegen/timers.js";
+import { inferExportedBorrows } from "./codegen/borrows.js";
 import { shareInterfaces } from "./codegen/sharedInterfaces.js";
 import { discoverExportedImplReturns, importReturnedInterfaces } from "./codegen/exportedImpl.js";
 import { nameClosedTraits, writeClosedTraits } from "./codegen/closedTraits.js";
@@ -463,6 +464,7 @@ export function compileModules(source: string, file: string, program: Program, e
           fail("duplicate namespace " + ns.name, ns.pos);
         const child: Unit = { path, source: text, program: ns.program, name: moduleName(ns.name),
           ctx: new Ctx(), deps: [] };
+        child.ctx.moduleName = child.name;
         child.ctx.closedTraits = closedTraits;
         child.ctx.closing = closing;
         prepare(child.program, child.ctx);
@@ -476,6 +478,7 @@ export function compileModules(source: string, file: string, program: Program, e
       }
       if ([...unit.ctx.asyncStores.values()].some(s => s.imported)) lowerStoreCalls(unit.program, unit.ctx);
       if (!entry && (unit.program.body.length || unit.ctx.asyncStores.size)) unit.name = moduleName(path);
+      unit.ctx.moduleName = unit.name;
       testCount += unit.program.body.filter(s => s.kind === "FnDecl" && s.testName).length;
       if (!entry) markLibrary(unit.ctx);
       linkPatterns(unit.program, (name, pos) => importedPattern(unit, name, pos));
@@ -495,6 +498,7 @@ export function compileModules(source: string, file: string, program: Program, e
   importReturnedInterfaces(emission);
   shareInterfaces(emission.filter(unit => !unit.twin));
   reconcileTraits(emission.filter(unit => !unit.twin));
+  if (!application && !sharedModules) inferExportedBorrows(emission.filter(unit => !unit.twin), root);
   // Traverse value imports independently: a type-only edge must neither run a
   // module nor move it ahead of its first value import.
   const seen = new Set<Unit>();
