@@ -47,6 +47,14 @@ export function followTwins(nodes: Node[], outlives: Set<object>, rules: Rules, 
     for (const [i, n] of list.entries()) {
       switch (n.kind) {
         case "twins": add(state, n.twins); break;
+        case "copy":
+          // `const g = new Array(2).fill(row); return g;`
+          for (const t of [...state.values()]) {
+            const { path } = t.place, { from, to } = n;
+            if (t.place.key === from.key && from.path.length < path.length && from.path.every((x, k) => x === path[k]))
+              add(state, { ...t, changed: undefined, place: { ...to, path: [...to.path, ...path.slice(from.path.length)], names: undefined } });
+          }
+          break;
         case "put": case "kill": clear(state, { key: n.key, name: "", path: n.path }); break;
         case "call":
           for (const { root, twins } of rules.twinsOf(n.sig)) {
@@ -98,12 +106,12 @@ export function followTwins(nodes: Node[], outlives: Set<object>, rules: Rules, 
   return left.map(({ place, type, made }) => ({ place, type, made }));
 }
 
-/** The read that `xs.pop()` does itself: the element leaves the list. */
+/** The read that `xs.pop();` does itself: the element leaves the list, and nothing reads it. */
 function takesOut(list: Node[], at: number, read: Place): boolean {
   let next = at + 1;
   while (["change", "read"].includes(list[next]?.kind ?? "")) next++;
   const end = list[next];
-  return end?.kind === "kill" && !!end.moved && end.key === read.key && read.path.length < end.path.length && list.slice(at, next).every(n => n.kind !== "read" || n.key === read.key && n.path.length < end.path.length);
+  return end?.kind === "kill" && !!end.moved && !end.used && end.key === read.key && read.path.length < end.path.length && list.slice(at, next).every(n => n.kind !== "read" || n.key === read.key && n.path.length < end.path.length);
 }
 
 /** Refuses the first change that another element would not show. */

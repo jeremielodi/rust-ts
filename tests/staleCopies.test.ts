@@ -96,6 +96,9 @@ describe("one value in several elements of a list", () => {
     ["a change of every element", "xs[i] = xs[i + 1]; for (const x of xs) x.n += 1; console.log(xs[0].n);", "several elements share (`xs[]`)"],
     ["elements moved along, without a new first one", "for (let k = xs.length - 1; k > 0; k--) xs[k] = xs[k - 1]; xs[0].n++; console.log(xs[1].n);", "several elements share"],
     ["a list filled with one row", "let g: int[][] = new Array<int[]>(2).fill([0, 0]); g[0][1] = 7; console.log(g[1][1]);", "several elements share (`g[]`)"],
+    ["a list that a function returns", "function make(): int[][] { const g = new Array<int[]>(2).fill([0, 0]); return g; }\nlet g = make(); g[0][1] = 7; console.log(g[1][1]);", "several elements share (`g[]`)"],
+    ["a returned object, through two functions", "interface Grid { rows: int[][]; } function make(): Grid { return { rows: new Array<int[]>(2).fill([0, 0]) }; } function outer(): Grid { return make(); }\nlet g = outer(); g.rows[0][1] = 7; console.log(g.rows[1][1]);", "several elements share (`g.rows[]`)"],
+    ["an element taken out and read", "xs[i] = xs[xs.length - 1]; xs[i].n = 9; const q = xs.pop()!; console.log(q.n);", "several elements share (`xs[]`)"],
     ["a grid made by a constructor", "class G { g: int[][]; constructor() { this.g = new Array<int[]>(2).fill([0, 0]); } set(y: int): void { this.g[y][0] = 1; } get(y: int): int { return this.g[y][0]; } }\nlet g = new G(); g.set(0); console.log(g.get(1));", "several elements share (`g.g[]`)"],
   ])("refuses %s", (_, code, message) => {
     expect(() => rust(N + code)).toThrow(message);
@@ -108,6 +111,7 @@ describe("one value in several elements of a list", () => {
     ["elements moved along, with a new first one", "for (let k = xs.length - 1; k > 0; k--) xs[k] = xs[k - 1]; xs[0] = new P(7); xs[0].n++;", "8,3,1\n"],
     ["a filter in place", "let w: int = 0; for (let r = 0; r < xs.length; r++) { if (xs[r].n > 1) { xs[w] = xs[r]; w++; } } while (xs.length > w) xs.pop(); xs[1].n = 6;", "3,6\n"],
     ["elements that are only read", "xs[i] = xs[i + 1];", "1,1,2\n"],
+    ["a returned list whose rows are new", "function make(n: int): int[][] { let g: int[][] = new Array<int[]>(n).fill([]); for (let k = 0; k < n; k++) g[k] = [k, 0]; return g; }\nlet g = make(3); g[0][1] = 7; xs[0].n = g[0][1] + g[1][1];", "7,1,2\n"],
     ["rows made one by one after fill", "let g: int[][] = new Array<int[]>(3).fill([]); for (let k = 0; k < 3; k++) g[k] = [k, 0]; g[1][1] = 5; xs[0].n = g[1][1] + g[2][1];", "5,1,2\n"],
   ])("accepts %s", async (_, code, stdout) => {
     expect(compileAndRun(`${N}${code}\nconsole.log(xs.map(x => x.n).join(","));`)).toMatchObject({ code: 0, stdout });

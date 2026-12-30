@@ -23,13 +23,15 @@ interface Copy { kind: "copy"; from: Place; to: Place; type: Ty }
 interface Call { kind: "call"; sig: FnSig; places: Map<string, Place> }
 /** `moved`: an element leaves its list, and what the function stored of it elsewhere is no longer shared.
  * Otherwise a new value; `holder` is its class, when its methods may have left one value in two fields. */
-interface Kill { kind: "kill"; key: object; path: string[]; holder?: TypeInfo; moved?: boolean }
+interface Kill { kind: "kill"; key: object; path: string[]; holder?: TypeInfo; moved?: boolean; /** The program uses the element taken out. */ used?: boolean }
 /** Any element is replaced (`put`), or several elements hold one value (`twins`): see slotCopies.ts. */
 interface Put { kind: "put"; key: object; path: string[] }
 export type Node = Put | { kind: "twins"; twins: Twins } | Read | Change | Copy | Call | Kill | { kind: "either"; paths: Node[][] }
   | { kind: "loop"; body: Node[] } | { kind: "return" | "break" | "continue" };
 
 const THIS = "this";
+/** The value that a function returns, among its arguments. */
+const RESULT = "return";
 /** Fields changed here (`Task.minutes`, `Vec<i32>.*`), or by a function with this signature. */
 type Effects = string | { sig: FnSig; method?: string };
 /** What a function changes in its arguments. */
@@ -63,6 +65,10 @@ export class CopyFlow {
   private nodes: Node[] = [];
   private readonly renames = new Map<object, Place>();
   private readonly self = {};
+  private readonly returned = {};
+  /** The functions of the program called so far, and the calls whose result is dropped. */
+  private readonly callees = new Map<Expr, FnSig>();
+  private readonly dropped = new Set<Expr>();
 
   constructor(private readonly ctx: Ctx, private readonly sig: FnSig | undefined, private readonly keyOf: (name: string) => { param?: unknown } | undefined) {
     if (!sig) return;
@@ -158,6 +164,11 @@ export class CopyFlow {
     if (init) this.store(init, { key, name, path: [] });
   }
 
+  /** `return value;` */
+  result(value: Expr): void { this.store(value, { key: this.returned, name: RESULT, path: [] }); }
+  /** `xs.pop();` */
+  unused(e: Expr): void { this.dropped.add(e); }
+
   /** x is another name of the place itself, not a copy: `let x = &mut xs[0]`, a loop variable. */
   rename(name: string, source: Expr | undefined, element = false): void {
     const key = this.keyOf(name), p = source && this.place(source);
@@ -180,8 +191,9 @@ export class CopyFlow {
     e.args.forEach((a, i) => { if (effects && sig?.params[i]?.mode === "mut") this.change(a, effects, e.pos); });
     const holder = receiver && this.place(receiver);
     if (holder && !own && c.kind === "MemberExpr" && ["splice", "shift", "pop", "delete", "clear"].includes(c.property))
-      this.nodes.push({ kind: "kill", key: holder.key, path: [...holder.path, "[]"], moved: true });
+      this.nodes.push({ kind: "kill", key: holder.key, path: [...holder.path, "[]"], moved: true, used: !this.dropped.has(e) });
     if (sig) {
+      this.callees.set(e, sig);
       const places = new Map<string, Place>(holder ? [[THIS, holder]] : []);
       e.args.forEach((a, i) => {
         const p = sig.params[i] && this.place(a);
@@ -239,6 +251,7 @@ export class CopyFlow {
         return;
       case "CallExpr":
         if (e.callee.kind === "MemberExpr" && e.callee.property === "fill" && e.callee.object.kind === "NewExpr") this.fill(e, to);
+        if (this.callees.has(e)) this.nodes.push({ kind: "call", sig: this.callees.get(e)!, places: new Map([[RESULT, to]]) });
         if (e.callee.kind === "Identifier" && e.callee.name === "Some" && e.args[0]) return this.store(e.args[0], to);
         if (e.callee.kind === "MemberExpr" && ["slice", "filter", "concat", "toSorted", "toReversed"].includes(e.callee.property) &&
             inferType(e.callee.object, this.ctx).name === "Vec") return elements(e.callee.object);
@@ -372,6 +385,7 @@ export class CopyFlow {
     };
     const outer = new Map(this.roots.filter(r => r.outlives).map(r => [r.key, r.name]));
     if (this.sig && this.ctx.currentClass?.ctor === this.sig) outer.set(this.self, THIS);
+    outer.set(this.returned, RESULT);
     return followTwins(this.nodes, new Set(outer.keys()), rules, found).map(twins => ({ root: outer.get(twins.place.key)!, twins }));
   }
 

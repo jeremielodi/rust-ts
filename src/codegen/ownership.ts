@@ -750,6 +750,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(s.value, "owned");
           } else if (s.value) visit(s.value, lentForWriting(s.value) ? "mut" : "owned");
           // A throw caught here goes on in the catch block.
+          if (!armDepth && s.kind === "ReturnStmt" && s.value) flow.result(s.value);
           if (!armDepth && !(s.kind === "ThrowStmt" && ctx.errors.byNode.get(s)?.target === "try")) {
             // A return runs the finally blocks around it first.
             const pending = tries.filter(t => t.finally && t.depth === callbackDepth).map(t => t.entry);
@@ -762,7 +763,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "LoopControl": if (!armDepth) flow.leave(s.op); break;
-        case "ExprStmt": ctx.readInPlace.add(s.expr); visit(s.expr); break;
+        case "ExprStmt": flow.unused(s.expr); ctx.readInPlace.add(s.expr); visit(s.expr); break;
         // A yielded value goes to the loop that reads the stream.
         case "YieldStmt": visit(s.value, "owned"); break;
         case "TryStmt": {
