@@ -7,7 +7,7 @@
 //
 // The enum lists the classes that the program converts to the interface, and lives in the
 // module of the interface. A borrowed parameter needs no enum: `s: Store` is `s: &impl Store`.
-import { operatorClauses, operatorOf } from "./operatorBounds.js";
+import { declaresOperator, operatorClauses } from "./operatorBounds.js";
 import type { Expr, InterfaceDecl, MethodDecl, Program, TypeNode } from "../ast.js";
 import { asyncPrefix } from "./asyncMethods.js";
 import { fail, rustName, snakeCase, type Ctx, type MethodInfo, type TypeInfo } from "./context.js";
@@ -128,7 +128,7 @@ export function convertsForCallback(arg: Expr, type: Ty, exact: boolean | undefi
 
 /** Whether a type satisfies a bound: a class that declares it, or the enum of the interface itself. */
 export function satisfies(t: Ty, bound: string, types: ReadonlyMap<string, { traits?: ReadonlySet<string> }>): boolean {
-  return !!types.get(t.name)?.traits?.has(bound) || !!operatorOf(types.get(t.name), bound) || (!!t.closed && t.name === bound);
+  return !!types.get(t.name)?.traits?.has(bound) || declaresOperator(types.get(t.name), bound) || (!!t.closed && t.name === bound);
 }
 
 const later = new WeakMap<ClosedTrait, { m: MethodDecl; ctx: Ctx }[]>();

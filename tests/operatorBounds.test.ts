@@ -101,7 +101,7 @@ describe("operator bounds and closed generators", () => {
   it.each([
     ["a class without the operator", "class A { n: int = 1; }\nfunction f<T extends Add<T, T>>(a: T): T { return a.add(a); }\nconsole.log(f(new A()).n);", "A does not implement Add"],
     ["another result", V + "function f<T extends Add<T, int>>(a: T): int { return a.add(a); }\nconsole.log(f(new V(1)));", "implements Add<V, V>, not Add<V, i32>"],
-    ["a bound on a class", "class Sum<T extends Add<T, T>> { x: T; constructor(x: T) { this.x = x; } }", "Add as a bound of a type is not supported yet"],
+    ["a bound on a class", "class W<T extends Add<T, T>> { x: T; constructor(x: T) { this.x = x; } }\nclass A { n: int = 1; }\nconst s = new W<A>(new A());", "A does not implement Add"],
     ["the value of return()", "function* a(): Generator<int> { yield 1; }\nconst it = a();\nconst r = it.return();", "return() of a generator is a statement"],
     ["Math.sqrt at compile time", "/** @const */\nfunction f(x: double): double { return Math.sqrt(x); }", "`Math.sqrt` cannot run at compile time"],
   ])("refuse %s", (_, source, message) => {

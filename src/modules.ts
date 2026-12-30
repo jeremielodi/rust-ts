@@ -171,6 +171,9 @@ export interface ModuleFile {
   code: string;
 }
 
+/** The runtime types that the generators name (asyncStreams.ts, sentValues.ts). */
+const STREAMS = ["RustTsGenerator", "RustTsStream", "RustTsExchange", "RustTsAsyncExchange", "RustTsSent", "RustTsSteppable"];
+
 /**
  * `modulePath` puts each imported module in its own file, at the path it returns relative
  * to the entry (`#[path = "http/users.rs"] mod users;`); without it, the modules are inline.
@@ -533,8 +536,9 @@ export function compileModules(source: string, file: string, program: Program, e
       return code;
     });
     if (library) {
-      const imports = [...ordered].map(k => k === "HashMap" ? "OrderedMap" : "OrderedSet")
-        .filter(name => code.includes(name)).map(name => "use crate::" + name + ";\n").join("");
+      const imports = [...ordered].map((k): string => k === "HashMap" ? "OrderedMap" : "OrderedSet")
+        .filter(name => code.includes(name)).concat(STREAMS.filter(name => new RegExp(`(?<![\\w:])${name}\\b`).test(code)))
+        .map(name => "use crate::" + name + ";\n").join("");
       // A namespace stays inline: it shares the file of its module.
       const own = modulePath && units.get(unit.path)?.program === unit.program;
       if (own) {

@@ -55,6 +55,8 @@ interface RemAssign<Rhs> { remAssign(rhs: Rhs): void; }
  * a Map (`return this.map.get(key)!;`), and set stays a method.
  */
 interface Index<Key, Value> { get(index: Key): Value; set?(index: Key, value: Value): void; }
+/** An `Index` that is also written: `T extends IndexMut<int, V>` accepts any class that implements `Index` with `set`. */
+interface IndexMut<Key, Value> extends Index<Key, Value> { set(index: Key, value: Value): void; }
 
 /**
  * An array whose length never changes: `[T; N]` in Rust, stored on the stack or in its owner.

@@ -32,7 +32,7 @@ export function enterGenerics(params: TypeParam[] | undefined, ctx: Ctx): void {
     for (const bound of p.bounds ?? []) {
       if (isOperatorBound(bound, ctx) && resolved?.has(bound)) {
         const operator = resolved.get(bound)!;
-        methods.set(bound[0]!.toLowerCase() + bound.slice(1), enterOperator(info, operator, registerOperator));
+        for (const [name, method] of enterOperator(info, operator, registerOperator)) methods.set(name, method);
         continue;
       }
       const trait = ctx.types.get(bound);

@@ -3,7 +3,7 @@
 import type { TypeParam } from "../ast.js";
 import { CompileError } from "../diagnostics.js";
 import { fail, type Ctx } from "./context.js";
-import { checkOperator, isOperatorBound, operatorBound } from "./operatorBounds.js";
+import { checkOperator, isOperatorBound, operatorBound, operatorOf } from "./operatorBounds.js";
 import { resolveBound } from "./projections.js";
 import { implementedType, substitute } from "./generics.js";
 import { isKnown, renderType, traitPath, type Ty } from "./types.js";
@@ -81,7 +81,7 @@ export function checkTypeBounds(params: TypeParam[] | undefined, args: Ty[], pos
     const actual = args[i]!;
     for (const [name, bound] of resolvedBounds.get(p) ?? []) {
       const own = types.get(actual.name);
-      const declared = own?.implementedTypes?.get(name);
+      const declared = own?.implementedTypes?.get(name) ?? operatorOf(own, name);
       if (!declared) continue; // a missing trait is reported by the caller
       const implemented = substitute(declared, new Map((own!.typeParams ?? []).map((q, j) => [q.name, actual.args[j]!])));
       // Source<unknown> accepts any associated type.

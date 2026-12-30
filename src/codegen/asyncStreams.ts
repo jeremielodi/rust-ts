@@ -23,6 +23,7 @@ import { acceptsInput, checkExchangeLoop, delegateInput, EXCHANGE, exchangeHead,
 import { emitMachine, generatorRuntime } from "./generators.js";
 import { checkGeneratorCaptures } from "./generatorExpressions.js";
 import { beginBounds, boundSet, genericList } from "./generics.js";
+import { projectionClauses } from "./projections.js";
 import { ASYNC_EXCHANGE, isStream } from "./streamTypes.js";
 import { UNIT, isCopy, renderType } from "./types.js";
 import { fallibleGenerator, generatorOutput, generatorStep } from "./errors.js";
@@ -67,7 +68,8 @@ export function emitGenerator(fn: FnDecl, ctx: Ctx, comments: Comment[] | undefi
     beginBounds(sig, fn.typeParams, ctx);
     for (const p of fn.typeParams) for (const bound of ["Send", "Sync", "'static"]) boundSet(sig, p.name, ctx).add(bound);
     ctx.genericHeaders.push(() => {
-      out.lines[header] = out.lines[header]!.replace(/(fn (?:r#)?\w+)\(/, `$1${genericList(fn.typeParams, true, ctx.inferredBounds.get(sig))}(`);
+      out.lines[header] = out.lines[header]!.replace(/(fn (?:r#)?\w+)\(/, `$1${genericList(fn.typeParams, true, ctx.inferredBounds.get(sig))}(`)
+        .replace(/ \{$/, projectionClauses(fn.typeParams, undefined) + " {");
     });
   }
   const closable = isClosable(fn, ctx);

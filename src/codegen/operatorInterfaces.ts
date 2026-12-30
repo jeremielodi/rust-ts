@@ -5,10 +5,10 @@
 import type { AssignExpr, CallExpr, ClassDecl, Expr, MethodDecl, Program, TypeRef } from "../ast.js";
 import { fail, type Ctx, type TypeInfo } from "./context.js";
 import { isNonNull } from "../nonNull.js";
-import { compoundSet, discoverAssigns, takeAssignInterfaces } from "./assignOperators.js";
+import { compoundSet, discoverAssigns, takeAssignInterfaces, takenAssigns } from "./assignOperators.js";
 import { ATOM, emitArgs, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
-import { enterGenerics, leaveGenerics, methodSig } from "./generics.js";
-import { checkOperatorBounds, implementOperator } from "./operatorBounds.js";
+import { enterGenerics, leaveGenerics, methodSig, requireBound } from "./generics.js";
+import { checkOperatorBounds, declareOperator, implementOperator } from "./operatorBounds.js";
 import { arithmeticMethod, emitArithmeticOperator, emitNegOperator, type ArithmeticOp, type OperatorMethods } from "./operators.js";
 import { declareParam, type Out } from "./stmt.js";
 import { isCopy, isInt, renderType } from "./types.js";
@@ -23,7 +23,7 @@ const implemented = new WeakMap<ClassDecl, TypeRef[]>();
 /** The methods whose calls become operators, by class. */
 const operatorCalls = new WeakMap<TypeInfo, Map<string, CallKind>>();
 
-const isOperatorInterface = (name: string) => name in ARITHMETIC || name === "Index";
+const isOperatorInterface = (name: string) => name in ARITHMETIC || name === "Index" || name === "IndexMut";
 
 /**
  * Before the declarations are collected: the prelude interfaces are not traits of the program,
@@ -43,15 +43,26 @@ export function takeOperatorInterfaces(program: Program): void {
       const count = ref.name === "Neg" ? 1 : 2;
       if (ref.args.length !== count)
         fail(`${ref.name} takes ${count} type argument${count > 1 ? "s" : ""}`, ref.pos,
-          ref.name === "Neg" ? "implements Neg<Output>" : ref.name === "Index" ? "implements Index<int, Value>" : `implements ${ref.name}<Rhs, Output>`);
+          ref.name === "Neg" ? "implements Neg<Output>" : ref.name.startsWith("Index") ? `implements ${ref.name}<int, Value>` : `implements ${ref.name}<Rhs, Output>`);
     }
     implemented.set(s, (implemented.get(s) ?? []).concat(taken));
     s.implements = s.implements.filter(ref => !taken.includes(ref));
   }
 }
 
+/** Once every type has a name: what each class implements, for the types that the signatures write. */
+export function declareOperators(program: Program, ctx: Ctx): void {
+  const classes = program.body.filter((s): s is ClassDecl => s.kind === "ClassDecl")
+    .map(s => ({ s, refs: [...implemented.get(s) ?? [], ...takenAssigns(s)] })).filter(({ refs }) => refs.length);
+  const names = (s: ClassDecl, ref: TypeRef) => ref.name === "IndexMut" || (ref.name === "Index" && s.methods.some(m => m.name === "set")) ? ["Index", "IndexMut"] : [ref.name];
+  for (const { s, refs } of classes) for (const ref of refs) for (const name of names(s, ref)) declareOperator(ctx.types.get(s.name)!, name);
+  // The arguments of a generic class name its parameters: they are resolved with its methods.
+  for (const { s, refs } of classes) if (!s.typeParams)
+    for (const ref of refs) implementOperator(ctx.types.get(s.name)!, ref.name, ref.args, ctx);
+}
+
 /** The method of a bound such as `T extends Add<T, T>` (operatorBounds.ts). */
-export function registerOperator(info: TypeInfo, method: string, op: ArithmeticOp): void {
+export function registerOperator(info: TypeInfo, method: string, op: CallKind): void {
   operatorCalls.set(info, new Map([...operatorCalls.get(info) ?? [], [method, op]]));
 }
 
@@ -69,7 +80,7 @@ export function discoverOperatorInterfaces(program: Program, ctx: Ctx): void {
     for (const ref of refs) implementOperator(info, ref.name, ref.args, ctx);
     leaveGenerics(s.typeParams, ctx);
     for (const ref of refs) {
-      if (ref.name === "Index") {
+      if (ref.name === "Index" || ref.name === "IndexMut") {
         const field = indexedField(s, info, ctx, ref);
         hooks.index = "get";
         calls.set("get", "get");
@@ -77,7 +88,12 @@ export function discoverOperatorInterfaces(program: Program, ctx: Ctx): void {
         if (field && s.methods.some(m => m.name === "set")) {
           checkSetter(s, info, field, ctx);
           calls.set("set", "set");
-        }
+          // `Index` with set() is enough for `T extends IndexMut<int, V>`.
+          enterGenerics(s.typeParams, ctx);
+          for (const name of ["Index", "IndexMut"]) implementOperator(info, name, ref.args, ctx);
+          leaveGenerics(s.typeParams, ctx);
+        } else if (ref.name === "IndexMut")
+          fail("IndexMut needs a method set() that writes the array field get() reads", ref.pos, "set(i: int, value: Value): void { this.items[i] = value; }");
         continue;
       }
       const op = ARITHMETIC[ref.name]!;
@@ -174,6 +190,7 @@ export function emitOperatorCall(e: CallExpr, ctx: Ctx): string | undefined {
     const compound = kind === "set" ? compoundSet(e, value, ctx) : undefined;
     if (compound) return `${place} ${compound.op} ${emitExpr(compound.rhs, ctx, value)}`;
     if (kind === "set") return `${place} = ${emitOwned(e.args[1]!, ctx, value)}`;
+    if (!isCopy(value)) requireBound(value, "Clone", ctx);
     return isCopy(value) ? place : place + ".clone()";
   }
   if (kind === "neg")

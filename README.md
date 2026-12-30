@@ -4043,6 +4043,8 @@ function middle(a: Vec2, b: Vec2): Vec2 {
 - L'ordre, l'égalité et le hachage (`compareTo`, clés de `Map`) viendront dans une étape suivante.
 
 - Une fonction ou une méthode générique peut demander un opérateur : `function total<T extends Add<T, T>>(xs: T[], zero: T): T` devient `where for<'a> &'a T: std::ops::Add<&'a T, Output = T>`, sans copie des opérandes. L'opérande est `T` ou un nombre. Voir [examples/operatorBounds.ts](examples/operatorBounds.ts).
+- Une classe, une interface, un générateur et une méthode générique d'interface acceptent les mêmes bornes : `class Ledger<T extends Add<T, T>>`. Voir [examples/operatorClasses.ts](examples/operatorClasses.ts).
+- `T extends Index<int, V>` permet de lire `t.get(i)`, qui devient `t[i]`. Pour écrire aussi, demande `T extends IndexMut<int, V>` : `t.set(i, v)` devient `t[i] = v`. Une classe qui implémente `Index` avec `set` convient déjà. La clé est un entier ou un texte.
 - `AddAssign<Rhs>`, `SubAssign`, `MulAssign`, `DivAssign` et `RemAssign` donnent les opérateurs composés : `total.addAssign(prix)` devient `total += &prix`.
 - La clé d'un `Index` est un entier de n'importe quelle taille, ou la clé d'un champ `Map` si `get` contient seulement `return this.map.get(key)!;`. Dans ce second cas, `set` reste une méthode.
 - `t.set(i, t.get(i) + 1)` devient `t[i] += 1`.

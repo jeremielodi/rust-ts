@@ -3026,6 +3026,16 @@ The interfaces are `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg` and `Index` (`get` a
 
 An operator interface is also a bound: `function total<T extends Add<T, T>>(xs: T[], zero: T): T` becomes `where for<'a> &'a T: std::ops::Add<&'a T, Output = T>`. The operand is `T` or a number. See [operatorBounds.ts](examples/operatorBounds.ts).
 
+The bounds also work on classes, interfaces, generators and generic methods of interfaces ([operatorClasses.ts](examples/operatorClasses.ts)):
+
+| TypeScript | Rust |
+|---|---|
+| `class Ledger<T extends Add<T, T>>` | `impl<T> Ledger<T> where for<'a> &'a T: std::ops::Add<&'a T, Output = T>` |
+| `T extends Index<int, V>`, `t.get(i)` | `T: std::ops::Index<i32, Output = V>`, `t[i]` |
+| `T extends IndexMut<int, V>`, `t.set(i, v)` | `T: std::ops::IndexMut<i32, Output = V>`, `t[i] = v` |
+
+A class that implements `Index` with `set` can be given to an `IndexMut` bound. The key of an `Index` bound is an integer or a string.
+
 ### Iterators written by hand
 
 ```typescript

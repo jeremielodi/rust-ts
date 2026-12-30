@@ -339,7 +339,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               if (method) failing = ["method", method];
             }
             // res.status(...), res.json(...) in a middleware: the reply of the request, a &mut ExpressResponse.
-            const mut = (hasMutableNext(recvTy, ctx) && readsIterator(recvTy, property, ctx)) || (fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
+            // `p.add(x)` after `p !== undefined`: a method of the class that p holds, not Set.add.
+            const held = recvTy.name === "Option" ? ctx.types.get(recvTy.args[0]!.name)?.methods.get(property) : undefined;
+            const mut = (hasMutableNext(recvTy, ctx) && readsIterator(recvTy, property, ctx)) || (fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && (!held || held.receiver === "mut") && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
               (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property) ||
               (recvTy.name === "RustTsArena" && (property === "alloc" || property === "reset")) ||
               (recvTy === DATA_VIEW && property.startsWith("set")));

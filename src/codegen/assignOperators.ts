@@ -8,6 +8,7 @@ import { fail, type Ctx, type TypeInfo } from "./context.js";
 import { emitArgs, inferType, wrap, ATOM } from "./expr.js";
 import { enterGenerics, genericList, leaveGenerics, methodSig } from "./generics.js";
 import { implementOperator } from "./operatorBounds.js";
+import { ownPath } from "./operatorClasses.js";
 import type { Out } from "./stmt.js";
 import { isCopy, isNumeric, isString, renderType, type Ty } from "./types.js";
 
@@ -16,6 +17,7 @@ export const isAssignInterface = (name: string): boolean => name in TRAITS;
 const methodOf = (trait: string): string => trait[0]!.toLowerCase() + trait.slice(1);
 
 const taken = new WeakMap<ClassDecl, TypeRef[]>();
+export const takenAssigns = (s: ClassDecl): TypeRef[] => taken.get(s) ?? [];
 const assigns = new WeakMap<TypeInfo, Map<string, string>>();
 
 export function takeAssignInterfaces(s: ClassDecl, own: Set<string>): void {
@@ -74,7 +76,7 @@ export function emitAssignImpls(info: TypeInfo, target: string, out: Out, ctx: C
     if (info.typeParams) ctx.genericHeaders.push(finish);
     finish();
     out.line(`    fn ${name}(&mut self, rhs: ${type}) {`);
-    out.line(`        ${info.name}::${name}(self, rhs)`);
+    out.line(`        ${ownPath(info)}::${name}(self, rhs)`);
     out.line("    }");
     out.line("}");
   }

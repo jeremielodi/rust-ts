@@ -2,6 +2,7 @@
 // and the expressions that use them.
 import { fail, rustName, type Ctx, type TypeInfo } from "./context.js";
 import { genericList, methodSig } from "./generics.js";
+import { ownPath } from "./operatorClasses.js";
 import type { BinaryExpr, ClassDecl, Expr, Program, UnaryExpr } from "../ast.js";
 import { isNonNull } from "../nonNull.js";
 import { isCopy, isInt, isNumeric, isString, renderType, UNKNOWN, type Ty } from "./types.js";
@@ -78,7 +79,7 @@ export function arithmeticImpls(info: TypeInfo, ctx: Ctx): string[] {
     lines.push("", `impl${generics} std::ops::${trait}${rhs ? "<" + rhs + ">" : ""} for &${target} {`,
       `    type Output = ${typeName(sig.ret)};`,
       `    fn ${trait.toLowerCase()}(self${rhs ? ", rhs: " + rhs : ""}) -> Self::Output {`,
-      `        ${info.name}::${rustName(method)}(self${rhs ? ", rhs" : ""})`,
+      `        ${ownPath(info)}::${rustName(method)}(self${rhs ? ", rhs" : ""})`,
       "    }", "}");
   }
   return lines;

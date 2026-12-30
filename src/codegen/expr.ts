@@ -2007,6 +2007,14 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     if (!c.delegated) checkAccess(ctx, objTy.name, c.property, c.pos);
     const m = methodSig(objTy, c.property, ctx);
     if (m) linkBounds(info.methods.get(c.property)!, info.typeParams, objTy.args, ctx);
+    // `impl<T: Clone> Shape<T> for Two<T>`: a method of the trait needs the bounds of all of them.
+    if (m && info.typeParams && !info.parameter) for (const name of info.traits) {
+      const trait = ctx.types.get(name);
+      if (trait?.methods.has(c.property)) for (const other of trait.methods.keys()) {
+        const sig = info.methods.get(other);
+        if (sig) linkBounds(sig, info.typeParams, objTy.args, ctx);
+      }
+    }
     if (!m) {
       const known = [...info.methods.keys()].join(", ") || "(none)";
       fail(`\`${info.name}\` has no method \`${c.property}\``, c.pos, `methods of ${info.name}: ${known}`);

@@ -10,7 +10,7 @@ import { processOutput } from "./processes.js";
 import { forEachNode } from "./lending.js";
 import { DATA_VIEW, emitDataViewLet, viewParam } from "./binaryData.js";
 import { emitViewLet } from "./views.js";
-import { discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
+import { declareOperators, discoverOperatorInterfaces, emitIndexSetter, isIndexSetter, takeOperatorInterfaces } from "./operatorInterfaces.js";
 import { discoverIterators, emitIteratorImpl, hasMutableNext, isIteratorNext, iteratorForOf, takeIteratorProtocol } from "./classIterators.js";
 import { emitTypeofMatch } from "./primitiveUnions.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
@@ -74,6 +74,7 @@ import { indexedIterator } from "./arrayCopies.js";
 import { closedMethod, closedUses, discoverClosedTraits, markClosedTrait, writeClosedTraits } from "./closedTraits.js";
 import { refuseGenericObjects } from "./genericMethods.js";
 import { operatorClauses } from "./operatorBounds.js";
+import { writeClassClauses, writeTraitClauses } from "./operatorClasses.js";
 import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
 import { narrowedLoop, unionLoop } from "./loopNarrowing.js";
@@ -219,6 +220,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
     lines.push(...emitStandardTraits(decl, info, ctx), ...arithmeticImpls(info, ctx));
   }
   finishBounds(ctx);
+  for (const { decl, lines } of classes) writeClassClauses(decl, lines);
   for (const rule of ctx.blankets) items.push(emitBlanket(rule, ctx));
   for (const finish of ctx.finishStructs) finish();
   for (const { decl, lines } of enums) {
@@ -291,6 +293,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   }
   declareKinds(program, ctx);
   discoverClosedTraits(program, ctx);
+  declareOperators(program, ctx);
   const names = ctx.types;
   const sigOf = (params: FnDecl["params"], ret: FnDecl["returnType"]): FnSig => {
     ctx.pushScope();
@@ -2377,6 +2380,7 @@ function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string
     out.comments(s.endComments, { blankLines: false });
     out.dedent();
     out.line("}");
+    writeTraitClauses(s, out.lines);
   } else if (info) {
     const { traits, attrs } = explicitDerives(s, ctx);
     if (s.requestDefault) traits.add("Default");
