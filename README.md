@@ -4040,7 +4040,16 @@ if let Some(found) = found.as_deref_mut() { found.minutes += 10; }
 - Rust n'autorise qu'un accès à la fois. Si `tasks` sert alors que `first` va encore servir, rust-ts refuse et te dit de finir d'abord avec `first`.
 - rust-ts refuse aussi quand il ne peut pas savoir si la valeur est partagée : `let x = ok ? tasks[0] : new Task();`.
 - Si tu remets la valeur à sa place (`list.push(1); groups.set(k, list);`), rust-ts garde une copie : le résultat est le même.
-- Le cas inverse reste ouvert : après `const x = tasks[0]; tasks[0].minutes = 9;`, `x` montre encore l'ancienne valeur.
+- L'inverse est surveillé aussi : si deux noms désignent la même valeur en JavaScript, un changement par l'un suivi d'une lecture par l'autre est refusé. Rust aurait gardé l'ancienne valeur sans rien dire :
+
+```ts
+const x = tasks[0];
+tasks[0].minutes = 9;
+console.log(x.minutes); // refusé : relis tasks[0], ou copie exprès avec { ...tasks[0] }
+
+tasks.push(task);
+task.minutes = 5;       // refusé si `tasks` est lu ensuite : change `task` avant de l'ajouter
+```
 
 Voir [writtenReturns.ts](examples/writtenReturns.ts) et [changedElements.ts](examples/changedElements.ts).
 

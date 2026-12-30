@@ -629,7 +629,7 @@ A variable that holds a part of another value, and changes it, borrows that part
 | `first = tasks[1];` | `first = &mut tasks[1];` |
 | `let found = tasks.find(f); if (found) { found.minutes += 10; }` | `if let Some(found) = found.as_deref_mut() { ... }` |
 
-Compilation stops with a message when `tasks` is used while `first` is still needed, when a stored function uses `first`, and when the value may or may not be shared (`ok ? tasks[0] : new Task()`). A value that is stored again (`groups.set(k, list)`) stays a copy. One case still differs from JavaScript: after `const x = tasks[0]; tasks[0].minutes = 9;`, `x` shows the old value. See [changedElements.ts](examples/changedElements.ts).
+Compilation stops with a message when `tasks` is used while `first` is still needed, when a stored function uses `first`, and when the value may or may not be shared (`ok ? tasks[0] : new Task()`). A value that is stored again (`groups.set(k, list)`) stays a copy. Two names for one value are followed too: after `const x = tasks[0]; tasks[0].minutes = 9;` or `tasks.push(task); task.minutes = 5;`, reading the changed field through the other name is refused, since the native program would show the old value. Read the value again, change it before it is stored, or copy it on purpose (`{ ...value }`, `[...list]`). See [changedElements.ts](examples/changedElements.ts).
 
 ## 6. Arrays and collections
 

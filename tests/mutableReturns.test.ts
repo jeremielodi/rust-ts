@@ -26,7 +26,7 @@ let h = new H(); console.log(xs[0].n, xs[0].tags[0], last(xs).tags.length, xs[1]
 const chains = `class Item { id: int; n: int = 0; tags: string[] = []; constructor(id: int) { this.id = id; } bump(): void { this.n += this.id; } add(k: int): void { this.n += k; } }
 class Q { parts: string[] = []; n: int = 0; where(s: string): Q { this.parts.push(s); return this; } limit(n: int): Q { if (n < 0) { return this; } this.n = n; return this; } text(): string { return this.parts.join(" ") + this.n; } }
 function build(): Q { return new Q().where("a").limit(3); }
-let q = new Q(); q.where("x").where("y").limit(2); q.where("z"); const copy = q.where("w"); q.where("v");
+let q = new Q(); q.where("x").where("y").limit(2); q.where("z"); q.where("w"); q.where("v"); const copy = q.where("u");
 console.log(q.text(), copy.parts.length > 3, build().text(), new Q().where("k").text(), q.limit(7).n); if (new Item(1).n > 2) new Item(2).bump(); new Item(1).add(1); console.log(new Item(3).tags.length, new Item(3).id);
 `;
 const nested = `class Item { id: int; n: int = 0; tags: string[] = []; constructor(id: int) { this.id = id; } bump(): void { this.n += this.id; } add(k: int): void { this.n += k; } }
@@ -225,7 +225,7 @@ describe("borrowed and written results: native", () => {
   native.each([
     ["find, at and try/catch", chosen, "neg\n1\n9 8 1\n"],
     ["arguments that read what the receiver borrows", arguments_, "2 nm 1 nmnmz 7 3\n"],
-    ["return this", chains, "x y z w v2 true a3 k0 7\n0 3\n"],
+    ["return this", chains, "x y z w v u2 true a3 k0 7\n0 3\n"],
     ["generic classes, Map and optional fields", nested, "r 4 1,2 8 6 0\n"],
     ["indices and ternaries", indices, "4 3 1 2\n"],
     ["functions that forward another one", calls, "5 11 1\n"],

@@ -31,6 +31,7 @@ import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
 import { inferBorrows, readsBorrow } from "./borrows.js";
 import { factoryRecord } from "./borrowedRecords.js";
+import { CopyFlow } from "./staleCopies.js";
 import { heldMethod } from "./optionalWrites.js";
 import { lendsResult, printedParts, isAlias, lostAlias, markAlias, markAliasAssign, keptByFunction, mayShare, overlapping, storedBack, sourceOf, usedWhileLent } from "./mutableAliases.js";
 import { chosenPlace, lentForWriting, recordDeclarations, writeThroughCall } from "./mutableReturns.js";
@@ -63,6 +64,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
   recordDeclarations(program, ctx);
   for (const item of program.body) if (item.kind === "FnDecl") ownGeneratorParams(item, ctx.fns.get(item.name));
   let changed = true;
+  let flows: (() => void)[] = [];
   // The variables given to a function or to a record: a view of one lasts while it is not changed, moved or captured.
   let steady: { arg: Expr; decl: object; result?: object }[] = [];
   let result: object | undefined, suspends = false;
@@ -81,6 +83,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
   }
   while (changed) {
     changed = false;
+    flows = [];
     steady = [];
     stores = new Map();
     ctx.reused = new WeakSet();
@@ -108,6 +111,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     keepViews();
     if (unifyTraits(ctx)) changed = true;
   }
+  flows.forEach(check => check());
   analyzeErrors(ctx);
 
   function scan(body: Stmt[], sig?: FnSig, cls?: TypeInfo): void {
@@ -118,18 +122,23 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     ctx.pushScope();
     const bindings = new Map<object, { name: string; decl: object; param?: ParamInfo; depth: number }>();
     let depth = 0;
+    // The order of reads, changes and copies (staleCopies.ts).
+    const flow = new CopyFlow(ctx, sig, name => bindings.get(ctx.lookup(name)!));
+    let quiet = false;
     // Resolve names forwards, then walk uses backwards. Exclusive branches
     // share their continuation but do not consume one another's values.
     type Use = (live: Set<object>) => void;
     let uses: Use[] = [];
-    function branches(paths: (() => void)[]) {
+    function branches(paths: (() => void)[], loop = false) {
       const parent = uses;
+      const ways: unknown[] = [];
       const alternatives = paths.map(path => {
         uses = [];
-        path();
+        flow.record(path, ways);
         return uses.reverse();
       });
       uses = parent;
+      flow.either(ways, loop);
       uses.push(live => {
         const after = new Set(live);
         live.clear();
@@ -293,6 +302,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           markRead(b.decl, false);
           if (mode === "mut" && !assigning) inPlace.add(b.decl);
           noteUse(b, e.name, path, e.pos);
+          if (!quiet) flow.read(e, path);
+          quiet = false;
           if (isAlias(b.decl) && closures.some(c => b.depth < c.depth && storedArrows.has(c.arrow))) keptByFunction(e.name, e.pos);
           if (isAlias(b.decl)) for (const list of lentParts.values()) for (const a of list)
             if (a.binding === b) loopStack.slice(a.loops).forEach(l => a.inLoops.add(l));
@@ -340,6 +351,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         }
         case "ThisExpr":
           noteUse("this", "this", path, e.pos);
+          if (!quiet) flow.read(e, path);
+          quiet = false;
           if (mode === "mut" && sig && "receiver" in sig && sig.receiver === "ref") {
             sig.receiver = "mut";
             changed = true;
@@ -354,6 +367,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         case "IndexExpr":
           readsBorrow(e.object, e, ctx);
+          trail = ["[]", ...path];
           visit(e.object, mode === "mut" ? "mut" : "ref");
           visit(e.index);
           break;
@@ -386,14 +400,17 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
                 // The borrow of the previous value ends here.
                 uses.push(live => { live.delete(b); });
                 lend(source, { name: decl.name, decl, path: source.path, loops: loopStack.length, binding: b, inLoops: new Set() });
+                flow.rename(e.target.name, e.value);
                 break;
               }
             }
           }
           assigning = e.target.kind === "Identifier";
+          quiet = e.op === "=";
           visit(e.target, "mut");
-          assigning = false;
+          assigning = quiet = false;
           visit(e.value, e.op === "=" ? "owned" : "ref");
+          flow.assign(e.target, e.value, e.op, e.pos);
           break;
         case "ConditionalExpr":
           visit(e.test);
@@ -433,6 +450,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const assigned = e.kind === "CallExpr" ? assignedTarget(e, ctx) : undefined;
           if (assigned) {
             visit(assigned.target, "mut");
+            flow.contents(assigned.target, e.pos);
             assigned.sources.forEach(s => s.kind === "ObjectExpr" ? visit(s) : visit(s, "ref"));
             break;
           }
@@ -462,6 +480,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier" &&
               ctx.fns.has(e.callee.name) && ctx.lookup(e.callee.name)) ctx.shadowedFunctions.add(e.callee);
           // Recorded after the arguments: the error happens once they are evaluated.
+          let writesReceiver = false;
           let failing: [ErrorSite["kind"], FnSig?] | undefined;
           if (e.kind === "NewExpr" && fn) failing = ["method", fn];
           // new RegExp(text): a SyntaxError when the pattern is translated at run time (regexNew.ts).
@@ -501,6 +520,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             // Joining a thread consumes its handle.
             const consumes = consumingMethods.has(property) || wrapperConsumes(recvTy, property) || syncConsumes(recvTy, property) || (property === "join" && recvTy.name === "JoinHandle") ||
               (property === "release" && recvTy.name === PG_CLIENT.name);
+            writesReceiver = !!mut;
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
           noteSelfArgs(e, fn, ctx);
@@ -533,6 +553,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               const types = method === "reduce" || method === "reduceRight" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
                 : method === "sort" || method === "toSorted" ? [item, item] : regexCallbackTypes(e, ctx) ?? textCallbackTypes(e, ctx) ?? [item, I32];
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
+              const element = a.params[method === "reduce" || method === "reduceRight" ? 1 : 0];
+              if (element) flow.rename(element.name, e.callee.object, true);
               if (a.body.kind === "Block") stmt(a.body);
               else visit(a.body, "owned");
               armDepth--;
@@ -578,6 +600,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const call = spawn.call as CallExpr;
             uses.push(live => ctx.spawns.set(call, { live: new Set([...live].map(b => (b as { name: string }).name)), crossing: spawn.crossing }));
           }
+          if (e.kind === "CallExpr") flow.call(e, fn, writesReceiver, consumesArg);
           if (failing) site(e, failing[0], e.pos, failing[1]);
           break;
         }
@@ -647,15 +670,17 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           depth++;
           loopStack.push(s);
           branches([() => {
-            if (s.kind === "ForOfStmt") vars.forEach(([name, t, decl]) => bind(name, t, decl));
-            else if (s.test) visit(s.test);
+            if (s.kind === "ForOfStmt") {
+              vars.forEach(([name, t, decl]) => bind(name, t, decl));
+              if (!s.pattern) flow.rename(s.name, source?.collection, true);
+            } else if (s.test) visit(s.test);
             const tag = s.kind === "LoopStmt" && s.test ? tagBranches(s.test, ctx) : undefined;
             const narrowed = tag?.then ? typeNarrowing(tag.access.object, tag.access, tag.then, ctx) : undefined;
             withNarrowing(narrowed, ctx, () => {
               stmt(s.body);
               if (s.kind === "LoopStmt" && s.update) visit(s.update);
             });
-          }, () => {}]);
+          }, () => {}], true);
           loopStack.pop();
           depth--;
           ctx.popScope();
@@ -696,6 +721,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           if (s.pattern) patternTypes(s.pattern, t, ctx).forEach(([b, bt]) => bind(b.name, bt, b));
           else bind(s.name, t, s);
+          if (alias) flow.rename(s.name, s.init);
+          // A value that is put back where it was is up to date again.
+          else if (!s.pattern) flow.declare(s.name, s.mutable && storedBack(s, ctx) ? undefined : s.init);
           if (alias && source) {
             alias.binding = bindings.get(ctx.lookup(s.name)!);
             lend(source, alias);
@@ -712,6 +740,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (!armDepth && !(s.kind === "ThrowStmt" && ctx.errors.byNode.get(s)?.target === "try")) {
             // A return runs the finally blocks around it first.
             const pending = tries.filter(t => t.finally && t.depth === callbackDepth).map(t => t.entry);
+            if (!pending.length) flow.leave("return");
             uses.push(live => {
               live.clear();
               for (const b of liveOnExit) live.add(b);
@@ -719,6 +748,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             });
           }
           break;
+        case "LoopControl": if (!armDepth) flow.leave(s.op); break;
         case "ExprStmt": ctx.readInPlace.add(s.expr); visit(s.expr); break;
         // A yielded value goes to the loop that reads the stream.
         case "YieldStmt": visit(s.value, "owned"); break;
@@ -807,6 +837,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     uses = entry;
     checking = false;
     each(body);
+    const outlives = (sig?.params ?? []).filter(p => p.mode === "mut").map(p => p.name);
+    const names = new Map(outlives.map(name => [name, bindings.get(ctx.lookup(name)!)]));
+    flows.push(() => flow.check([...names.values()]));
     const live = new Set(liveOnExit);
     for (const use of uses.reverse()) use(live);
     for (const { decl, init, local } of candidates) {
