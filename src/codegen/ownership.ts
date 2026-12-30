@@ -31,7 +31,7 @@ import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
 import { inferBorrows, readsBorrow } from "./borrows.js";
 import { factoryRecord } from "./borrowedRecords.js";
-import { CopyFlow } from "./staleCopies.js";
+import { CopyFlow, indexPart } from "./staleCopies.js";
 import { heldMethod } from "./optionalWrites.js";
 import { lendsResult, printedParts, isAlias, lostAlias, markAlias, markAliasAssign, keptByFunction, mayShare, overlapping, storedBack, sourceOf, usedWhileLent } from "./mutableAliases.js";
 import { chosenPlace, lentForWriting, recordDeclarations, writeThroughCall } from "./mutableReturns.js";
@@ -160,6 +160,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     const assigned: { decl: LetDecl; e: AssignExpr; part: boolean }[] = [];
     const inPlace = new Set<object>();
     const storedArrows = new Set<object>();
+    const returnedArrows = new Set<object>();
     const unsure: LetDecl[] = [];
     let assigning = false;
     let trail: string[] = [];
@@ -318,7 +319,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const spawning = spawnStack.at(-1);
           if (spawning && b.depth < spawning.depth) spawning.crossing.add(b.name);
           // A parameter captured by a thread is taken by value: the caller hands it over, no copy here.
-          if (spawning && b.depth <= spawning.depth && b.param && !b.param.input && !b.param.fixed && b.param.mode === "ref" && !isCopy(b.param.ty)) {
+          // So is one read by a returned function, which outlives the call.
+          if (((spawning && b.depth <= spawning.depth) || closures.some(c => b.depth < c.depth && returnedArrows.has(c.arrow))) &&
+              b.param && !b.param.input && !b.param.fixed && b.param.mode === "ref" && !isCopy(b.param.ty)) {
             b.param.mode = "owned";
             changed = true;
           }
@@ -367,7 +370,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         case "IndexExpr":
           readsBorrow(e.object, e, ctx);
-          trail = ["[]", ...path];
+          trail = [indexPart(e.index), ...path];
           visit(e.object, mode === "mut" ? "mut" : "ref");
           visit(e.index);
           break;
@@ -378,8 +381,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           callbackDepth++;
           armDepth++;
           e.params.forEach(p => bind(p.name, p.type ? resolveType(p.type, ctx.types) : UNKNOWN, p));
-          if (e.body.kind === "Block") stmt(e.body);
-          else visit(e.body, "owned");
+          flow.arrow(() => {
+            if (e.body.kind === "Block") stmt(e.body);
+            else visit(e.body, "owned");
+          }, e.params.map(p => p.name));
           closures.pop();
           armDepth--;
           callbackDepth--;
@@ -735,6 +740,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (s.kind === "ThrowStmt") {
             visit(s.message, s.rethrow ? "owned" : "ref");
             site(s, s.rethrow ? "rethrow" : "throw", s.pos);
+          } else if (s.value?.kind === "ArrowExpr") {
+            returnedArrows.add(s.value);
+            visit(s.value, "owned");
           } else if (s.value) visit(s.value, lentForWriting(s.value) ? "mut" : "owned");
           // A throw caught here goes on in the catch block.
           if (!armDepth && !(s.kind === "ThrowStmt" && ctx.errors.byNode.get(s)?.target === "try")) {
@@ -837,9 +845,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     uses = entry;
     checking = false;
     each(body);
-    const outlives = (sig?.params ?? []).filter(p => p.mode === "mut").map(p => p.name);
-    const names = new Map(outlives.map(name => [name, bindings.get(ctx.lookup(name)!)]));
-    flows.push(() => flow.check([...names.values()]));
+    flow.enter(sig?.params ?? [], cls);
+    flows.push(() => flow.check());
     const live = new Set(liveOnExit);
     for (const use of uses.reverse()) use(live);
     for (const { decl, init, local } of candidates) {

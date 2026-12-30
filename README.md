@@ -4051,6 +4051,20 @@ tasks.push(task);
 task.minutes = 5;       // refusé si `tasks` est lu ensuite : change `task` avant de l'ajouter
 ```
 
+- Les deux noms peuvent être deux parties d'un même objet, même si le rangement et le changement sont dans deux méthodes différentes :
+
+```ts
+add(task: Task): void {
+  this.all.push(task);
+  this.byId.set(task.id, task);
+}
+finish(id: int): void {
+  this.byId.get(id)!.done = true; // refusé : `this.all` garderait l'ancienne valeur
+}
+```
+
+  Range la valeur à un seul endroit et garde ailleurs son numéro ou son index, ou partage-la avec un `Rc<RefCell<Task>>`.
+
 Voir [writtenReturns.ts](examples/writtenReturns.ts) et [changedElements.ts](examples/changedElements.ts).
 
 ## Arguments variables, constantes et macros d'autres crates

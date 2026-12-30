@@ -1,13 +1,14 @@
 // Two names for one value: `const x = xs[0]; xs[0].n = 9; console.log(x.n);` prints 9 in JavaScript.
 // rust-ts copies the value, so x would keep the old one. The same goes for a value stored in a list
 // and changed afterwards (`xs.push(a); a.n = 5;`). Such a program is refused: a change through one
-// name must not be followed by a read through the other one.
+// name must not be followed by a read through the other one. The two names can be parts of one object
+// (`this.last = p; this.all.push(p);`), and a function can leave them behind (`sharesOf`).
 //
 // The ownership pass records what a function does in order (reads, changes, copies); `check` walks
 // this record backwards once the passing modes are known.
 import type { CallExpr, Expr } from "../ast.js";
 import { isNonNull } from "../nonNull.js";
-import { fail, type Ctx, type FnSig } from "./context.js";
+import { fail, type Ctx, type FnSig, type TypeInfo } from "./context.js";
 import { inferType } from "./expr.js";
 import { chosenPlace, resultPlace, sharedValue } from "./mutableReturns.js";
 import { isCopy, isString, renderType, type Ty } from "./types.js";
@@ -17,7 +18,12 @@ interface Place { key: object; name: string; path: string[] }
 interface Read extends Place { kind: "read" }
 interface Change extends Place { kind: "change"; effects: Effects; pos: number }
 interface Copy { kind: "copy"; from: Place; to: Place; type: Ty }
-type Node = Read | Change | Copy | { kind: "kill"; key: object; path: string[] } | { kind: "either"; paths: Node[][] }
+/** A call: its function may leave one value in two of these places. */
+interface Call { kind: "call"; sig: FnSig; places: Map<string, Place> }
+/** `moved`: an element leaves its list, and what the function stored of it elsewhere is no longer shared.
+ * Otherwise a new value; `holder` is its class, when its methods may have left one value in two fields. */
+interface Kill { kind: "kill"; key: object; path: string[]; holder?: TypeInfo; moved?: boolean }
+type Node = Read | Change | Copy | Call | Kill | { kind: "either"; paths: Node[][] }
   | { kind: "loop"; body: Node[] } | { kind: "return" | "break" | "continue" };
 
 const THIS = "this";
@@ -25,6 +31,17 @@ const THIS = "this";
 type Effects = string | { sig: FnSig; method?: string };
 /** What a function changes in its arguments. */
 const changes = new WeakMap<FnSig, Set<Effects>>();
+/** Two places reached from the arguments of a function that hold one value when it ends. */
+interface Share { a: { root: string; path: string[] }; b: { root: string; path: string[] }; type: Ty }
+const flowOf = new WeakMap<FnSig, CopyFlow>();
+const shareCache = new WeakMap<FnSig, Share[]>();
+/** Any part, or any change. */
+const ANY = "*";
+/** The path of a value that contains itself stops growing here. */
+const DEEPEST = 5;
+const cut = (path: string[]): string[] => path.length > DEEPEST ? [...path.slice(0, DEEPEST), ANY] : path;
+/** `this.items[0].n` */
+const spell = (p: Place): string => p.path.reduce((text, x) => x[0] === "[" ? text + x : x === ANY ? text : `${text}.${x}`, p.name);
 
 const samePart = (a: string, b: string): boolean => a === b || a === "*" || b === "*" || (a === "[]" && b[0] === "[") || (b === "[]" && a[0] === "[");
 function comparable(a: string[], b: string[]): boolean {
@@ -35,19 +52,46 @@ function comparable(a: string[], b: string[]): boolean {
   return true;
 }
 
+/** `[0]`, or `[]` for an index that only the program knows. */
+export const indexPart = (i: Expr | undefined): string => i?.kind === "Literal" ? `[${String(i.value)}]` : "[]";
+
 export class CopyFlow {
   private nodes: Node[] = [];
   private readonly renames = new Map<object, Place>();
   private readonly self = {};
-  private copies = 0;
 
   constructor(private readonly ctx: Ctx, private readonly sig: FnSig | undefined, private readonly keyOf: (name: string) => { param?: unknown } | undefined) {
-    if (sig) changes.set(sig, new Set());
+    if (!sig) return;
+    changes.set(sig, new Set());
+    flowOf.set(sig, this);
+    shareCache.delete(sig);
+  }
+
+  /** `this` and the parameters. `outlives`: the caller sees the argument after the call. */
+  private roots: { key: object; name: string; outlives: boolean; holder?: TypeInfo }[] = [];
+  /** The body of a function kept in a variable, which runs at each call. */
+  private readonly bodies = new Map<object, { params: (object | undefined)[]; nodes: Node[] }>();
+  private lastBody?: { params: (object | undefined)[]; nodes: Node[] };
+
+  enter(params: { name: string; ty: Ty; mode?: string }[], cls: TypeInfo | undefined): void {
+    this.roots = [{ key: this.self, name: THIS, outlives: true, ...(cls && cls.ctor !== this.sig && { holder: cls }) }];
+    for (const p of params) {
+      const key = this.keyOf(p.name);
+      if (key) this.roots.push({ key, name: p.name, outlives: p.mode === "mut", holder: this.ctx.types.get(present(p.ty).name) });
+    }
+  }
+
+  /** The body of an arrow function; `params` is asked while they are in scope. */
+  arrow(body: () => void, params: string[]): void {
+    let keys: (object | undefined)[] = [];
+    const nodes = this.inside(() => { body(); keys = params.map(p => this.keyOf(p)); });
+    for (const key of keys) if (key) this.nodes.push({ kind: "kill", key, path: [] });
+    this.nodes.push(...nodes);
+    this.lastBody = { params: keys, nodes };
   }
 
   place(e: Expr): Place | undefined {
     const inside = (p: Place | undefined, part: string): Place | undefined => p && { ...p, path: [...p.path, part] };
-    const index = (i: Expr | undefined): string => i?.kind === "Literal" ? `[${String(i.value)}]` : "[]";
     switch (e.kind) {
       case "Identifier": {
         const key = this.ctx.lookup(e.name) && this.keyOf(e.name);
@@ -55,11 +99,11 @@ export class CopyFlow {
       }
       case "ThisExpr": return { key: this.self, name: THIS, path: [] };
       case "MemberExpr": return inside(this.place(e.object), e.property);
-      case "IndexExpr": return inside(this.place(e.object), index(e.index));
+      case "IndexExpr": return inside(this.place(e.object), indexPart(e.index));
       case "CastExpr": return this.place(e.value);
       case "CallExpr": {
         if (chosenPlace(e, this.ctx) && e.callee.kind === "MemberExpr")
-          return inside(this.place(e.callee.object), ["get", "at"].includes(e.callee.property) ? index(e.args[0]) : "[]");
+          return inside(this.place(e.callee.object), ["get", "at"].includes(e.callee.property) ? indexPart(e.args[0]) : "[]");
         const from = resultPlace(e, this.ctx);
         return from && inside(this.place(from), "*");
       }
@@ -93,14 +137,18 @@ export class CopyFlow {
     if (op !== "=") return;
     const p = this.place(target);
     if (!p) return;
-    if (!p.path.some(x => x[0] === "[" || x === "*")) this.nodes.push({ kind: "kill", key: p.key, path: p.path });
+    if (!p.path.some(x => x === "[]" || x === ANY)) this.nodes.push({ kind: "kill", key: p.key, path: p.path });
     this.store(value, p);
   }
 
   declare(name: string, init: Expr | undefined): void {
     const key = this.keyOf(name);
     if (!key) return;
-    this.nodes.push({ kind: "kill", key, path: [] });
+    const own = init?.kind === "NewExpr" ? this.ctx.types.get(init.className) : undefined;
+    const holder = own || !init ? undefined : this.ctx.types.get(present(inferType(init, this.ctx)).name);
+    this.nodes.push({ kind: "kill", key, path: [], ...(holder && { holder }) });
+    if (own?.ctor) this.nodes.push({ kind: "call", sig: own.ctor, places: new Map([[THIS, { key, name, path: [] }]]) });
+    if (init?.kind === "ArrowExpr" && this.lastBody) this.bodies.set(key, this.lastBody);
     if (init) this.store(init, { key, name, path: [] });
   }
 
@@ -108,6 +156,8 @@ export class CopyFlow {
   rename(name: string, source: Expr | undefined, element = false): void {
     const key = this.keyOf(name), p = source && this.place(source);
     if (key && p) this.renames.set(key, element ? { ...p, path: [...p.path, "[]"] } : p);
+    // Another value at each turn of the loop.
+    else if (key) this.nodes.push({ kind: "kill", key, path: [] });
   }
 
   call(e: CallExpr, fn: FnSig | undefined, writesReceiver: boolean, stores: boolean): void {
@@ -123,6 +173,23 @@ export class CopyFlow {
     }
     e.args.forEach((a, i) => { if (effects && sig?.params[i]?.mode === "mut") this.change(a, effects, e.pos); });
     const holder = receiver && this.place(receiver);
+    if (holder && !own && c.kind === "MemberExpr" && ["splice", "shift", "pop", "delete", "clear"].includes(c.property))
+      this.nodes.push({ kind: "kill", key: holder.key, path: [...holder.path, "[]"], moved: true });
+    if (sig) {
+      const places = new Map<string, Place>(holder ? [[THIS, holder]] : []);
+      e.args.forEach((a, i) => {
+        const p = sig.params[i] && this.place(a);
+        if (p) places.set(sig.params[i]!.name, p);
+      });
+      this.nodes.push({ kind: "call", sig, places });
+    }
+    const body = c.kind === "Identifier" && this.ctx.lookup(c.name) ? this.bodies.get(this.keyOf(c.name)!) : undefined;
+    if (body) {
+      body.params.forEach((key, i) => {
+        if (key && e.args[i]) this.store(e.args[i]!, { key, name: (key as { name: string }).name, path: [] });
+      });
+      this.nodes.push(...body.nodes);
+    }
     if (!holder) return;
     e.args.forEach((a, i) => {
       if (own ? own.receiver === "mut" && own.params[i]?.mode === "owned" : stores) this.store(a, { ...holder, path: [...holder.path, own ? "*" : "[]"] });
@@ -133,8 +200,8 @@ export class CopyFlow {
   private store(e: Expr, to: Place): void {
     const under = (part: string): Place => ({ ...to, path: [...to.path, part] });
     const share = (from: Place | undefined, type: Ty, target: Place): void => {
-      if (!from || from.key === target.key || !sharedValue(type, this.ctx) || this.ctx.types.get(type.name)?.parameter) return;
-      this.copies++;
+      if (!from || !sharedValue(type, this.ctx) || this.ctx.types.get(type.name)?.parameter) return;
+      if (from.key === target.key && comparable(from.path, target.path)) return;
       this.nodes.push({ kind: "copy", from, to: target, type });
     };
     const elements = (list: Expr): void => {
@@ -211,6 +278,7 @@ export class CopyFlow {
   }
 
   private changed(t: Ty, part: string, effects: Set<string>): boolean {
+    if (effects.has(ANY)) return true;
     const names = [this.nameOf(t), `${t.name}<?>`];
     if (part === "*") return [...effects].some(x => names.some(n => x.startsWith(n + ".")));
     return names.some(n => effects.has(`${n}.*`) || effects.has(`${n}.${part}`));
@@ -242,62 +310,163 @@ export class CopyFlow {
     return below(t);
   }
 
-  /** `outlives`: the arguments that the caller sees after the call. */
-  check(outlives: (object | undefined)[]): void {
-    if (!this.copies) return;
-    // A change with the reads that may follow it, or a read alone.
-    interface Seen { read: Read; change?: Change }
+  // ---------- one value in two places ----------
+
+  /** The copies that a call, or the class of an object, brings here. */
+  private copiesAt(n: Node): Copy[] {
+    const at = (p: Place | undefined, path: string[]): Place | undefined => p && { ...p, path: cut([...p.path, ...path]) };
+    if (n.kind === "call") return sharesOf(n.sig).flatMap(s => {
+      const from = at(n.places.get(s.a.root), s.a.path), to = at(n.places.get(s.b.root), s.b.path);
+      return from && to && !(from.key === to.key && comparable(from.path, to.path)) ? [{ kind: "copy" as const, from, to, type: s.type }] : [];
+    });
+    if (n.kind !== "kill" || !n.holder) return [];
+    const p: Place = { key: n.key, name: THIS, path: [] };
+    return [...n.holder.ctor ? [n.holder.ctor] : [], ...n.holder.methods.values()].flatMap(sharesOf)
+      .filter(s => s.a.root === THIS && s.b.root === THIS)
+      .map(s => ({ kind: "copy", from: at(p, s.a.path)!, to: at(p, s.b.path)!, type: s.type }));
+  }
+
+  /** The places of the arguments that hold one value when the function ends. */
+  shares(): Share[] {
+    const found = new Map<string, Share>();
+    const roots = new Map(this.roots.map(r => [r.key, r.name]));
+    this.run(this.nodes, true, (a, b, type) => {
+      const x = { root: roots.get(a.key)!, path: a.path }, y = { root: roots.get(b.key)!, path: b.path };
+      found.set([x.root, ...x.path, "~", y.root, ...y.path].join("/"), { a: x, b: y, type });
+    });
+    return [...found.values()];
+  }
+
+  check(): void {
+    const start: Node[] = this.roots.flatMap(r => r.holder ? [{ kind: "kill" as const, key: r.key, path: [], holder: r.holder }] : []);
+    const found: { change: Change; read: Place; own: boolean }[] = [];
+    this.run([...start, ...this.nodes], false, (_a, b, _t, change) => found.push({ change: change!, read: b, own: change!.key === b.key }));
+    const first = found.sort((a, b) => a.change.pos - b.change.pos)[0];
+    if (!first) return;
+    const { change, read, own } = first;
+    const [changed, kept] = own ? [spell(change), spell(read)] : [change.name, read.name];
+    fail(changed === kept ? `\`${kept}\` holds a copy of a value that changes here` : `this changes a value that \`${changed}\` and \`${kept}\` share, and \`${kept}\` would keep the old one`, change.pos,
+      "read the value again after the change, change it before it is stored, or copy it on purpose: { ...value }, [...list]");
+  }
+
+  /** Walks `nodes` backwards. `report` gets each change that a copy read later would not show; with `probe`, each pair of places of the arguments that share a value. */
+  private run(nodes: Node[], probe: boolean, report: (changed: Place, kept: Place, type: Ty, change?: Change) => void): void {
+    const brought = new Map<Node, Copy[]>();
+    let any = false;
+    const prepare = (list: Node[]): void => list.forEach(n => {
+      if (n.kind === "either") return n.paths.forEach(prepare);
+      if (n.kind === "loop") return prepare(n.body);
+      if (n.kind === "copy") any = true;
+      const copies = this.copiesAt(n);
+      if (copies.length) { any = true; brought.set(n, copies); }
+    });
+    prepare(nodes);
+    if (!any) return;
+
+    /** A place without the parts replaced since. */
+    interface Spot extends Place { dead?: string[][] }
+    /** A change with a read that may follow it, or a read alone. `through` and `shown` are the places where they were seen first. */
+    interface Seen { read: Spot; change?: Spot; origin?: Change; through?: Place; shown?: Place }
     type State = Map<string, Seen>;
     const resolved = new Map<Change, Set<string>>();
-    const effectsOf = (c: Change): Set<string> => resolved.get(c) ?? (resolved.set(c, this.effectsOf(c.effects)), resolved.get(c)!);
+    const effectsOf = (c?: Change): Set<string> => {
+      if (!c) return new Set([ANY]);
+      if (!resolved.has(c)) resolved.set(c, this.effectsOf(c.effects));
+      return resolved.get(c)!;
+    };
     const ids = new Map<object, number>();
     const id = (x: object): number => ids.get(x) ?? (ids.set(x, ids.size), ids.size - 1);
-    const add = (state: State, seen: Seen): void => { state.set(`${id(seen.read)}:${seen.change ? id(seen.change) : ""}`, seen); };
+    const text = (p?: Spot): string => p ? `${id(p.key)}/${p.path.join("/")}!${(p.dead ?? []).map(d => d.join("/")).sort().join("!")}` : "";
+    const add = (state: State, s: Seen): void => {
+      const key = [text(s.read), text(s.change), s.origin ? id(s.origin) : "", text(s.through), text(s.shown)].join(":");
+      if (!state.has(key)) state.set(key, s);
+    };
     const join = (a: State, b: State): State => new Map([...a, ...b]);
+    const starts = (path: string[], head: string[]): boolean => path.length >= head.length && head.every((x, i) => path[i] === x || (x === "[]" && path[i]![0] === "["));
+    const meets = (s: Spot, p: Place): boolean => s.key === p.key && comparable(s.path, p.path) && !s.dead?.some(d => starts(p.path, d));
+    /** `p`, with the index that `s` gives: `xs[0]` for `xs[]`. */
+    const narrow = (s: Place, p: Place): Place => ({ ...p, path: p.path.map((x, i) => x === "[]" ? s.path[i] ?? x : x) });
+    /** The value of `to` came from `from`: the same part of it there. */
+    const before = (s: Spot, n: Copy): Spot => ({ ...n.from, path: cut([...n.from.path, ...n.to.path.includes(ANY) ? [] : s.path.slice(n.to.path.length)]) });
+    const exact = (p: Place): boolean => !p.path.some(x => x === "[]" || x === ANY);
+
     const atEnd: State = new Map();
-    add(atEnd, { read: { kind: "read", key: this.self, name: THIS, path: [] } });
-    for (const key of outlives) if (key) add(atEnd, { read: { kind: "read", key, name: (key as { name: string }).name, path: [] } });
-    const found: { change: Change; copy: Copy; read: Read }[] = [];
-    const walk = (nodes: Node[], after: State, onBreak: State, onContinue: State): State => {
+    for (const r of this.roots) {
+      if (!probe) { if (r.outlives) add(atEnd, { read: { ...r, path: [] } }); }
+      else for (const other of this.roots) add(atEnd, { read: { ...r, path: [] }, change: { ...other, path: [] } });
+    }
+    const passCopy = (state: State, n: Copy): void => {
+      for (const s of [...state.values()]) {
+        const { read, change } = s;
+        if (!change) continue;
+        const effects = effectsOf(s.origin);
+        if (!this.shows(n.type, [], effects)) continue;
+        for (const [a, b] of [[n.from, n.to], [n.to, n.from]] as const) {
+          if (!meets(change, a) || !meets(read, b)) continue;
+          if (!this.shows(n.type, b.path.includes(ANY) ? [] : read.path.slice(b.path.length), effects)) continue;
+          const changed = s.through ?? (probe ? narrow(change, a) : change), kept = s.shown ?? narrow(read, b);
+          if (changed.key === kept.key && comparable(changed.path, kept.path)) continue;
+          report(changed, kept, n.type, s.origin);
+        }
+        // The value was in `from` before: another copy of it may have been made there.
+        if (!exact(n.from)) continue;
+        if (meets(read, n.to)) add(state, { ...s, read: before(read, n), shown: s.shown ?? narrow(read, n.to) });
+        if (meets(change, n.to)) add(state, { ...s, change: before(change, n), through: s.through ?? (probe ? narrow(change, n.to) : change) });
+      }
+    };
+    const kill = (state: State, key: object, path: string[]): void => {
+      const gone = (p?: Place): boolean => !!p && p.key === key && starts(p.path, path);
+      const without = (p: Spot): Spot => p.key === key && starts(path, p.path) && (p.dead?.length ?? 0) < 4 && !p.dead?.some(d => starts(path, d)) ? { ...p, dead: [...p.dead ?? [], path] } : p;
+      for (const [k, s] of [...state]) {
+        if (gone(s.read) || gone(s.change)) { state.delete(k); continue; }
+        const read = without(s.read), change = s.change && without(s.change);
+        if (read === s.read && change === s.change) continue;
+        state.delete(k);
+        add(state, { ...s, read, change });
+      }
+    };
+    const walk = (list: Node[], after: State, onBreak: State, onContinue: State): State => {
       let state = new Map(after);
-      for (const n of [...nodes].reverse()) switch (n.kind) {
-        case "read": add(state, { read: n }); break;
-        case "change": for (const s of [...state.values()]) if (!s.change && s.read.key !== n.key) add(state, { read: s.read, change: n }); break;
-        case "kill": {
-          const gone = (p: Place): boolean => p.key === n.key && p.path.length >= n.path.length && n.path.every((x, i) => p.path[i] === x);
-          for (const [key, s] of state) if (gone(s.read) || (s.change && gone(s.change))) state.delete(key);
-          break;
-        }
-        case "copy":
-          for (const { read, change } of state.values()) if (change)
-            for (const [a, b] of [[n.from, n.to], [n.to, n.from]] as const) {
-              if (change.key !== a.key || read.key !== b.key || !comparable(change.path, a.path) || !comparable(read.path, b.path)) continue;
-              const effects = effectsOf(change), rest = b.path.includes("*") ? [] : read.path.slice(b.path.length);
-              if (this.shows(n.type, [], effects) && this.shows(n.type, rest, effects)) found.push({ change, copy: n, read });
+      for (const n of [...list].reverse()) {
+        brought.get(n)?.forEach(c => passCopy(state, c));
+        switch (n.kind) {
+          case "read": if (!probe) add(state, { read: { key: n.key, name: n.name, path: n.path } }); break;
+          case "change":
+            if (!probe) for (const s of [...state.values()]) {
+              if (s.change || (s.read.key === n.key && (!n.path.length || (comparable(s.read.path, n.path) && s.read.path.length >= n.path.length)))) continue;
+              add(state, { read: s.read, change: { key: n.key, name: n.name, path: n.path }, origin: n });
             }
-          break;
-        case "either": state = n.paths.map(path => walk(path, state, onBreak, onContinue)).reduce(join, new Map()); break;
-        case "loop": {
-          const out = new Map(state);
-          for (let size = -1; size !== state.size;) {
-            size = state.size;
-            state = join(state, walk(n.body, state, out, state));
+            break;
+          case "kill": if (!n.moved || probe) kill(state, n.key, n.path); break;
+          case "copy": passCopy(state, n); break;
+          case "either": state = n.paths.map(path => walk(path, state, onBreak, onContinue)).reduce(join, new Map()); break;
+          case "loop": {
+            const out = new Map(state);
+            for (let size = -1; size !== state.size;) {
+              size = state.size;
+              state = join(state, walk(n.body, state, out, state));
+            }
+            break;
           }
-          break;
+          case "return": state = new Map(atEnd); break;
+          case "break": state = new Map(onBreak); break;
+          case "continue": state = new Map(onContinue); break;
         }
-        case "return": state = new Map(atEnd); break;
-        case "break": state = new Map(onBreak); break;
-        case "continue": state = new Map(onContinue); break;
       }
       return state;
     };
-    walk(this.nodes, atEnd, atEnd, atEnd);
-    const first = found.sort((a, b) => a.change.pos - b.change.pos)[0];
-    if (!first) return;
-    const { change, read } = first;
-    fail(change.name === read.name ? `\`${read.name}\` holds a copy of a value that changes here` : `this changes a value that \`${change.name}\` and \`${read.name}\` share, and \`${read.name}\` would keep the old one`, change.pos,
-      "read the value again after the change, change it before it is stored, or copy it on purpose: { ...value }, [...list]");
+    walk(nodes, atEnd, atEnd, atEnd);
   }
+}
+
+/** What a function leaves shared between its arguments, once its body is known. */
+function sharesOf(sig: FnSig): Share[] {
+  const known = shareCache.get(sig);
+  if (known) return known;
+  shareCache.set(sig, []);
+  const found = flowOf.get(sig)?.shares() ?? [];
+  shareCache.set(sig, found);
+  return found;
 }
 
 const present = (t: Ty): Ty => t.name === "Option" && t.args[0] ? t.args[0] : t;
