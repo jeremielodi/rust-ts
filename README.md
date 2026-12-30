@@ -2896,10 +2896,17 @@ Le champ devient un `Box<dyn Fn(i32) -> String>` : une allocation au rangement, 
 
 - La fonction rangée possède ce qu'elle lit. rust-ts clone une variable seulement si le programme la relit ensuite.
 - Si cette variable change après le rangement, rust-ts refuse : JavaScript montrerait la nouvelle valeur.
-- Une fonction rangée ne peut ni modifier une variable du programme (partage-la avec un `Rc<RefCell<int>>`), ni utiliser `this`.
-- Un objet qui contient une fonction ne se copie pas : `find`, `slice` et `[...list]` sont refusés. Les boucles, `list.filter(...).map(...)` et `const f = byName.get("save")` empruntent.
+- Une fonction stockée peut modifier une variable locale de type `Copy`, une chaîne ou un tableau dynamique de chaînes ou de valeurs `Copy` si elle en a l’usage exclusif. Par exemple, après `let n: int = 0`, la fonction `() => { n++; return n; }` conserve son compteur entre les appels. Pour partager le compteur avec le reste du programme, utilise `Rc<RefCell<int>>`. La capture de `this` reste refusée. Pour renvoyer une copie indépendante du tableau modifié, écris `return xs.slice()`. Le retour direct `return xs` est refusé.
+- Une fonction stockée peut aussi modifier un objet privé ou des tableaux dynamiques imbriqués si tous les champs et éléments sont possédés et compatibles. Dans ce cas, elle peut renvoyer une chaîne, une valeur `Copy` ou `void`. Pour y ranger un objet reçu en paramètre, donne une copie : `rows.push({ ...row })` ou `xs = v.slice()`. Sans copie, rust-ts refuse, car JavaScript partagerait l'objet. Le compilateur refuse aussi les structures récursives et les résultats complexes, même si le résultat est construit séparément.
+- Un objet qui contient une fonction ne se copie pas : `slice` et `[...list]` sont refusés. Les boucles, `list.filter(...).map(...)` et `const f = byName.get("save")` empruntent.
+- `find` et `findLast` peuvent emprunter un objet contenant une fonction. Avec `const rule = rules.find(r => r.check(text))`, vérifie `if (rule)` avant de lire ses champs. Garde le tableau dans une variable et termine les lectures de `rule` avant de le modifier.
+
+Une méthode peut stocker un paramètre facultatif après avoir vérifié sa présence. Dans `add(f?: () => int) { if (f) this.fs.push(f); }`, la liste reçoit la fonction sans copie. Le même principe s’applique à `if (f !== undefined)`. Le stockage doit être la dernière utilisation de `f`.
+
 
 Voir [storedFunctions.ts](examples/storedFunctions.ts).
+
+Un champ, une liste ou une `Map` peut stocker des fonctions asynchrones de type `(n: int) => Promise<int>`. Chaque appel avec `await` crée un nouveau futur Rust. Une fonction fléchée peut lire ses captures, mais elle ne peut pas les modifier. Voir [stored.ts](examples/async/stored.ts).
 
 ### Fonctions fléchées en haut du fichier
 

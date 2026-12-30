@@ -107,6 +107,16 @@ export function presentValue(v: VarInfo, inner: Ty): string {
   return isCopy(inner) ? code : `${code}.${isString(inner) || v.place?.boxed ? "as_deref" : "as_ref"}()`;
 }
 
+/** Move the box into the branch only when storage consumes the parameter at its last use. */
+export function movesCallback(n: OptionNarrowing, body: Stmt, ctx: Ctx): boolean {
+  if (n.inner.name !== "Fn" || !n.inner.stored || n.v.place || !n.v.decl) return false;
+  let move = false;
+  forEachExpr([body], e => {
+    if (e.kind === "Identifier" && ctx.storedCallbackUses.get(e) === n.v.decl && !ctx.reused.has(e)) move = true;
+  });
+  return move;
+}
+
 /** `if (x !== undefined) { ... }`: the pattern of `if let` and the variable of the branch. */
 export function presentBranch(s: IfStmt, ctx: Ctx): { head: string; declare: () => void } | undefined {
   const test = noneTest(s.test);
@@ -115,7 +125,7 @@ export function presentBranch(s: IfStmt, ctx: Ctx): { head: string; declare: () 
   if (!n) return undefined;
   n.inPlace = changesValue(n.name, n.v, n.inner, [s.then], ctx);
   if (!n.inPlace && writes(n.name, [s.then], ctx)) return undefined;
-  const b = binding(n, false);
+  const b = binding(n, movesCallback(n, s.then, ctx));
   return { head: `let Some(${b.info.rustName}) = ${b.source}`, declare: () => ctx.declare(n.name, b.info) };
 }
 

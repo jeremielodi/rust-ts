@@ -5,6 +5,7 @@ import { isNonNull } from "../nonNull.js";
 import type { Ctx } from "./context.js";
 import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { emitNonNullPlace } from "./mutableReturns.js";
+import { emitSearchRef, storedSearch } from "./storedFunctions.js";
 import { isCopy, type Ty } from "./types.js";
 
 const MESSAGE = '.expect("a value asserted with ! is undefined")';
@@ -24,6 +25,8 @@ export function emitNonNull(e: Cast, ctx: Ctx, expected?: Ty): string {
   if (t.name !== "Option") return emitExpr(e.value, ctx, expected);
   const place = emitNonNullPlace(e, MESSAGE, ctx);
   if (place) return place;
+  const search = ctx.readInPlace.has(e) && storedSearch(e, ctx);
+  if (search) return emitSearchRef(search, search, ctx) + MESSAGE;
   const code = isCopy(t.args[0]!) ? wrap(e.value, ctx, ATOM) : emitOwned(e.value, ctx, t);
   return code + MESSAGE;
 }

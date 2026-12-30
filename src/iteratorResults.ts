@@ -32,6 +32,8 @@ const isNext = (e: Expr | undefined): boolean =>
 function hasOtherNext(program: Program): boolean {
   return program.body.some(s => (s.kind === "ClassDecl" || s.kind === "InterfaceDecl") &&
     (s.methods.some(m => m.name === "next" && !(m.returnType?.kind === "TypeRef" && m.returnType.name === "IteratorResult")) ||
+      s.fields.some(f => f.name === "next" && f.type?.kind === "FunctionType" &&
+        !(f.type.result.kind === "TypeRef" && f.type.result.name === "IteratorResult")) ||
       (s.fields.some(f => f.name === "done") && s.fields.some(f => f.name === "value"))));
 }
 

@@ -47,6 +47,8 @@ export interface Ty {
   path?: string;
   /** A function kept in a field or a collection, `Box<dyn Fn(..)>` (storedFunctions.ts). */
   stored?: boolean;
+  send?: boolean;
+  asyncFn?: boolean;
   /** User enum: `Copy`, `Eq`, `Hash`, printable through a generated `Display`. */
   enum?: boolean;
 }
@@ -159,8 +161,13 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
   if (sqlArray?.kind === "TypeRef" && sqlArray.name === SQL_VALUE) return ty("Vec", PG_VALUE);
   if (node.kind === "TypeRef" && node.name === SQL_VALUE) return PG_VALUE;
   if (node.kind === "ArrayType") return ty("Vec", resolveType(node.elem, userTypes));
-  if (node.kind === "FunctionType")
-    return ty("Fn", ...node.args.map(a => resolveType(a, userTypes)), resolveType(node.result, userTypes));
+  if (node.kind === "FunctionType") {
+    const args = node.args.map(a => resolveType(a, userTypes));
+    const ret = node.result;
+    if (ret.kind === "TypeRef" && ret.name === "Promise" && ret.args.length === 1)
+      return { ...ty("Fn", ...args, resolveType(ret.args[0]!, userTypes)), asyncFn: true };
+    return ty("Fn", ...args, resolveType(ret, userTypes));
+  }
   if (node.kind === "TupleType") return ty("Tuple", ...node.elems.map(e => resolveType(e, userTypes)));
   if (node.kind === "LiteralType")
     throw new CompileError("a string literal type is only allowed as the tag field of a union member", node.pos, 'e.g. type Shape = { kind: "circle"; r: double } | ...');
@@ -411,9 +418,15 @@ export function renderType(t: Ty, uses?: Set<string>): string {
   if (t.name === "$Ptr" || t.name === "$MutPtr")
     return (t.name === "$Ptr" ? "*const " : "*mut ") + renderType(t.args[0]!, uses);
   if (t.name === "Fn") {
+    if (t.asyncFn) {
+      const params = t.args.slice(0, -1).map(a => renderType(a, uses)).join(", ");
+      const future = `std::pin::Pin<Box<dyn std::future::Future<Output = ${renderType(t.args.at(-1)!, uses)}>>>`;
+      const signature = `Fn(${params}) -> ${future}`;
+      return t.stored ? `Box<dyn ${signature}${t.send ? " + Send" : ""}>` : "impl " + signature;
+    }
     const args = t.args.slice(0, -1).map(a => a.lentArg ? "&" + renderType(a, uses) : isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : lentValue(a, uses));
     const ret = t.args.at(-1)!;
-    if (t.stored) return `Box<dyn Fn(${args.join(", ")})${ret.name === "()" ? "" : " -> " + renderType(ret, uses)}>`;
+    if (t.stored) return `Box<dyn Fn(${args.join(", ")})${ret.name === "()" ? "" : " -> " + renderType(ret, uses)}${t.send ? " + Send" : ""}>`;
     return "impl Fn(" + args.join(", ") + ") -> " + renderType(ret, uses);
   }
   const applied = renderApply(t, uses);

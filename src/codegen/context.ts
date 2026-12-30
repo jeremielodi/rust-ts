@@ -385,10 +385,17 @@ export class Ctx {
   readonly absorbed = new WeakSet<Stmt>();
   /** The variables read again after an arrow function that is stored (storedFunctions.ts). */
   readonly keptArrows = new WeakMap<object, Set<string>>();
+  writtenCaptures = new WeakMap<object, Set<object>>();
   /** `rules.filter(f)` whose elements are only read: a list of borrows. */
   readonly lentFilters = new WeakSet<object>();
   /** Variables whose arrow function moves into an object. */
   readonly keptFunctions = new WeakSet<object>();
+  readonly threadInputs = new WeakSet<object>();
+  /** Inside a stored function that modifies an object or a list of its own (storedFunctions.ts). */
+  callbackState = false;
+  /** Its `const r = rows[i]`: the copy is only read, until `r` is stored or returned. */
+  readonly stateLets = new WeakSet<Expr>();
+  readonly storedCallbackUses = new WeakMap<Expr, ParamInfo>();
   /** Liveness of the variables captured by each `spawn` (from the ownership pass). */
   readonly spawns = new WeakMap<CallExpr, SpawnInfo>();
   /**

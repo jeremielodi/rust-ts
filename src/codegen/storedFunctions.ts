@@ -5,18 +5,51 @@
 // Each function has its own type in Rust; the box gives one type to all of them. The function owns what it
 // reads: a variable that the program uses again is cloned first. One that changes afterwards is refused,
 // since JavaScript would show the new value to the function (staleCopies.ts follows the objects).
-import type { ArrowExpr, CallExpr, Expr, LetDecl, NewExpr } from "../ast.js";
+import type { ArrowExpr, CallExpr, Expr, LetDecl, NewExpr, Stmt } from "../ast.js";
 import { isNonNull } from "../nonNull.js";
 import { emitKey } from "./collections.js";
 import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { ATOM, callbackType, closureSig, emitClosure, emitExpr, inferType, wrap } from "./expr.js";
-import { requireBound } from "./generics.js";
+import { fieldType, requireBound } from "./generics.js";
+import { checkKept, path } from "./lending.js";
 import { moduleConstants } from "./moduleConstants.js";
+import { isThreadLocal } from "./sharedTypes.js";
 import { sharedValue } from "./mutableReturns.js";
 import { captures } from "./timers.js";
 import { asStored, containsTrait, holdsFunction, isCopy, isString, renderType, type Ty } from "./types.js";
 
 const storedFn = (t: Ty | undefined): t is Ty => t?.name === "Fn" && !!t.stored;
+
+/** Send applies to the callback itself, not to its argument or result types. */
+export function sentFunctions(t: Ty): Ty {
+  if (t.name === "Fn") return { ...t, send: true };
+  return holdsFunction(t) ? { ...t, args: t.args.map(sentFunctions) } : t;
+}
+
+/** Fields have one Rust type across all constructors and uses of a record. */
+export function markThreadInput(t: Ty, decl: object, ctx: Ctx): void {
+  ctx.threadInputs.add(decl);
+  const seen = new Set<string>();
+  function visit(value: Ty): void {
+    if (value.name === "Fn") return;
+    value.args.forEach(visit);
+    const info = ctx.types.get(value.name);
+    if (!info || seen.has(value.name)) return;
+    seen.add(value.name);
+    for (const field of info.fields.values()) {
+      field.ty = sentFunctions(field.ty);
+      visit(field.ty);
+    }
+    for (const sig of [info.ctor, ...info.methods.values()]) {
+      for (const p of sig?.params ?? []) {
+        if (!holdsFunction(p.ty)) continue;
+        p.ty = sentFunctions(p.ty);
+        if (p.input) p.input = sentFunctions(p.input);
+      }
+    }
+  }
+  visit(t);
+}
 const optionOf = (t: Ty): Ty => t.name === "Option" && t.args[0] ? t.args[0] : t;
 
 /** The function called by `button.onClick(3)`, `handlers[0](x)` or `byName.get("a")!(x)`. */
@@ -47,7 +80,7 @@ export function emitStoredCall(e: CallExpr, ctx: Ctx, args: (sig: FnSig) => stri
   if (!t) return undefined;
   const code = lentFunction(e.callee, ctx) ?? wrap(e.callee, ctx, ATOM);
   const callee = e.callee.kind === "MemberExpr" ? `(${code})` : code;
-  return `${callee}(${args(closureSig(t)!)})`;
+  return `${callee}(${args(closureSig(t)!)})` + (t.asyncFn ? ".await" : "");
 }
 
 /** The place of a stored function, without a copy: `m.get("a")`, `h.f.as_ref()`. */
@@ -67,11 +100,40 @@ function lentFunction(e: Expr, ctx: Ctx, borrow = false): string | undefined {
   return !borrow ? code : inferType(e, ctx).name === "Option" ? code + ".as_ref()" : "&" + code;
 }
 
+/** An array search can lend an element containing a non-Clone function. */
+export function storedSearch(e: Expr, ctx: Ctx): CallExpr | undefined {
+  const call = isNonNull(e) ? e.value : e;
+  if (call.kind !== "CallExpr" || call.optional || call.callee.kind !== "MemberExpr") return;
+  const c = call.callee;
+  if (c.optional || (c.property !== "find" && c.property !== "findLast")) return;
+  const list = inferType(c.object, ctx);
+  if (list.name === "Vec" && holdsStored(list.args[0]!, ctx)) return call;
+}
+
+export function emitSearchRef(e: Expr, call: CallExpr, ctx: Ctx): string {
+  const previous = ctx.borrowedFind;
+  ctx.borrowedFind = call;
+  try { return emitExpr(e, ctx); }
+  finally { ctx.borrowedFind = previous; }
+}
+
 /** `const f = handlers.get(name);`: a borrow, since a function cannot be copied. */
-export function emitStoredLet(s: LetDecl, ctx: Ctx): string | undefined {
+export function emitStoredLet(s: LetDecl, ctx: Ctx, declared?: Ty): string | undefined {
   const init = s.init;
   if (!init || s.mutable || s.pattern || !["MemberExpr", "IndexExpr", "CallExpr", "CastExpr"].includes(init.kind)) return undefined;
   const t = inferType(init, ctx);
+  const search = storedSearch(init, ctx);
+  if (search && search.callee.kind === "MemberExpr") {
+    const source = path(search.callee.object);
+    if (!source)
+      fail("a stored search result needs a stable array", init.pos, "keep the array in a const first");
+    checkKept(s, source, search.callee, ctx.following.get(s) ?? [], ctx);
+    if (declared && renderType(declared) !== renderType(t)) fail("incompatible search result type", init.pos);
+    const code = emitSearchRef(init, search, ctx);
+    const rn = rustName(s.name);
+    ctx.declare(s.name, { rustName: rn, ty: t, mutable: false, decl: s, mode: "ref" });
+    return `let ${rn} = ${code};`;
+  }
   if (!storedFn(optionOf(t))) return undefined;
   const code = lentFunction(init, ctx, true);
   if (!code) return undefined;
@@ -134,12 +196,12 @@ export function emitStored(e: Expr, expected: Ty, ctx: Ctx): string | undefined 
   if (e.kind !== "Identifier") return undefined;
   if (!ctx.lookup(e.name) && ctx.fns.has(e.name)) {
     const sig = ctx.fns.get(e.name)!;
-    if (sig.async || sig.typeParams?.length) fail(`\`${e.name}\` cannot be stored as it is`, e.pos, "call it from an arrow function: x => f(x)");
+    if (!!sig.async !== !!expected.asyncFn || sig.typeParams?.length) fail(`\`${e.name}\` cannot be stored as it is`, e.pos, "call it from an arrow function: x => f(x)");
     const plain = sig.params.length === expected.args.length - 1 && sig.params.every(p => !p.input && (isCopy(p.ty) || p.mode === "ref") && p.ty.name !== "Fn") &&
       renderType(sig.ret) === renderType(expected.args.at(-1)!);
-    if (plain) return `Box::new(${ctx.functionPath(e.name)})`;
+    if (plain && !sig.async) return `Box::new(${ctx.functionPath(e.name)})`;
     const params = sig.params.map((_, i) => ({ name: "arg" + i, type: undefined, pos: e.pos }));
-    return boxArrow({ kind: "ArrowExpr", pos: e.pos, params, returnType: undefined, body: { kind: "CallExpr", callee: e, pos: e.pos,
+    return boxArrow({ kind: "ArrowExpr", async: sig.async, pos: e.pos, params, returnType: undefined, body: { kind: "CallExpr", awaited: sig.async, callee: e, pos: e.pos,
       args: params.map((p): Expr => ({ kind: "Identifier", name: p.name, pos: e.pos })) } } as ArrowExpr, expected, ctx);
   }
   const v = ctx.lookup(e.name);
@@ -148,39 +210,129 @@ export function emitStored(e: Expr, expected: Ty, ctx: Ctx): string | undefined 
   return undefined;
 }
 
+/** Only owned data can move into a repeatable closure. Stop at recursive records. */
+function privateState(t: Ty, ctx: Ctx, path = new Set<string>()): boolean {
+  if (isCopy(t) || isString(t)) return true;
+  if (t.name === "Vec") return !t.typedBytes && !t.size && privateState(t.args[0]!, ctx, path);
+  const info = ctx.types.get(t.name);
+  if (!info?.fields.size || info.isTrait || info.nativeType || info.unionInfo || info.layout ||
+      ctx.borrowedFields.has(t.name) || path.has(t.name)) return false;
+  const nested = new Set(path).add(t.name);
+  for (const [key, field] of info.fields) {
+    if (field.boxedLink || field.generatorShared || !privateState(fieldType(t, key, ctx), ctx, nested)) return false;
+  }
+  return true;
+}
+
+/**
+ * A stored function that modifies its state: JavaScript would share the object that it stores or returns,
+ * and the next call would change one of the two copies only.
+ */
+export function refuseStateCopy(t: Ty, pos: number, ctx: Ctx): void {
+  if (ctx.callbackState && sharedValue(t, ctx))
+    fail("a stored function that modifies its state cannot store or return an object that others can see", pos,
+      "make an independent copy: list.slice(), { ...value }");
+}
+
+/** `[...xs]` and `{ ...p }` share nothing when their elements or their fields are plain values. */
+export function spreadCopy(e: Expr, ctx: Ctx, emit: () => string): string {
+  const state = ctx.callbackState;
+  if (state) {
+    const t = inferType(e, ctx), info = ctx.types.get(t.name);
+    const parts = t.name === "Vec" ? [t.args[0]!] : info?.fields.size ? [...info.fields.keys()].map(key => fieldType(t, key, ctx)) : [t];
+    if (!parts.some(part => sharedValue(part, ctx))) ctx.callbackState = false;
+  }
+  try { return emit(); }
+  finally { ctx.callbackState = state; }
+}
+
 function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string {
+  if (!!arrow.async !== !!expected.asyncFn)
+    fail("stored async functions require a matching Promise<T> callback type", arrow.pos);
+  if (arrow.async && ctx.mutated.has(arrow)) fail("an async stored function cannot modify captures", arrow.pos);
   let usesThis = false;
+  const returned = new Set<string>();
+  const result = (value: Expr | undefined): void => {
+    if (value?.kind === "Identifier") returned.add(value.name);
+    if (value?.kind === "ConditionalExpr") {
+      result(value.then);
+      result(value.else);
+    }
+  };
   const look = (x: unknown): void => {
     if (!x || typeof x !== "object") return;
-    if ((x as Expr).kind === "ThisExpr") usesThis = true;
+    const node = x as Stmt | Expr;
+    if (node.kind === "ReturnStmt") result(node.value);
+    if (node.kind === "LetDecl" && node.init && ["Identifier", "MemberExpr", "IndexExpr"].includes(node.init.kind)) ctx.stateLets.add(node.init);
+    if (node.kind === "ThisExpr") usesThis = true;
     else for (const v of Object.values(x)) look(v);
   };
   look(arrow.body);
   if (usesThis) fail("a stored function cannot keep `this`: the object would hold a borrow of itself", arrow.pos,
     "pass the object as an argument, or copy the field that it reads into a const first");
-  if (ctx.mutated.has(arrow)) fail("a stored function cannot modify a variable of the program", arrow.pos,
-    "share the state: const n = new Rc(new RefCell<int>(0)), then n.value.set(n.value.get() + 1)");
+  const writes = ctx.writtenCaptures.get(arrow);
   const live = ctx.keptArrows.get(arrow);
   const lets: string[] = [];
+  const futureCaptures = arrow.async ? [] as string[] : undefined;
   ctx.pushScope();
   try {
     const read = captures(arrow, ctx, undefined, true);
+    if (ctx.mutated.has(arrow) && (!writes || [...writes].some(decl => {
+      const capture = read.find(([, v]) => v.decl === decl);
+      return !capture || !live || live.has(capture[0]) || (decl as LetDecl).kind !== "LetDecl" ||
+        !capture[1].mutable || !!capture[1].mode || !privateState(capture[1].ty, ctx);
+    }))) fail("a stored function cannot modify a variable of the program", arrow.pos,
+      "share the state: const n = new Rc(new RefCell<int>(0)), then n.value.set(n.value.get() + 1)");
     for (const [name, v] of read) {
+      if (expected.send && isThreadLocal(v.ty))
+        fail(`a stored function sent to a thread cannot capture \`${name}\``, arrow.pos, "use Arc or Mutex for shared state");
+      if (v.decl && writes?.has(v.decl) && !isCopy(v.ty) && !isString(v.ty) &&
+          !(v.ty.name === "Vec" && (isCopy(v.ty.args[0]!) || isString(v.ty.args[0]!)))) {
+        const ret = expected.args.at(-1)!;
+        if (!isCopy(ret) && !isString(ret))
+          fail("a stored function with mutable nested state must return a value that cannot alias it", arrow.pos,
+            "return a number, a string or a boolean, or update the state without returning it");
+      }
+      // Returning the same array would expose future mutations in JS but a snapshot in Rust.
+      if (v.ty.name === "Vec" && v.decl && writes?.has(v.decl) && returned.has(name))
+        fail("a stored function cannot return its mutable array directly", arrow.pos, `return ${name}.slice() for an independent copy`);
       const again = !live || live.has(name);
       const modified = !!v.decl && (ctx.reassigned.has(v.decl as LetDecl) || (ctx.mutated.has(v.decl) && !sharedValue(v.ty, ctx)));
       if (modified && v.mutable && again)
         fail(`\`${name}\` is modified, and the stored function would only see a copy of it`, arrow.pos, "read it into a const first, or share it with Rc<RefCell<...>>");
       if (!v.decl && moduleConstants(ctx).get(name)) continue;
+      if (futureCaptures && !isCopy(v.ty)) {
+        if (containsTrait(v.ty)) fail("an async callback needs a copyable capture", arrow.pos);
+        requireBound(v.ty, "Clone", ctx);
+        futureCaptures.push(`let ${v.rustName} = ${v.rustName}.clone();`);
+      }
       const borrowed = v.mode === "ref" || v.mode === "mut";
       if (!isCopy(v.ty) && (again || borrowed)) {
         if (containsTrait(v.ty)) fail(`\`${name}\` cannot be copied into the stored function`, arrow.pos, "use it only there, or share it with Rc");
         requireBound(v.ty, "Clone", ctx);
         lets.push(`let ${v.rustName} = ${v.rustName}.${borrowed && isString(v.ty) ? "to_string" : "clone"}();`);
       }
-      ctx.declare(name, { rustName: v.rustName, ty: v.ty, mutable: false, ...(v.decl && { decl: v.decl }) });
+      ctx.declare(name, { rustName: v.rustName, ty: v.ty, mutable: !!v.decl && !!writes?.has(v.decl), ...(v.decl && { decl: v.decl }) });
     }
     const declared: Ty | undefined = expected.args.some(a => a.lentArg) ? { ...expected, args: expected.args.map(a => a.lentArg ? { name: "T", args: [] } : a) } : undefined;
-    const code = `Box::new(${read.length ? "move " : ""}${emitClosure(quiet(arrow, expected, ctx), ctx, expected, declared)})`;
+    const before = ctx.inAsync, state = ctx.callbackState;
+    let closure: string;
+    try {
+      if (arrow.async) ctx.inAsync = true;
+      ctx.callbackState = read.some(([, v]) => !!v.decl && !!writes?.has(v.decl) && sharedValue(v.ty, ctx));
+      closure = (read.length ? "move " : "") + emitClosure(quiet(arrow, expected, ctx), ctx, expected, declared, futureCaptures);
+    } finally {
+      ctx.inAsync = before;
+      ctx.callbackState = state;
+    }
+    let code = `Box::new(${closure})`;
+    if (writes?.size) {
+      // Keep the collection's Fn interface while each stored FnMut owns its state.
+      const cell = ctx.freshName("__callback");
+      const args = expected.args.slice(0, -1).map((_, i) => "arg" + i).join(", ");
+      lets.push(`let ${cell} = std::cell::RefCell::new(${closure});`);
+      code = `Box::new(move |${args}| (${cell}.borrow_mut())(${args}))`;
+    }
     return lets.length ? `{\n${[...lets, code].join("\n").split("\n").map(l => l && "    " + l).join("\n")}\n}` : code;
   } finally {
     ctx.popScope();
@@ -214,7 +366,7 @@ export function lendFilter(e: Expr, ctx: Ctx): void {
   if (list.name === "Vec" && holdsStored(list.args[0]!, ctx)) ctx.lentFilters.add(e.callee);
 }
 
-function holdsStored(t: Ty, ctx: Ctx): boolean {
+export function holdsStored(t: Ty, ctx: Ctx): boolean {
   const seen = new Set<string>();
   const holds = (x: Ty): boolean => {
     if (x.name === "Fn") return true;

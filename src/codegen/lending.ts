@@ -375,7 +375,7 @@ export function lentLet(s: LetDecl, ctx: Ctx): { code: string; lends: Lending; i
   return { code, lends, info: { mode: "ref", ...(lends.param.slices && item.name === "Vec" && { sliceView: true }) } };
 }
 
-function checkKept(s: LetDecl, source: string[], callee: Expr & { kind: "MemberExpr" }, following: Stmt[], ctx: Ctx): void {
+export function checkKept(s: LetDecl, source: string[], callee: Expr & { kind: "MemberExpr" }, following: Stmt[], ctx: Ctx): void {
   const receiver = callee.object.kind === "ThisExpr" ? ctx.currentClass : ctx.types.get(inferType(callee.object, ctx).name);
   const advances = receiver?.methods.get(callee.property)?.receiver === "mut";
   const reads: { pos: number; loops: object[] }[] = [];

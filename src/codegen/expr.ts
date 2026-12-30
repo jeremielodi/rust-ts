@@ -102,7 +102,9 @@ import { textMethodSig } from "./textMethods.js";
 import { openFields, presentFirst, splitTernary } from "./narrowing.js";
 import { emitSqlValue } from "./sqlValues.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
-import { checkStored, lendFilter, emitStored, emitStoredCall, refuseFunctionCopy, storedCallSig } from "./storedFunctions.js";
+import { checkStored, emitSearchRef, storedSearch, lendFilter, emitStored, emitStoredCall, refuseFunctionCopy, refuseStateCopy, spreadCopy, storedCallSig } from "./storedFunctions.js";
+// By this module: importing it directly from the spread modules changes the load order.
+export { spreadCopy };
 import { bigIntBinaryType, bigIntSig, emitBigIntAssign, emitBigIntBinary, emitBigIntCall, emitBigIntLiteral, emitBigIntUnary } from "./bigInts.js";
 import { BIGINT, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 import { selfView } from "./selfViews.js";
@@ -195,7 +197,7 @@ function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
   const source = iterSource(arg, ctx);
   if (!source) fail("`Array.from` expects an array, a Set, a Map or keys()/values()/entries()", pos);
   if (containsTrait(source.item)) fail("cannot copy a trait object", pos);
-  if (source.kind === "vec") return emitOwned(source.collection, ctx);
+  if (source.kind === "vec") return spreadCopy(source.collection, ctx, () => emitOwned(source.collection, ctx));
   if (source.kind === "indices" || source.kind === "indexed") {
     const values = indexedIterator(source.kind, wrap(source.collection, ctx, ATOM), source.item.args[1] ?? source.item);
     const item = source.item.args[1];
@@ -226,7 +228,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "ArrowExpr": {
       if (e.params.some(p => !p.type)) return UNKNOWN;
       const types = e.params.map(p => resolveType(p.type!, ctx.types));
-      return ty("Fn", ...types, callbackType(e, types, ctx, true));
+      return { ...ty("Fn", ...types, callbackType(e, types, ctx, true)), ...(e.async && { asyncFn: true }) };
     }
     case "ObjectExpr": return UNKNOWN; // The enclosing declaration, argument or return supplies the interface.
     case "ObjectSpreadExpr": return objectSpreadType(e, ctx);
@@ -617,6 +619,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   function cloneValue(): string {
     refuseDisposableClone(actual, e.pos, ctx);
     refuseFunctionCopy(actual, e.pos, ctx);
+    if (!ctx.stateLets.has(e)) refuseStateCopy(actual, e.pos, ctx);
     requireBound(actual, "Clone", ctx);
     // A parameter `&impl Store` is not the enum.
     const borrowedStore = !!actual.closed && e.kind === "Identifier" && !!varOf(e, ctx)?.decl && "ty" in varOf(e, ctx)!.decl!;
@@ -629,6 +632,8 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (e.kind === "Identifier") {
     const v = varOf(e, ctx);
     refuseUsingMove(v, e.pos);
+    const init = v?.decl && "init" in v.decl ? v.decl.init as Expr | undefined : undefined;
+    if (init && ctx.stateLets.has(init)) refuseStateCopy(actual, e.pos, ctx);
     if (v?.sliceView) return code + ".to_vec()";
     if (v?.mode === "ref" && isString(v.ty)) return code + ".to_owned()";
     if (v?.mode === "ref" || v?.mode === "mut" || ctx.reused.has(e)) return cloneValue();
@@ -641,7 +646,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
     while (root.kind === "MemberExpr") root = root.object;
     // Rust forbids moving a field out of a value whose destructor still needs it.
     const owner = root.kind === "Identifier" ? ctx.lookup(root.name) : undefined;
-    if (root.kind === "IndexExpr" || root.kind === "ThisExpr" || (root.kind === "CallExpr" && borrowOf(root, ctx)?.kind === "field") || (root.kind === "Identifier" &&
+    if (root.kind === "IndexExpr" || root.kind === "ThisExpr" || storedSearch(root, ctx) || (root.kind === "CallExpr" && borrowOf(root, ctx)?.kind === "field") || (root.kind === "Identifier" &&
         (ctx.reused.has(root) || ownsDestructor(owner, ctx) || owner?.mode === "ref" || owner?.mode === "mut"))) return cloneValue();
   }
   return code;
@@ -1215,7 +1220,9 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   const objTy = nonNull ? nonNullType(e, ctx) : inferType(e.object, ctx);
   // req.user!.id: TypeError in Node when the value is not set.
   const missing = `.expect("TypeError: Cannot read properties of undefined (reading '${e.property}')")`;
-  const obj = nonNull && ctx.writes.has(e) && chosenPlace(e.object, ctx) ? emitChosen(e.object, ctx) + missing : nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` + missing : wrap(e.object, ctx, ATOM);
+  // rules.find(...)!.name, where the elements hold functions: the element is borrowed.
+  const search = nonNull && !ctx.writes.has(e) ? storedSearch(e.object, ctx) : undefined;
+  const obj = search ? emitSearchRef(e.object, search, ctx) + missing : nonNull && ctx.writes.has(e) && chosenPlace(e.object, ctx) ? emitChosen(e.object, ctx) + missing : nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` + missing : wrap(e.object, ctx, ATOM);
   if (objTy.name === processSig.ret.name) {
     if (ctx.writes.has(e)) fail("process output fields are read-only", e.pos);
     processField(e.property, e.pos);
@@ -1794,7 +1801,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     });
   }
   if (c.kind === "Identifier" && c.name === "waitForSignal" && ctx.unbound(c.name)) return emitSignalWait(e, ctx);
-  const asyncCall = target?.sig?.async || (c.kind === "MemberExpr" && c.property === "next" &&
+  const asyncCall = target?.sig?.async || (!target && storedCallSig(e, ctx)?.async) || (c.kind === "MemberExpr" && c.property === "next" &&
     exchangeSig(c, inferType(c.object, ctx))?.async);
   if (e.awaited && !asyncCall && !callsMethod(e, ctx, x => inferType(x, ctx).name)) fail("await requires an async function call", e.pos);
   if (asyncCall && !e.awaited) fail("async calls must be awaited", e.pos);
@@ -2204,13 +2211,15 @@ export function emitStringOperation(e: CallExpr, method: string, recv: string, c
 
 export function closureSig(t: Ty): FnSig | undefined {
   if (t.name !== "Fn") return;
+  if (t.asyncFn) return { async: true, ret: t.args.at(-1)!, params: t.args.slice(0, -1).map((ty, i) =>
+    ({ name: "arg" + i, ty, mode: "owned" })) };
   return { ret: t.args.at(-1)!, params: t.args.slice(0, -1).map((ty, i) =>
     ({ name: "arg" + i, ty, mode: isCopy(ty) && !ty.lentArg ? undefined : "ref", ...(ty.lentArg && { genericRef: true }), ...(ty.closed && { exact: true }) })) };
 }
 
 /** `declared`: the callback type of a generic function, before its type parameters are known. */
-export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?: Ty): string {
-  if (arrow.async) fail("async callbacks are not supported yet", arrow.pos, "only route handlers can be async: app.get(path, async (req, res) => { ... })");
+export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?: Ty, futureCaptures?: string[]): string {
+  if (arrow.async && !futureCaptures) fail("async callbacks are not supported yet", arrow.pos, "use an async function stored in a typed field or list");
   const sig = expected && closureSig(expected);
   const types = sig ? sig.params.map(p => p.ty) : arrow.params.map(p =>
     p.type ? resolveType(p.type, ctx.types) : fail("annotate the closure parameter " + p.name, p.pos));
@@ -2219,6 +2228,7 @@ export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?
   const params = types.map((t, i) => {
     const p = arrow.params[i];
     const name = p && usesName(arrow.body, p.name) ? rustName(p.name) : "_";
+    if (futureCaptures) return name + ": " + renderType(t, ctx.uses);
     const generic = declared?.args[i];
     if (generic && isCopy(t) && !isCopy(generic)) return (name === "_" ? name : "&" + name) + ": &" + renderType(t);
     if (generic && isString(t) && !isString(generic)) {
@@ -2234,10 +2244,15 @@ export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?
     return name + ": " + (isCopy(t) ? renderType(t) : isString(t) ? "&str" : lentValue(t, ctx.uses));
   });
   const body = callbackScope(arrow, types, ctx, () => {
+    if (futureCaptures) arrow.params.forEach(p => { ctx.lookup(p.name)!.mode = undefined; });
     declareBoxes(boxes, ctx);
     return arrow.body.kind === "Block" ? "{\n" + indent(ctx.emitArmBlock!(arrow.body, result).join("\n")) + "\n}"
       : arrow.body.kind === "AssignExpr" ? emitAssign(arrow.body, ctx) : emitOwned(arrow.body, ctx, result);
   });
+  if (futureCaptures) {
+    const future = `Box::pin(async move { ${body} })`;
+    return `|${params.join(", ")}| {\n${indent([...futureCaptures, future].join("\n"))}\n}`;
+  }
   if (views.length) return `|${params.join(", ")}| {\n${indent([...views, body].join("\n"))}\n}`;
   return "|" + params.join(", ") + "| " + body;
 }

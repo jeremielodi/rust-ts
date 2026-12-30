@@ -51,6 +51,8 @@ for (const name of ["ada", "admin", "bo"]) {
   const failed = rules.filter(rule => !rule.check(name)).map(rule => rule.name);
   console.log(name, failed.length === 0 ? "ok" : failed.join(", "));
 }
+const firstFailure = rules.find(rule => !rule.check("bo"));
+if (firstFailure) console.log(firstFailure.name, firstFailure.check("ada"));
 
 let operations = new Map<string, (a: int, b: int) => int>();
 operations.set("+", (a, b) => a + b);
@@ -58,3 +60,20 @@ operations.set("*", (a, b) => a * b);
 console.log(operations.get("+")!(3, 4), operations.get("*")!(3, 4));
 const missing = operations.get("/");
 console.log(missing ? `${missing(8, 2)}` : "no such operation");
+
+let log: string[] = [];
+const recorders: ((message: string) => string)[] = [
+  message => { log.push(message); return log.join(", "); }
+];
+console.log(recorders[0]("open"), recorders[0]("close"));
+
+interface RowHistory { count: int; rows: int[][]; }
+let historyState: RowHistory = { count: 0, rows: [[1], [2]] };
+const appenders: ((row: int) => string)[] = [
+  row => {
+    historyState.count++;
+    historyState.rows[row].push(historyState.count);
+    return historyState.rows[row].join(",");
+  }
+];
+console.log(appenders[0](0), appenders[0](1), appenders[0](0));

@@ -8,6 +8,7 @@ import { callbackType, checkFieldValue, emitAssign, emitClosure, emitExpr, emitO
 import { varOf } from "./unions.js";
 import { isSyncType } from "./syncTypes.js";
 import { isThreadLocal } from "./sharedTypes.js";
+import { holdsStored } from "./storedFunctions.js";
 import { UNIT, UNKNOWN, containsTrait, isCopy, isKnown, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 
 /** Values that cannot be printed, compared or stored in a struct yet. */
@@ -161,13 +162,16 @@ export function emitSpawn(e: CallExpr, ctx: Ctx): string {
   try {
     for (const [name, v] of captured) {
       if (isCopy(v.ty)) continue;
-      if (containsTrait(v.ty)) fail(`a thread cannot capture the trait object \`${name}\``, arrow.pos);
+      const callbacks = holdsStored(v.ty, ctx) && (v.ty.name !== "Fn" || v.ty.stored);
+      if (containsTrait(v.ty) && !callbacks) fail(`a thread cannot capture the trait object \`${name}\``, arrow.pos);
       // The thread owns its value: a single use, outside loops and callbacks, moves it.
       const uses = refs.filter(r => r.kind === "Identifier" && r.name === name);
       if (uses.length === 1 && !repeated.has(uses[0]!)) ctx.reused.delete(uses[0]!);
       const borrowed = v.mode === "ref" || v.mode === "mut";
       const shared = borrowed || info?.live.has(name) || info?.crossing.has(name);
       if (!shared) continue;
+      if (callbacks) fail(`a stored function cannot be shared with a thread: \`${name}\``, arrow.pos,
+        "move it into one thread at its last use");
       if (v.ty.name === "JoinHandle") fail(`a thread handle cannot be shared: \`${name}\``, arrow.pos, "join it in the thread that created it");
       if (v.ty.name === "Receiver") fail(`a Receiver cannot be shared: \`${name}\``, arrow.pos, "give it to one thread, and receive every message there");
       if (v.ty.name !== "Mutex" && v.ty.name !== "Arc" && !isSyncType(v.ty)) requireBound(v.ty, "Clone", ctx);

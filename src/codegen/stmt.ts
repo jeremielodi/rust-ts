@@ -43,7 +43,7 @@ import { innerStarts, simpleStart, splitLoop } from "./fastForms.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { usesBigInt } from "./bigInts.js";
-import { boxedArrowType, emitStoredLet, keptArrow } from "./storedFunctions.js";
+import { boxedArrowType, emitStoredLet, keptArrow, sentFunctions } from "./storedFunctions.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, asStored, containsTrait, holdsFunction, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { constTextHeader, emitConstLet, lendConstTexts } from "./constTexts.js";
 import { explicitDerives, fieldAttributes } from "./derives.js";
@@ -2225,7 +2225,11 @@ export function emitLet(s: LetDecl, ctx: Ctx): string {
   if (declared && declared.name !== "Fn") declared = asStored(declared);
   const kept = keptArrow(s, ctx);
   if (kept) declared = boxedArrowType(s, declared, ctx);
-  const view = emitStoredLet(s, ctx) ?? emitConstLet(s, ctx) ?? emitAliasLet(s, ctx.reassigned.has(s), ctx) ?? emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
+  if (ctx.threadInputs.has(s) && s.init) {
+    const value = declared ?? inferType(s.init, ctx);
+    if (holdsFunction(value) && (value.name !== "Fn" || value.stored)) declared = sentFunctions(value);
+  }
+  const view = emitStoredLet(s, ctx, declared) ?? emitConstLet(s, ctx) ?? emitAliasLet(s, ctx.reassigned.has(s), ctx) ?? emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;

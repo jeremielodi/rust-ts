@@ -987,21 +987,25 @@ class Lowering {
       if (seen.has(name)) fail(f, "field given twice: " + name);
       seen.add(name);
       const comments = this.comments.take(f.start, fields.at(-1));
-      fields.push({ name, value: this.expr(f.value), pos: f.start, comments });
+      fields.push({ name, value: this.storedValue(f.value), pos: f.start, comments });
     }
     const endComments = this.comments.take(n.end - 1, fields.at(-1));
     if (fields.some(f => "spread" in f)) return { kind: "ObjectSpreadExpr", parts: fields, endComments, pos: n.start };
     return { kind: "ObjectExpr", fields: fields as ObjectExpr["fields"], endComments, pos: n.start };
   }
 
-  private arrow(n: O.ArrowFunctionExpression): ArrowExpr {
-    if (n.async && !this.routeHandlers?.has(n) && !this.topArrows.has(n))
+  private storedValue(n: O.Expression): Expr {
+    return n.type === "ArrowFunctionExpression" && n.async ? this.arrow(n, true) : this.expr(n);
+  }
+
+  private arrow(n: O.ArrowFunctionExpression, stored = false): ArrowExpr {
+    if (n.async && !stored && !this.routeHandlers?.has(n) && !this.topArrows.has(n))
       fail(n, "async callbacks are not supported yet", "only route handlers can be async: app.get(path, async (req, res) => { ... })");
     this.routeHandlers = undefined;
     const comments = this.comments.take(n.start);
     const lifted = this.topArrows.has(n);
     const sig = signature(n, lifted ? e => this.expr(e) : undefined, true, e => this.expr(e));
-    if (lifted && n.async && sig.returnType) {
+    if ((lifted || stored) && n.async && sig.returnType) {
       const t = sig.returnType;
       if (t.kind !== "TypeRef" || t.name !== "Promise" || t.args.length !== 1) fail(n, "an async function returns a Promise<T>");
       sig.returnType = t.args[0];
@@ -1082,10 +1086,10 @@ class Lowering {
   private readonly topArrows = new Set<O.Node>();
   private socketIO = false;
 
-  private arguments(args: O.Argument[]): Expr[] {
+  private arguments(args: O.Argument[], storing = false): Expr[] {
     return args.map(a => a.type === "SpreadElement" ? { kind: "SpreadExpr", value: this.expr(a.argument), pos: a.start }
       : a.type === "Identifier" && a.name === "undefined" ? { kind: "Identifier", name: a.name, pos: a.start }
-      : this.expr(a));
+      : storing ? this.storedValue(a) : this.expr(a));
   }
 
   private target(n: O.AssignmentTarget): Expr {
@@ -1153,7 +1157,7 @@ class Lowering {
           if (!el) fail(n, "each array element must have an explicit value");
           const comments = this.comments.take(el.start, items.at(-1));
           // [id, ...cols]: the elements of cols, in place (arraySpread.ts).
-          items.push({ comments, value: el.type === "SpreadElement" ? { kind: "SpreadExpr", value: this.expr(el.argument), pos: el.start } : this.expr(el) });
+          items.push({ comments, value: el.type === "SpreadElement" ? { kind: "SpreadExpr", value: this.expr(el.argument), pos: el.start } : this.storedValue(el) });
         }
         return { kind: "ArrayExpr", items, pos, endComments: this.comments.take(n.end - 1, items.at(-1)) };
       }
@@ -1199,7 +1203,7 @@ class Lowering {
         // Promise.all(items.map(async (item) => ...)): promises.ts.
         this.routeHandlers = route || property === "run" || (this.socketIO && property === "on")
           ? new Set(handlers) : property === "use" ? new Set(n.arguments) : promiseArrows(n, outer);
-        const args = this.arguments(n.arguments);
+        const args = this.arguments(n.arguments, property === "push" || property === "set");
         this.routeHandlers = outer;
         // xs.map(String) → xs.map(x => String(x)).
         const only = args[0];

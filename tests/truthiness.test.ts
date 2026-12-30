@@ -162,8 +162,12 @@ describe.skipIf(!hasRustc())("truthiness: Node and native", () => {
     const source = readFileSync("examples/http/accounts.ts", "utf8");
     writeFileSync(join(dir, "accounts-native.ts"), source.replace("app.listen(3000", `app.listen(${ports.native}`));
     writeFileSync(join(dir, "accounts-node.ts"), source.replace("app.listen(3000", `app.listen(${ports.node}`));
+    // The CLI generates rust_ts beside its input. Keep both builds in separate directories.
+    const isolated = mkdtempSync(join(dir, "truthiness-"));
+    const entry = join(isolated, "truthiness.ts");
+    writeFileSync(entry, readFileSync("examples/truthiness.ts", "utf8"));
     const builds = await Promise.all([
-      run(process.execPath, ["--import", "tsx", "src/index.ts", "build", "examples/truthiness.ts", "--dev", "-o", exe("truthiness")]),
+      run(process.execPath, ["--import", "tsx", "src/index.ts", "build", entry, "--dev", "-o", exe("truthiness")]),
       run(process.execPath, ["--import", "tsx", "src/index.ts", "build", join(dir, "accounts-native.ts"), "--dev", "-o", exe("accounts")]),
     ]);
     for (const build of builds) expect(build.stderr).not.toMatch(/warning/);

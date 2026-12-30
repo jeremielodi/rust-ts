@@ -482,7 +482,17 @@ const button = new Button(times => `${user} saved ${times}x`);
 console.log(button.onClick(2));
 ```
 
-The stored function owns what it reads: `Box::new(move |times: i32| ...)`, with a clone when the program reads the variable again. Compilation stops with a message when a variable that it reads changes afterwards, when it modifies a variable of the program (share it with `Rc<RefCell<int>>`), when it uses `this`, and when an object that holds a function is copied (`{ ...button }`, `list.slice()`, `list.find(...)`). Loops, `list.filter(...).map(...)` and `const f = byName.get("save")` borrow instead. See [storedFunctions.ts](examples/storedFunctions.ts).
+An optional callback can move into a list on its last use. Both `if (f) this.fs.push(f)` and `if (f !== undefined) this.fs.push(f)` move the box out of the option. Storing the same callback twice is rejected.
+
+A stored arrow can update a mutable local holding a `Copy` value, a string, or a dynamic array of strings or `Copy` elements when no other code needs it afterwards. A `RefCell` holds the `FnMut` closure so repeated calls share its state while the field or collection still accepts `Box<dyn Fn>`. For state shared with the caller, use `Rc<RefCell<int>>`. To return an independent snapshot of a modified array, use `return xs.slice()`. Returning the captured array directly is rejected.
+
+Stored callbacks can also mutate private class instances, records and nested dynamic arrays of supported owned values. For this state, the result must be a string, a `Copy` value or `void`. Such a callback stores and returns copies only: write `rows.push({ ...row })` or `xs = v.slice()`. Without the copy, compilation stops, since JavaScript would share the object. Recursive records and complex return values are currently rejected, including independently constructed objects.
+
+Fields, lists and Maps can store named async functions and async arrows with a `Promise<T>` result. Each call must be awaited and creates a fresh boxed Rust future. The future owns its arguments and copies any captured values it needs. Writing to captures is rejected. See [stored.ts](examples/async/stored.ts).
+
+The stored function owns what it reads: `Box::new(move |times: i32| ...)`, with a clone when the program reads the variable again. Compilation stops with a message when a variable that it reads changes afterwards, when it modifies a variable still used by the caller, when it uses `this`, and when an object that holds a function is copied (`{ ...button }`, `list.slice()`). Loops, `list.filter(...).map(...)` and `const f = byName.get("save")` borrow instead. See [storedFunctions.ts](examples/storedFunctions.ts).
+
+`find` and `findLast` can borrow elements containing callbacks. Use a local such as `const rule = rules.find(r => r.check(text))` and test `if (rule)` before reading its fields. A saved result needs a stable array that remains unchanged until its last use. Direct reads with `!` and `?.` also borrow.
 
 ### Enums
 

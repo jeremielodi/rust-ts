@@ -39,13 +39,16 @@ export function collectionNewType(e: NewExpr, ctx: Ctx): Ty {
 
 /** `new Map<string, int>()` → `HashMap::new()`. The type comes from the type arguments or the context. */
 export function emitCollectionNew(e: NewExpr, ctx: Ctx, expected?: Ty): string {
-  const written = e.typeArgs?.length ? collectionNewType(e, ctx) : undefined;
+  let written = e.typeArgs?.length ? collectionNewType(e, ctx) : undefined;
   const rust = e.className === "Map" ? "HashMap" : "HashSet";
   const example = e.className === "Map" ? "new Map<string, int>()" : "new Set<string>()";
   const isMap = e.className === "Map";
   const syntax = isMap ? "new Map([[key, value], ...])" : "new Set([value, ...])";
   if (e.args.length > 1) fail(`\`new ${e.className}\` expects at most one argument`, e.pos, `syntax: ${syntax}`);
   const fromContext = expected?.name === rust ? expected : undefined;
+  // Send is inferred from spawn, not written in Map<K, V>.
+  if (written?.args[1]?.name === "Fn" && fromContext?.args[1]?.send)
+    written = { ...written, args: [written.args[0]!, { ...written.args[1], send: true }] };
   if (written && fromContext && renderType(written) !== renderType(fromContext)) {
     fail(`mismatched types: expected ${renderType(fromContext)}, created ${renderType(written)}`, e.pos);
   }

@@ -10,7 +10,7 @@
 // (`extend_from_slice(&cols)`). Sets, Map keys and the other iterables go through Array.from.
 import type { CallExpr, Expr, MemberExpr, SpreadExpr } from "../ast.js";
 import { fail, type Ctx, type FnSig } from "./context.js";
-import { ATOM, checkFieldValue, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
+import { ATOM, checkFieldValue, emitExpr, emitOwned, inferType, spreadCopy, wrap } from "./expr.js";
 import { applyComments } from "./comments.js";
 import { containsTrait, isKnown, renderType, ty, UNKNOWN, type Ty } from "./types.js";
 import { requireBound } from "./generics.js";
@@ -56,7 +56,7 @@ export function arraySpreadType(e: ArrayLiteral, ctx: Ctx): Ty {
 
 /** A copy of a Vec (`a.clone()`), or the Vec itself at its last use. */
 function owned(array: Expr, ctx: Ctx, vecTy: Ty): { code: string; copied: boolean } {
-  const code = emitOwned(array, ctx, vecTy);
+  const code = spreadCopy(array, ctx, () => emitOwned(array, ctx, vecTy));
   return { code, copied: code.endsWith(".clone()") || code.endsWith(".to_vec()") };
 }
 

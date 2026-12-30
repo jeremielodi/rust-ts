@@ -17,7 +17,7 @@ import { callSig, inferType, patternBindingType } from "./expr.js";
 import { patternLeaf } from "./matchPatterns.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
-import { keepsFunction, keptParam, storedCallee } from "./storedFunctions.js";
+import { keepsFunction, keptParam, markThreadInput, storedCallee } from "./storedFunctions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { hasMutableNext, iteratorMode } from "./classIterators.js";
@@ -93,6 +93,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     ctx.lastCallInputs = new WeakSet();
     ctx.writes = new WeakSet();
     ctx.mutated = new WeakSet();
+    ctx.writtenCaptures = new WeakMap();
     ctx.consumed = new WeakSet();
     ctx.errors = newErrorFlow();
     const top: Stmt[] = [];
@@ -326,6 +327,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (storing && !suspends) steady.push({ arg: e, decl: b.decl, result });
           }
           const spawning = spawnStack.at(-1);
+          if (spawning && b.depth <= spawning.depth && v) markThreadInput(v.ty, b.decl, ctx);
           if (spawning && b.depth < spawning.depth) spawning.crossing.add(b.name);
           // A parameter captured by a thread is taken by value: the caller hands it over, no copy here.
           // So is one read by a returned function, which outlives the call.
@@ -353,9 +355,15 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           if (mode === "owned") ctx.consumed.add(b.decl);
           if (mode === "mut") for (const closure of closures) {
-            if (b.depth < closure.depth) ctx.mutated.add(closure.arrow);
+            if (b.depth < closure.depth) {
+              ctx.mutated.add(closure.arrow);
+              const writes = ctx.writtenCaptures.get(closure.arrow) ?? new Set<object>();
+              writes.add(b.decl);
+              ctx.writtenCaptures.set(closure.arrow, writes);
+            }
           }
           const p = b.param;
+          if (p?.input?.name === "Fn" && mode === "owned") ctx.storedCallbackUses.set(e, p);
           if (p && mode === "owned" && sig?.ret.name !== "Fn" && keepsFunction(p)) changed = true;
           if (mode === "owned" && b.decl && (b.decl as LetDecl).kind === "LetDecl" && sig?.ret.name !== "Fn") ctx.keptFunctions.add(b.decl);
           if (p?.mode && !p.input && !p.fixed && mode && mode !== "ref" && p.mode !== mode && p.mode !== "mut") {

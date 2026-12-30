@@ -9,7 +9,7 @@
 import type { Comment, Expr, Identifier, MemberExpr, ObjectExpr, ObjectSpread, ObjectSpreadExpr } from "../ast.js";
 import { applyComments } from "./comments.js";
 import { fail, rustName, type Ctx, type FieldInfo, type TypeInfo } from "./context.js";
-import { emitExpr, emitFieldValue, emitOwned, inferType, rustStringLiteral } from "./expr.js";
+import { emitExpr, emitFieldValue, emitOwned, inferType, rustStringLiteral, spreadCopy } from "./expr.js";
 import { noneTest } from "./optional.js";
 import { restType } from "./restStructs.js";
 import { BOOL, isCopy, isKnown, renderType, UNKNOWN, type Ty } from "./types.js";
@@ -179,7 +179,7 @@ function structUpdate(e: ObjectSpreadExpr, info: TypeInfo, ctx: Ctx): string | u
   const t = inferType(first.spread, ctx);
   if (t.name !== info.name) return undefined;
   for (const f of explicit) if (!info.fields.has(f.name)) unknownField(f, info);
-  const base = emitOwned(first.spread, ctx, t);
+  const base = spreadCopy(first.spread, ctx, () => emitOwned(first.spread, ctx, t));
   // A copied base would also copy the fields given after it: copy only the others.
   if (base.endsWith(".clone()") && explicit.some(f => !isCopy(info.fields.get(f.name)!.ty))) return undefined;
   if (!explicit.length) return base;
@@ -242,7 +242,7 @@ function buildStruct(e: ObjectSpreadExpr, info: TypeInfo, ctx: Ctx): string {
     if (!isPlace(object)) {
       hoist();
       const temp = ctx.freshName(rustName(source.name.replace(/^[A-Z]/, c => c.toLowerCase())));
-      lets.push(`let ${temp} = ${emitOwned(object, ctx, sourceTy)};`);
+      lets.push(`let ${temp} = ${spreadCopy(object, ctx, () => emitOwned(object, ctx, sourceTy))};`);
       ctx.declare(temp, { rustName: temp, ty: sourceTy, mutable: false });
       object = { kind: "Identifier", name: temp, pos: object.pos } satisfies Identifier;
     }
@@ -380,7 +380,7 @@ function jsonParts(e: ObjectSpreadExpr, ctx: Ctx, json: (e: Expr) => string): { 
       let source = part.spread;
       if (!isPlace(source)) {
         const temp = ctx.freshName(rustName(info.name.replace(/^[A-Z]/, c => c.toLowerCase())));
-        lines.push(`let ${temp} = ${emitOwned(source, ctx, ty)};`);
+        lines.push(`let ${temp} = ${spreadCopy(source, ctx, () => emitOwned(source, ctx, ty))};`);
         ctx.declare(temp, { rustName: temp, ty, mutable: false });
         source = { kind: "Identifier", name: temp, pos: source.pos } satisfies Identifier;
       }

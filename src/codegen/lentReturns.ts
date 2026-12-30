@@ -9,6 +9,7 @@
 import type { CallExpr, Expr, ForOfStmt, LetDecl, MethodDecl, Program, Stmt } from "../ast.js";
 import { borrowOf, type BorrowedReturn } from "./borrows.js";
 import { isNonNull } from "../nonNull.js";
+import { emitSearchRef } from "./storedFunctions.js";
 import type { Ctx, FnSig, MethodInfo, TypeInfo } from "./context.js";
 import { ATOM, emitCall, emitExpr, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { forEachNode } from "./lending.js";
@@ -105,12 +106,7 @@ export function emitLentValue(value: Expr, values: Set<Expr>, ctx: Ctx): string 
   if (!values.has(value)) return undefined;
   if (value.kind === "CallExpr") return emitCall(value, ctx);
   const search = assertedFind(value);
-  if (search) {
-    const previous = ctx.borrowedFind;
-    ctx.borrowedFind = search.call;
-    try { return emitExpr(value, ctx); }
-    finally { ctx.borrowedFind = previous; }
-  }
+  if (search) return emitSearchRef(value, search.call, ctx);
   if (isText(value)) return rustStringLiteral(String((value as Expr & { kind: "Literal" }).value));
   if (value.kind === "Identifier") return emitExpr(value, ctx);
   return value.kind === "MemberExpr" || value.kind === "IndexExpr" ? "&" + wrap(value, ctx, ATOM) : undefined;

@@ -11,7 +11,7 @@
 import type { BinaryExpr, Expr, IfStmt, Stmt } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx, type VarInfo } from "./context.js";
 import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
-import { binding, narrowed, noneTest, presentValue, writes, type OptionNarrowing } from "./optional.js";
+import { binding, movesCallback, narrowed, noneTest, presentValue, writes, type OptionNarrowing } from "./optional.js";
 import { openFields } from "./narrowing.js";
 import { isBigInt, isCopy, isFloat, isInt, isKnown, isString, renderType, type Ty } from "./types.js";
 import { changesValue, writableBinding } from "./optionalWrites.js";
@@ -234,8 +234,8 @@ function filter(n: Narrowing, info: VarInfo, ctx: Ctx, extra: (ctx: Ctx) => stri
 }
 
 /** `if (name) { ... }` → `if let Some(name) = name.as_deref().filter(|&name| !name.is_empty())`. */
-function presentHead(n: Narrowing, ctx: Ctx): { head: string; declare: () => void } {
-  const b = binding(n, false);
+function presentHead(n: Narrowing, ctx: Ctx, owned = false): { head: string; declare: () => void } {
+  const b = binding(n, owned);
   const name = n.v.rustName;
   const plain = !(n.truthy && valueTest(n.inner, name, false)) && !n.rest.length;
   // A copy, a `&str`, or a reference to the value: `&x` alone, `x.as_ref()` before `.filter`.
@@ -252,7 +252,7 @@ export function truthyBranch(s: IfStmt, ctx: Ctx): { head: string; declare: () =
   const all = presentValues(s.test, [s.then], ctx);
   if (all) return all;
   const n = narrowing(s.test, [s.then], ctx);
-  return n && presentHead(n, ctx);
+  return n && presentHead(n, ctx, !n.rest.length && movesCallback(n, s.then, ctx));
 }
 
 /** `x ? a : b` where `a` reads `x`: `if let Some(x) = ... { a } else { b }`. */

@@ -9,6 +9,7 @@
 // A place is borrowed (.as_ref()); a Copy value and the value of a call are taken as they are.
 // A value that is never undefined (`u.name?.trim()` with a string) reads the chain without `?.`.
 import type { Expr, OptionalExpr } from "../ast.js";
+import { emitSearchRef, storedSearch } from "./storedFunctions.js";
 import { rustName, type Ctx } from "./context.js";
 import { ATOM, UNARY, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { isCopy, isInt, renderType, ty, UNKNOWN, type Ty } from "./types.js";
@@ -22,7 +23,7 @@ const isPlace = (e: Expr): boolean => e.kind === "Identifier" || e.kind === "Thi
 
 /** `list.find(...)`: the element found is borrowed rather than copied (`.cloned()`). */
 const isFind = (e: Expr, ctx: Ctx): boolean => e.kind === "CallExpr" && e.callee.kind === "MemberExpr" &&
-  e.callee.property === "find" && inferType(e.callee.object, ctx).name === "Vec";
+  (e.callee.property === "find" || e.callee.property === "findLast") && inferType(e.callee.object, ctx).name === "Vec";
 
 /** How the value is tested: an Option, an element of an array (`rows[0]?.`), or never undefined. */
 export function optionalRoute(e: OptionalExpr, ctx: Ctx): OptionalRoute {
@@ -66,6 +67,8 @@ function source(e: OptionalExpr, route: Exclude<OptionalRoute, { kind: "plain" }
     return `${wrap(e.value.object, ctx, ATOM)}.get(${index})${route.borrowed ? "" : ".copied()"}`;
   }
   if (route.borrowed && isFind(e.value, ctx)) {
+    const search = storedSearch(e.value, ctx);
+    if (search) return emitSearchRef(search, search, ctx);
     const found = emitExpr(e.value, ctx);
     return found.endsWith(".cloned()") ? found.slice(0, -".cloned()".length) : found;
   }
