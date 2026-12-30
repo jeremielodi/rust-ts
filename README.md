@@ -2267,6 +2267,25 @@ const limit = u128.MAX;
 
 Les suffixes `Le`, `Be` et `Ne` désignent respectivement le petit-boutisme, le grand-boutisme et l’ordre natif. Les constructeurs prennent un littéral de tableau ou un tableau fixe de la taille exacte. Pour `isize` et `usize`, Rust vérifie la taille sur la cible de compilation. Les constantes `MIN`, `MAX` et `BITS` sont disponibles sur chaque type entier.
 
+### Entiers sans limite avec bigint
+
+```ts
+const limite = 2n ** 64n - 1n;
+console.log(limite * limite);          // 340282366920938463426481119284349108225n
+console.log(-17n / 5n, -17n % 5n);     // -3n -2n
+console.log(limite.toString(16), Number(limite) / 2);
+```
+
+Un `bigint` devient un `BigInt` de la bibliothèque num-bigint. Le programme passe donc par Cargo : lance-le avec `rust-ts run`. Les calculs sont exacts, comme en JavaScript, mais chaque valeur est allouée. Si 64 bits suffisent, préfère `long` ou `u64`.
+
+- Un `bigint` et un nombre ne se mélangent pas dans une opération : écris `BigInt(n)` ou `Number(grand)`.
+- `**` s'applique à deux `bigint`. Pour des nombres, utilise `Math.pow`.
+- `BigInt(texte)`, `BigInt.asIntN` et `BigInt.asUintN` suivent JavaScript. Un `DataView` lit et écrit des entiers de 64 bits avec `getBigInt64`, `getBigUint64`, `setBigInt64` et `setBigUint64`.
+- `console.log(grand)` affiche `5n`, et un texte `${grand}` contient `5`. Une liste affichée entière montre ses valeurs sans le `n`.
+- Une division par zéro ou `BigInt("abc")` arrête le programme : un `try` ne les attrape pas.
+
+Voir [bigInts.ts](examples/bigInts.ts).
+
 ### Conversions numériques
 
 Les entiers signés et non signés existent en 8, 16, 32, 64 et 128 bits. `usize` et `isize` prennent la largeur des pointeurs. Le type `int` reste un `i32` et `byte` un `u8`.

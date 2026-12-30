@@ -103,7 +103,8 @@ import { openFields, presentFirst, splitTernary } from "./narrowing.js";
 import { emitSqlValue } from "./sqlValues.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
 import { checkStored, lendFilter, emitStored, emitStoredCall, refuseFunctionCopy, storedCallSig } from "./storedFunctions.js";
-import { BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+import { bigIntBinaryType, bigIntSig, emitBigIntAssign, emitBigIntBinary, emitBigIntCall, emitBigIntLiteral, emitBigIntUnary } from "./bigInts.js";
+import { BIGINT, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
 
@@ -248,6 +249,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "Literal":
       if (e.litKind === "string") return STRING;
       if (e.litKind === "boolean") return BOOL;
+      if (e.litKind === "bigint") return BIGINT;
       return isFloatLiteral(e) ? F64 : I32;
     case "Identifier": {
       const v = varOf(e, ctx);
@@ -291,6 +293,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       const l = inferType(e.left, ctx);
       if (shifts.has(e.op)) return l;
       const r = inferType(e.right, ctx);
+      const big = bigIntBinaryType(e.op, l, r);
+      if (big) return big;
       const overloaded = arithmeticType(l, e.op, ctx);
       if (overloaded) return overloaded;
       if (e.op === "??") {
@@ -517,6 +521,7 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     const optional = shownOptional(part.expr, t, ctx, !!part.printed);
     if (optional?.inner.enum) markDisplayed(optional.inner, ctx);
     // A double has the digits of JavaScript (doubleText.ts).
+    const big = !optional && part.printed && isBigInt(t);
     const double = optional ? undefined : shownDouble(part.expr, t, !!part.printed, ctx);
     const shown = optional ?? (double ? { spec: "", code: double } : undefined);
     const printed = !shown && ctx.types.get(t.name)?.parameter?.printed;
@@ -525,9 +530,9 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     if (spec && !shown) requireBound(t, "std::fmt::Debug", ctx);
     const v = part.expr.kind === "Identifier" ? ctx.lookup(part.expr.name) : undefined;
     if (v && !shown && !part.comments && !part.after && /^[a-z_][a-z0-9_]*$/.test(v.rustName)) {
-      fmt += `{${v.rustName}${spec}}`;
+      fmt += `{${v.rustName}${spec}}${big ? "n" : ""}`;
     } else {
-      fmt += `{${spec}}`;
+      fmt += `{${spec}}${big ? "n" : ""}`;
       const read = shown ? shown.code : emitExpr(part.expr, ctx);
       const code = ctx.copiedFirst.has(part.expr) ? `{ ${read} }` : read;
       if (part.comments || part.after) {
@@ -789,6 +794,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return wrap(e.value, ctx, UNARY) + " as " + renderType(to);
     }
     case "UnaryExpr": {
+      const big = emitBigIntUnary(e, ctx);
+      if (big) return big;
       if (e.op === "~") {
         if (!isInt(inferType(e.operand, ctx))) fail("~ requires an integer", e.pos);
         return "!" + wrap(e.operand, ctx, UNARY, expected);
@@ -986,6 +993,7 @@ function structLiteral(e: ObjectLiteral, path: string, label: string, fields: Ma
 export function emitLiteral(e: Literal, expected?: Ty): string {
   if (e.litKind === "string") return `String::from(${rustStringLiteral(String(e.value))})`;
   if (e.litKind === "boolean") return String(e.value);
+  if (e.litKind === "bigint") return emitBigIntLiteral(e);
   let raw = e.raw;
   if (raw.startsWith(".")) raw = "0" + raw;
   if (raw.endsWith(".")) raw += "0";
@@ -994,7 +1002,7 @@ export function emitLiteral(e: Literal, expected?: Ty): string {
 }
 
 export function cheapDefault(e: Expr): boolean {
-  return e.kind === "Literal" && e.litKind !== "string";
+  return e.kind === "Literal" && e.litKind !== "string" && e.litKind !== "bigint";
 }
 
 function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
@@ -1070,6 +1078,9 @@ function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): 
   const p = PREC[e.op] ?? ATOM;
   const lt = inferType(e.left, ctx);
   const rt = inferType(e.right, ctx);
+  const big = emitBigIntBinary(e, lt, rt, ctx);
+  if (big) return big;
+  if (e.op === "**") fail("`**` applies to two bigint values", e.pos, "use Math.pow(x, y) for numbers");
   if (shifts.has(op) || ["&", "|", "^"].includes(op)) {
     if (!isInt(lt) || !isInt(rt)) fail(op + " requires integer operands", e.pos);
     if (shifts.has(op)) {
@@ -1322,7 +1333,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
-  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
+  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1725,7 +1736,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
   // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts. re.test(s): regex.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
+  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (target?.sig?.foreignC && !ctx.unsafeBlock)
@@ -1944,6 +1955,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         // An argument on its own is shown; inside a text, it is converted.
         const pieces = concatParts(a, ctx);
         const [only] = pieces;
+        if (a.kind === "Literal" && a.litKind === "bigint") pieces.push({ text: "n" });
         if (pieces.length === 1 && only && "expr" in only && only.expr === a) only.printed = true;
         parts.push(...pieces);
       }
@@ -2551,7 +2563,7 @@ function emitAssignment(e: AssignExpr, ctx: Ctx): string {
     return outer.rustName + " = " + emitOwned(e.value, ctx, outer.ty);
   }
   const targetTy = inferType(t, ctx);
-  if (e.postfix && !isNumeric(targetTy)) fail("++ and -- require a numeric value", e.pos);
+  if (e.postfix && !isNumeric(targetTy) && !isBigInt(targetTy)) fail("++ and -- require a numeric value", e.pos);
   const narrowed = t.kind === "MemberExpr" ? narrowedField(t, ctx) : undefined;
   const deref = (t.kind === "Identifier" && ctx.lookup(t.name)?.mode === "mut") || narrowed?.mode === "mut";
   const link = t.kind === "MemberExpr" && isRecursiveLink(t, ctx);
@@ -2570,6 +2582,8 @@ function emitAssignment(e: AssignExpr, ctx: Ctx): string {
   const target = (deref && e.op === "=" ? "*" : "") + (link ? emitMember(t, ctx, true) : emitExpr(t, ctx));
   if (t.kind === "IndexExpr" && e.op === "=" && inferType(t.object, ctx).typedBytes)
     return target + " = " + binaryValue(e.value, "u8", ctx);
+  const big = emitBigIntAssign(e, target, targetTy, ctx);
+  if (big) return big;
   const op = e.op.slice(0, -1);
   if (shifts.has(op) || ["&", "|", "^"].includes(op)) {
     if (!isInt(targetTy) || !isInt(inferType(e.value, ctx))) fail(e.op + " requires integer operands", e.pos);

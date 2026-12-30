@@ -13,7 +13,7 @@ import { fail, forEachExpr, rustName, type Ctx, type VarInfo } from "./context.j
 import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
 import { binding, narrowed, noneTest, presentValue, writes, type OptionNarrowing } from "./optional.js";
 import { openFields } from "./narrowing.js";
-import { isCopy, isFloat, isInt, isKnown, isString, renderType, type Ty } from "./types.js";
+import { isBigInt, isCopy, isFloat, isInt, isKnown, isString, renderType, type Ty } from "./types.js";
 import { changesValue, writableBinding } from "./optionalWrites.js";
 
 /** The value type of an optional operand. */
@@ -40,6 +40,7 @@ function flatten(e: Expr, op: "&&" | "||"): Expr[] {
 /** JavaScript's truthiness of a present value `v`; undefined when every value is true (objects, arrays). */
 export function valueTest(t: Ty, v: string, negated: boolean): string | undefined {
   if (isString(t)) return negated ? `${v}.is_empty()` : `!${v}.is_empty()`;
+  if (isBigInt(t)) return `${v}.sign() ${negated ? "==" : "!="} num_bigint::Sign::NoSign`;
   if (isInt(t)) return `${v} ${negated ? "==" : "!="} 0`;
   if (isFloat(t)) return negated ? `${v} == 0.0 || ${v}.is_nan()` : `${v} != 0.0 && !${v}.is_nan()`;
   if (t.name === "bool") return negated ? `!${v}` : v;

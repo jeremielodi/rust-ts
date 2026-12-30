@@ -142,6 +142,7 @@ function typeNode(n: O.TSType): TypeNode {
           return fail(t, "optional, rest and named tuple elements are not supported", "write the element types: [int, string]");
         return typeNode(t);
       }) };
+    case "TSBigIntKeyword": return { kind: "TypeRef", name: "bigint", args: [], pos: n.start };
     case "TSNumberKeyword": case "TSStringKeyword": case "TSBooleanKeyword": case "TSVoidKeyword":
       return { kind: "TypeRef", name: n.type.slice(2, -7).toLowerCase(), args: [], pos };
     case "TSUnknownKeyword":
@@ -963,6 +964,7 @@ class Lowering {
     if (typeof value === "string") return { kind: "Literal", litKind: "string", value, raw, pos };
     if (typeof value === "boolean") return { kind: "Literal", litKind: "boolean", value, raw, pos };
     if (typeof value === "number") return { kind: "Literal", litKind: "number", value, raw, pos };
+    if (/^(0[xob])?[\da-f_]+n$/i.test(raw)) return { kind: "Literal", litKind: "bigint", value: String(BigInt(raw.slice(0, -1).replaceAll("_", ""))), raw, pos };
     return unsupported(n);
   }
 
@@ -1240,7 +1242,8 @@ class Lowering {
             return fail(n, "instanceof tests only a caught error", "e instanceof Error");
           return { kind: "BinaryExpr", op: "instanceof", left: this.expr(n.left), right: { kind: "Identifier", name: n.right.name, pos: n.right.start }, pos };
         }
-        if (!binary.has(n.operator) || n.left.type === "PrivateIdentifier") return unsupported(n);
+        // Only a bigint has `**` (bigInts.ts).
+        if ((!binary.has(n.operator) && n.operator !== "**") || n.left.type === "PrivateIdentifier") return unsupported(n);
         return { kind: "BinaryExpr", op: n.operator, left: this.expr(n.left), right: this.expr(n.right), pos };
       case "UnaryExpression":
         if (!["!", "~", "+", "-", "delete", "typeof"].includes(n.operator)) return unsupported(n);

@@ -171,7 +171,8 @@ export interface ArrowExpr extends Commented {
 
 export interface Literal {
   kind: "Literal";
-  litKind: "number" | "string" | "boolean";
+  /** bigint: `value` holds the decimal digits. */
+  litKind: "number" | "string" | "boolean" | "bigint";
   value: number | string | boolean;
   /** Original source text (`1.50`, `0xff`): tells integers and decimals apart. */
   raw: string;

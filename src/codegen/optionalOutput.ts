@@ -13,7 +13,7 @@ import { rustName, type Ctx } from "./context.js";
 import { doubleFunction } from "./doubleText.js";
 import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
 import { requireBound } from "./generics.js";
-import { isDisplay, isKnown, type Ty } from "./types.js";
+import { isBigInt, isDisplay, isKnown, type Ty } from "./types.js";
 
 /** The value type of an optional type, when it is known. */
 function optionalValue(t: Ty): Ty | undefined {
@@ -28,6 +28,9 @@ export function shownOptional(e: Expr, t: Ty, ctx: Ctx, printed = false): { spec
   if (!display) requireBound(inner, "std::fmt::Debug", ctx);
   if (inner.name === "f64" && !ctx.plainDoubles)
     return { spec: "", code: `crate::rust_ts_shown(&${wrap(e, ctx, ATOM)}.map(crate::${doubleFunction(printed)}))`, inner };
+  // console.log(5n) prints `5n`, and `${5n}` is "5".
+  if (printed && isBigInt(inner))
+    return { spec: "", code: `crate::rust_ts_shown(&${wrap(e, ctx, ATOM)}.as_ref().map(|n| format!("{}n", n)))`, inner };
   return { spec: display ? "" : ":?", code: `crate::rust_ts_shown(&${wrap(e, ctx, UNARY)})`, inner };
 }
 

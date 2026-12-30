@@ -2,7 +2,8 @@ import type { CallExpr, Expr, LetDecl, MemberExpr, NewExpr } from "../ast.js";
 import { fail, rustName, type Ctx, type ParamInfo } from "./context.js";
 import { integer } from "../patternInteger.js";
 import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
-import { isBytes, isFloat, isInt, ty, UNIT, type Ty } from "./types.js";
+import { bigIntBits, fromBits } from "./bigInts.js";
+import { BIGINT, isBytes, isFloat, isInt, ty, UNIT, type Ty } from "./types.js";
 
 export const DATA_VIEW = ty("DataView");
 
@@ -107,17 +108,18 @@ export function emitDataViewLet(s: LetDecl, declared: Ty | undefined, ctx: Ctx):
 const formats = new Map([
   ["Int8", "i8"], ["Uint8", "u8"], ["Int16", "i16"], ["Uint16", "u16"],
   ["Int32", "i32"], ["Uint32", "u32"], ["Float32", "f32"], ["Float64", "f64"],
+  ["BigInt64", "i64"], ["BigUint64", "u64"],
 ]);
 
 export function dataViewMethod(c: MemberExpr) {
   const write = c.property.startsWith("set");
   const name = formats.get(c.property.slice(3));
   if (!name || (!write && !c.property.startsWith("get"))) return fail("unsupported DataView method " + c.property, c.pos);
-  return { name, write, width: Number(name.slice(1)) / 8, ret: write ? UNIT : ty(name) };
+  return { name, write, width: Number(name.slice(1)) / 8, big: c.property.slice(3).startsWith("Big"), ret: write ? UNIT : c.property.slice(3).startsWith("Big") ? BIGINT : ty(name) };
 }
 
 export function emitDataViewCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
-  const { name, write, width } = dataViewMethod(c);
+  const { name, write, width, big } = dataViewMethod(c);
   const view = c.object.kind === "Identifier" && ctx.lookup(c.object.name);
   if (!view || view.ty !== DATA_VIEW) return fail("DataView methods need a local view", c.pos);
   const min = write ? 2 : 1;
@@ -132,10 +134,11 @@ export function emitDataViewCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
   const val = ctx.freshName("_value", [at]);
   const bytes = `${view.rustName}[${at}..][..${width}]`;
   if (write) {
-    const cast = binaryValue(e.args[1]!, name, ctx);
+    const cast = big ? bigIntBits(e.args[1]!, name, ctx) : binaryValue(e.args[1]!, name, ctx);
     const raw = endian(val + ".to_le_bytes()", val + ".to_be_bytes()");
     return `{ let ${at} = ${offset}; let ${val}: ${name} = ${cast}; let ${val} = ${raw}; ${bytes}.copy_from_slice(&${val}); }`;
   }
   const raw = `<[u8; ${width}] as std::convert::TryFrom<&[u8]>>::try_from(&${bytes}).unwrap()`;
-  return `{ let ${at} = ${offset}; ${endian(name + "::from_le_bytes(" + raw + ")", name + "::from_be_bytes(" + raw + ")")} }`;
+  const read = endian(name + "::from_le_bytes(" + raw + ")", name + "::from_be_bytes(" + raw + ")");
+  return `{ let ${at} = ${offset}; ${big ? fromBits(read) : read} }`;
 }

@@ -11,6 +11,7 @@ import { layersRuntime } from "./codegen/expressMiddleware.js";
 import { incomingRuntime } from "./codegen/expressRequest.js";
 import { uriRuntime } from "./codegen/uri.js";
 import { mathRuntime } from "./codegen/math.js";
+import { bigIntRuntime } from "./codegen/bigInts.js";
 import { doubleRuntime } from "./codegen/doubleText.js";
 import { optionalRuntime } from "./codegen/optionalOutput.js";
 import { promiseRuntime } from "./codegen/promises.js";
@@ -59,6 +60,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? expressRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
   { name: "uri", about: "encodeURIComponent", code: (_, __, rust) => uriRuntime(rust) },
   { name: "math", about: "Math.round, Math.sign and Math.random as in JavaScript", code: (_, __, rust) => mathRuntime(rust) },
+  { name: "bigints", about: "BigInt conversions as in JavaScript", code: (_, __, rust) => bigIntRuntime(rust) },
   { name: "double", about: "doubles printed as JavaScript prints them", code: (_, __, rust) => doubleRuntime(rust) },
   { name: "optional", about: "optional values printed as JavaScript prints them", code: (_, __, rust) => optionalRuntime(rust) },
   { name: "promise", about: "Promise.all, the promises run together on one task", code: (_, __, rust) => promiseRuntime(rust) },

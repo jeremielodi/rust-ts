@@ -69,6 +69,9 @@ export const TIMER = ty("crate::RustTsTimer");
 export const DATE = ty("crate::RustTsDate");
 export const DURATION = ty("std::time::Duration");
 export const UUID = ty("::uuid::Uuid");
+/** bigint: an integer without a limit (bigInts.ts). */
+export const BIGINT = ty("BigInt");
+export const isBigInt = (t: Ty): boolean => t.name === BIGINT.name;
 /** A RegExp: a handle on a pattern of the regex crate, cheap to clone (regex.ts). */
 export const REGEXP = ty("crate::RustTsRegExp");
 /** Record<string, T>: the name of the runtime type (records.ts). */
@@ -117,7 +120,7 @@ export const isKnown = (t: Ty) => t.name !== "_";
 /** Types printable with `{}`; the others (struct, Vec, Option...) use `{:?}`. */
 export function isDisplay(t: Ty): boolean {
   if (t.name === "RustTsOutput") return t.args.every(isDisplay);
-  return isNumeric(t) || !!t.enum || ["bool", "char", "String", "str", "_", ERROR.name].includes(t.name);
+  return isNumeric(t) || !!t.enum || ["bool", "char", "String", "str", "_", ERROR.name, BIGINT.name].includes(t.name);
 }
 
 /**
@@ -175,6 +178,7 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
     if (args.length) throw new CompileError("Date takes no type arguments", pos);
     return DATE;
   }
+  if (name === "bigint" && !args.length) return BIGINT;
   if (name === "RegExp" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("RegExp takes no type arguments", pos);
     return REGEXP;
@@ -342,7 +346,7 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
 
 /** Rust hashing needs `Eq + Hash`: integers, bool, char and String (not floats nor structs). */
 export function isHashable(t: Ty): boolean {
-  return isInt(t) || !!t.enum || ["bool", "char", "String", UUID.name, DURATION.name].includes(t.name);
+  return isInt(t) || !!t.enum || ["bool", "char", "String", BIGINT.name, UUID.name, DURATION.name].includes(t.name);
 }
 
 export const enumTy = (name: string): Ty => ({ name, args: [], enum: true });

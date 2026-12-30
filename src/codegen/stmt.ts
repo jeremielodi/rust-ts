@@ -42,6 +42,7 @@ import { parallelLoop, type ParallelLoop } from "./parallelArrays.js";
 import { innerStarts, simpleStart, splitLoop } from "./fastForms.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
+import { usesBigInt } from "./bigInts.js";
 import { boxedArrowType, emitStoredLet, keptArrow } from "./storedFunctions.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, asStored, containsTrait, holdsFunction, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { constTextHeader, emitConstLet, lendConstTexts } from "./constTexts.js";
@@ -247,6 +248,8 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   const named = code.replace(/"(?:[^"\\\n]|\\.)*"/g, '""').replace(/\/\/.*$/gm, "");
   if (/\bRustTsArena\b/.test(named)) ctx.uses.add(arenaRuntime);
   if (named.includes("spin::Mutex")) ctx.features.add("spin");
+  if (usesBigInt(named, ctx)) ctx.features.add("bigint");
+  if (/\bBigInt\b/.test(named) && !ctx.types.has("BigInt")) ctx.uses.add("use num_bigint::BigInt;");
   if (named.includes("wide::f32x4")) ctx.features.add("wide");
   if (named.includes("memmap2::Mmap")) ctx.features.add("mmap");
   if (/\bRustTsProcessOutput\b/.test(named)) ctx.uses.add(processOutput);

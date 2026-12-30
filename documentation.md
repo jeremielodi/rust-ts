@@ -138,6 +138,7 @@ A program starts with its top-level statements, or with a function named `main`.
 | `u16`, `u32`, `u64`, `u128`, `i128`, `usize`, `isize` | the same type |
 | `double`, `f64` / `float`, `f32` | `f64` / `f32` |
 | `boolean` / `string` / `void` | `bool` / `String` or `&str` / `()` |
+| `bigint` | `num_bigint::BigInt` |
 | `T[]` | `Vec<T>` or `&[T]` |
 | `FixedArray<T, N>` | `[T; N]` |
 | `[A, B]` | `(A, B)` |
@@ -240,6 +241,58 @@ Output:
 - `tryInto<T>(n)` checks the range. The global `parseInt<T>(text, radix)` parses the whole text. Both return a `Result`.
 - `Number`, `parseFloat`, `Number.parseFloat` and `Number.parseInt` follow JavaScript and return a `double`, NaN included. `Number(process.env.PORT) || 3000` works as expected.
 - `console.log(x)`, `` `${x}` ``, `String(x)`, `x.toString()` and `xs.join()` write a `double` with the digits of JavaScript: `1e+21`, `1e-7`, `Infinity`. The generated code calls `rust_ts_double` for it, in `rust_ts/double.rs`.
+
+### Integers without a limit: bigint
+
+```typescript
+function factorial(n: int): bigint {
+  let result = 1n;
+  for (let i = 2; i <= n; i++) result *= BigInt(i);
+  return result;
+}
+
+console.log(factorial(25));
+console.log(2n ** 64n - 1n, -17n / 5n);
+```
+
+Generated Rust:
+
+```rust
+use num_bigint::BigInt;
+
+fn factorial(n: i32) -> BigInt {
+    let mut result = BigInt::from(1);
+    {
+        let mut i = 2;
+        while i <= n {
+            result *= BigInt::from(i);
+            i += 1;
+        }
+    }
+    result
+}
+
+fn main() {
+    println!("{}n", factorial(25));
+    println!("{}n {}n", BigInt::from(2).pow(64) - 1i32, BigInt::from(-17) / BigInt::from(5));
+}
+```
+
+Output:
+
+```text
+15511210043330985984000000n
+18446744073709551615n -3n
+```
+
+- A `bigint` is a `BigInt` of the num-bigint crate, so the program goes through Cargo: use `rust-ts run` or `rust-ts build`. The value is allocated. Operators borrow their operands, and a copy of a variable is a clone. Prefer `long` or `u64` when 64 bits are enough.
+- The operators are those of JavaScript: `+ - * / % **`, `& | ^ ~ << >>`, comparisons, `++` and the compound assignments. `/` and `%` round towards zero.
+- `bigint` and `number` do not mix in an operation: write `BigInt(n)` or `Number(big)`. `**` applies to two `bigint` values. For numbers, use `Math.pow`.
+- `BigInt(text)`, `big.toString(16)`, `BigInt.asIntN(64, big)` and `BigInt.asUintN(64, big)` give the results of JavaScript. A `bigint` can be a Map key.
+- `console.log(big)` prints `5n`, and `` `${big}` `` is `5`. A list printed whole shows its values without the `n`.
+- An operation that throws in JavaScript, such as a division by zero or `BigInt("abc")`, stops the program: a `try` does not catch it.
+
+See [bigInts.ts](examples/bigInts.ts).
 
 ### Integer widths and overflow
 
@@ -2327,7 +2380,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Chosen derives | JSDoc `@derive(Eq, Hash, Ord, ...)` on data interfaces, classes, enums and unions, with the standard traits. Derive macros of `rust:serde`, `rust:thiserror` and `rust:clap` are imported by name, with `@serde(rename_all = "...")`, `@error("...")` and `@command(name = "...")`. | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts) |
 | Compile-time functions | JSDoc `@const` on a function gives a `const fn`. Module constants that call it are computed by rustc, fixed arrays included, and a `throw` it reaches stops the build. Numbers, booleans, enums, texts, `FixedArray` and plain objects of them only. `@const` on a local constant does the same inside a function. | [compileTime.ts](examples/compileTime.ts), [compileTimeTexts.ts](examples/compileTimeTexts.ts) |
 | Native layout | JSDoc `@repr("C")`, integer enum representations, `@packed` for Copy fields and `@align(n)`. Native-only `sizeOf<T>()` and `alignOf<T>()`. Local `new MaybeUninit<T>()` requires one write and one consuming read in a binding or return in the same straight-line block. | [memoryLayout.ts](examples/memoryLayout.ts) |
-| Binary packets | `Uint8Array`, `ArrayBuffer` and `DataView` slices over the original buffer, kept in a variable or passed to a function. Signed and unsigned 8/16/32-bit integers and 32/64-bit floats in either byte order | [binaryData.ts](examples/binaryData.ts) |
+| Binary packets | `Uint8Array`, `ArrayBuffer` and `DataView` slices over the original buffer, kept in a variable or passed to a function. Signed and unsigned 8/16/32-bit integers, 64-bit integers as `bigint`, and 32/64-bit floats in either byte order | [binaryData.ts](examples/binaryData.ts) |
 | JSON | `JSON.parse` into a declared type or `JsonValue`, `res.json` | [config.ts](examples/cli/config.ts) |
 | HTTP client | `fetch(url)`: GET, `status`, `ok`, `url`, `text()`, `json()` | [fetch.ts](examples/cli/fetch.ts) |
 | System | `node:os`, `__dirname`, `import.meta.dirname` | [builtins.ts](examples/cli/builtins.ts) |
@@ -3778,7 +3831,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, Cargo features of an imported derive crate, `break` or an export in a function with any number of arguments, other uses of `macro_rules!` |
-| Systems programming | BigInt views, escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |
+| Systems programming | escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |
 
 The [roadmap](next_steps.md) follows each of these points.
 

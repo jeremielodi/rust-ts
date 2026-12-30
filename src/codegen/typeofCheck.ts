@@ -13,7 +13,7 @@
 import type { Expr, IfStmt, Literal, Stmt } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { inferType } from "./expr.js";
-import { isKnown, isNumeric, renderType, type Ty } from "./types.js";
+import { isBigInt, isKnown, isNumeric, renderType, type Ty } from "./types.js";
 import { isUnionTypeof } from "./primitiveUnions.js";
 
 const EQUALITY = ["===", "!==", "==", "!="];
@@ -23,6 +23,7 @@ function typeofText(t: Ty, ctx: Ctx): string | undefined {
   if (!isKnown(t)) return undefined;
   if (t.name === "Option") return "optional";
   if (isNumeric(t)) return "number";
+  if (isBigInt(t)) return "bigint";
   if (t.name === "String" || t.name === "str" || t.name === "char") return "string";
   if (t.name === "bool") return "boolean";
   if (t.name === "()") return "undefined";
