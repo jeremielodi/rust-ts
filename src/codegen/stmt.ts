@@ -79,6 +79,7 @@ import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
 import { implArg } from "./implArgs.js";
 import { selfViewMethods, supertraits } from "./selfViews.js";
+import { aliasElse, emitAliasLet } from "./mutableAliases.js";
 import { leavesWithElement, withLifetime, dropUnread, writtenThrough, emitWritableReturn, writableGenerics, writableParam, writableResult } from "./mutableReturns.js";
 import { givesBox } from "./boxedArgs.js";
 import { narrowedLoop, unionLoop } from "./loopNarrowing.js";
@@ -622,9 +623,10 @@ function emitLetElse(s: LetDecl, ret: Ty, out: Out, ctx: Ctx): boolean {
   // `if (!name)` also drops the empty string, 0 and NaN (truthiness.ts).
   const filter = letElseFilter(guard.test, t.args[0]!, name);
   // const row = source.next(): the value lent by the source (lending.ts).
-  const lent = filter ? undefined : lentLet(s, ctx);
+  const alias = aliasElse(s, ctx);
+  const lent = alias ?? (filter ? undefined : lentLet(s, ctx));
   const init = lent?.code ?? (declared ? emitOwned(s.init, ctx, t) : emitExpr(s.init, ctx, t));
-  out.line(`let Some(${s.mutable && ctx.mutated.has(s) ? "mut " : ""}${name}) = ${filter ? receiver(init) + filter : init} else {`);
+  out.line(`let Some(${s.mutable && !alias && ctx.mutated.has(s) ? "mut " : ""}${name}) = ${filter ? receiver(init) + filter : init} else {`);
   emitBlockBody(guard.then, ret, out, ctx);
   out.line("};");
   out.comments(guard.after);
@@ -2199,7 +2201,7 @@ export function emitLet(s: LetDecl, ctx: Ctx): string {
   }
   if (!declared && !s.init) fail(`variable \`${s.name}\` has neither a type nor a value`, s.pos, `let ${s.name}: int;`);
   // Views and borrowed results, without a copy (borrows.ts, views.ts).
-  const view = emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
+  const view = emitAliasLet(s, ctx.reassigned.has(s), ctx) ?? emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
   const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;

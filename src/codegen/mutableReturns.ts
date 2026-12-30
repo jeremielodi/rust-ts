@@ -187,6 +187,20 @@ function returned(sig: FnSig, nested = false): { root: string; loops: Set<ForOfS
   return { root, loops, self: !nested && values.every(v => v.value.kind === "ThisExpr") };
 }
 
+/** Does JavaScript share a value of this type, where Rust copies it? */
+export const sharedValue = (t: Ty, ctx: Ctx): boolean => shared(t, { params: [], ret: t }, ctx);
+
+/** The argument (or the receiver) that the result of a call is a part of. */
+export function resultPlace(e: CallExpr, ctx: Ctx): Expr | undefined {
+  const c = e.callee;
+  const sig = methodOf(e, ctx)?.sig ?? (c.kind === "Identifier" && !ctx.lookup(c.name) ? ctx.fns.get(c.name) : undefined);
+  if (!sig) return undefined;
+  const from = lending.get(sig)?.root ?? -1, found = lending.has(sig) ? undefined : returned(sig);
+  if (!lending.has(sig) && !found) return undefined;
+  if (c.kind === "MemberExpr") return c.object;
+  return found === "alias" ? e.args.find(a => a.kind !== "Literal") : e.args[found ? sig.params.findIndex(p => p.name === found.root) : from];
+}
+
 // ---------- the call that writes ----------
 
 const lost = (name: string, pos: number): never => fail(`\`${name}\` returns a part of its argument that rust-ts copies: this change would be lost`, pos,

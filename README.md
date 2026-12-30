@@ -4018,9 +4018,31 @@ last_mut(&mut tasks).minutes = 15;
 - Une méthode qui renvoie `this` devient `-> &mut Self`.
 - Déclare la valeur modifiée avec `let`.
 - Si Rust ne peut pas prêter le résultat (une copie locale renvoyée, un mélange de valeurs neuves et d'éléments, une méthode d'interface), rust-ts refuse la modification avec un message.
-- `let x = last(tasks);` reste une copie : modifier `x` ne change pas le tableau.
 
-Voir [writtenReturns.ts](examples/writtenReturns.ts).
+Une variable qui garde une partie d'une autre valeur suit la même règle. Si tu la modifies, elle devient une référence mutable :
+
+```ts
+let first = tasks[0];
+first.minutes = 5;                      // change tasks[0]
+
+let found = tasks.find(t => t.id === 1);
+if (found) { found.minutes += 10; }     // change la tâche trouvée
+```
+
+```rust
+let first = &mut tasks[0];
+first.minutes = 5;
+
+if let Some(found) = found.as_deref_mut() { found.minutes += 10; }
+```
+
+- Une variable que tu ne modifies pas ne devient pas une référence mutable : son code ne change pas.
+- Rust n'autorise qu'un accès à la fois. Si `tasks` sert alors que `first` va encore servir, rust-ts refuse et te dit de finir d'abord avec `first`.
+- rust-ts refuse aussi quand il ne peut pas savoir si la valeur est partagée : `let x = ok ? tasks[0] : new Task();`.
+- Si tu remets la valeur à sa place (`list.push(1); groups.set(k, list);`), rust-ts garde une copie : le résultat est le même.
+- Le cas inverse reste ouvert : après `const x = tasks[0]; tasks[0].minutes = 9;`, `x` montre encore l'ancienne valeur.
+
+Voir [writtenReturns.ts](examples/writtenReturns.ts) et [changedElements.ts](examples/changedElements.ts).
 
 ## Libération des ressources avec `using`
 

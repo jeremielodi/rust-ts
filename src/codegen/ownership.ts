@@ -6,11 +6,11 @@ import { convertsForCallback } from "./closedTraits.js";
 import { unifyTraits } from "./traits.js";
 import { ownGeneratorParams } from "./asyncStreams.js";
 import { enterGenerics, leaveGenerics } from "./generics.js";
-import type { CallExpr, Expr, Program, Stmt, TryStmt } from "../ast.js";
+import type { AssignExpr, LetDecl, CallExpr, Expr, Program, Stmt, TryStmt } from "../ast.js";
 import { wrapperConsumes } from "./wrapperMethods.js";
 import { isSyncType, syncConsumes } from "./sync.js";
 import { isSharedType, refuseSharedChange } from "./shared.js";
-import { consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
+import { forEachExpr, consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
 import { analyzeErrors } from "./errors.js";
 import { HASH } from "./nodeBuiltins.js";
 import { callSig, inferType, patternBindingType } from "./expr.js";
@@ -31,6 +31,8 @@ import { optionalRoute } from "./optionalChain.js";
 import { isSpawn } from "./threads.js";
 import { inferBorrows, readsBorrow } from "./borrows.js";
 import { factoryRecord } from "./borrowedRecords.js";
+import { heldMethod } from "./optionalWrites.js";
+import { lendsResult, printedParts, isAlias, lostAlias, markAlias, markAliasAssign, keptByFunction, mayShare, overlapping, storedBack, sourceOf, usedWhileLent } from "./mutableAliases.js";
 import { chosenPlace, lentForWriting, recordDeclarations, writeThroughCall } from "./mutableReturns.js";
 import { isValueOr } from "./valueOr.js";
 import { dotenvOptions } from "./dotenv.js";
@@ -138,6 +140,65 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         }
       });
     }
+    // `let x = xs[0]; x.n = 1;`: x borrows the element (mutableAliases.ts).
+    interface Alias { name: string; decl: LetDecl; path: string[]; loops: number; binding?: object; inLoops: Set<object>; reported?: boolean }
+    const lentParts = new Map<unknown, Alias[]>();
+    const loopStack: object[] = [];
+    const loopUses: { alias: Alias; loops: object[]; source: string; pos: number }[] = [];
+    const conflicts: { source: string; alias: Alias; pos: number }[] = [];
+    // Variables that may share a value; whether they do is known once every use is seen.
+    const candidates: { decl: LetDecl; init: Expr; local: boolean }[] = [];
+    const assigned: { decl: LetDecl; e: AssignExpr; part: boolean }[] = [];
+    const inPlace = new Set<object>();
+    const storedArrows = new Set<object>();
+    const unsure: LetDecl[] = [];
+    let assigning = false;
+    let trail: string[] = [];
+    function lend(source: { root: Expr; path: string[] }, alias: Alias): void {
+      const { root } = source;
+      const binding = root.kind === "Identifier" ? bindings.get(ctx.lookup(root.name)!) : undefined;
+      const add = (key: unknown, path: string[]): void => {
+        if (!lentParts.has(key)) lentParts.set(key, []);
+        lentParts.get(key)!.push({ ...alias, path });
+      };
+      if (root.kind === "ThisExpr") return add("this", source.path);
+      if (!binding) return;
+      // A part of a part belongs to the first value too.
+      for (const [key, list] of [...lentParts]) for (const a of [...list])
+        if (a.binding === binding) add(key, a.path.at(-1) === "[]" ? a.path : [...a.path, ...source.path]);
+      add(binding, source.path);
+    }
+    function noteUse(key: unknown, source: string, path: string[], pos: number): void {
+      for (const alias of lentParts.get(key) ?? []) {
+        if (!overlapping(alias.path, path)) continue;
+        const loops = loopStack.slice(alias.loops);
+        if (loops.length) loopUses.push({ alias, loops, source, pos });
+        uses.push(live => { if (alias.binding && live.has(alias.binding)) conflicts.push({ source, alias, pos }); });
+      }
+    }
+    // println! borrows all its arguments at once: a number read through an alias is copied first.
+    function holdPrinted(args: Expr[]): void {
+      if (!lentParts.size) return;
+      const parts = args.flatMap(printedParts);
+      const bound = (part: Expr): Set<unknown> => {
+        const found = new Set<unknown>();
+        forEachExpr([{ kind: "ExprStmt", expr: part, pos: part.pos }], x => {
+          if (x.kind === "ThisExpr") found.add("this");
+          const v = x.kind === "Identifier" && ctx.lookup(x.name);
+          if (v && bindings.has(v)) found.add(bindings.get(v));
+        });
+        return found;
+      };
+      const names = parts.map(bound);
+      parts.forEach((part, i) => {
+        for (const [key, list] of lentParts) for (const a of list) {
+          if (!a.binding || !names[i]!.has(a.binding) || !names.slice(i + 1).some(later => later.has(key))) continue;
+          if (isCopy(inferType(part, ctx))) ctx.copiedFirst.add(part);
+          // The result of a call is a new value, unless the function lends it.
+          else if (part.kind !== "CallExpr" || lendsResult(part, ctx)) uses.push(live => live.add(a.binding!));
+        }
+      });
+    }
     let armDepth = 0;
     let callbackDepth = 0;
     const spawnStack: { depth: number; crossing: Set<string> }[] = [];
@@ -187,6 +248,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         return visit(decided, mode);
       }
       if (mode === "mut") ctx.writes.add(e);
+      const path = trail;
+      trail = [];
       if (checking && (mode === "mut" || e.kind === "AssignExpr"))
         fail("a contract cannot modify a value", e.pos);
       switch (e.kind) {
@@ -215,7 +278,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           ctx.popScope();
           break;
         }
-        case "TemplateExpr": e.spans.forEach(span => visit(span.expr)); break;
+        case "TemplateExpr":
+          e.spans.forEach(span => visit(span.expr));
+          holdPrinted([e]);
+          break;
         case "Identifier": {
           const v = ctx.lookup(e.name);
           // A function used as a value: its errors would come from a callback.
@@ -225,6 +291,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const b = v && bindings.get(v);
           if (!b) return;
           markRead(b.decl, false);
+          if (mode === "mut" && !assigning) inPlace.add(b.decl);
+          noteUse(b, e.name, path, e.pos);
+          if (isAlias(b.decl) && closures.some(c => b.depth < c.depth && storedArrows.has(c.arrow))) keptByFunction(e.name, e.pos);
+          if (isAlias(b.decl)) for (const list of lentParts.values()) for (const a of list)
+            if (a.binding === b) loopStack.slice(a.loops).forEach(l => a.inLoops.add(l));
           // Values defined before a loop must survive the next iteration.
           if (depth > b.depth) ctx.reused.add(e);
           if (closures.some(c => b.depth < c.depth) || spawnStack.length) captured.add(b.decl);
@@ -268,6 +339,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         }
         case "ThisExpr":
+          noteUse("this", "this", path, e.pos);
           if (mode === "mut" && sig && "receiver" in sig && sig.receiver === "ref") {
             sig.receiver = "mut";
             changed = true;
@@ -277,6 +349,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (mode === "mut") refuseSharedChange(e, ctx);
           readsBorrow(e.object, e, ctx);
           if (isNonNull(e.object)) ctx.readInPlace.add(e.object);
+          trail = [e.property, ...path];
           visit(e.object, mode === "mut" ? "mut" : "ref");
           break;
         case "IndexExpr":
@@ -301,7 +374,25 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         }
         case "AssignExpr":
+          if (e.target.kind === "Identifier" && e.op === "=") {
+            const b = bindings.get(ctx.lookup(e.target.name)!), decl = b?.decl as LetDecl | undefined;
+            if (b && decl?.kind === "LetDecl") {
+              const source = sourceOf(e.value, ctx);
+              ctx.reassigned.add(decl);
+              if (source || isAlias(decl)) assigned.push({ decl, e, part: !!source });
+              if (source && isAlias(decl)) {
+                markAliasAssign(e);
+                visit(e.value, "mut");
+                // The borrow of the previous value ends here.
+                uses.push(live => { live.delete(b); });
+                lend(source, { name: decl.name, decl, path: source.path, loops: loopStack.length, binding: b, inLoops: new Set() });
+                break;
+              }
+            }
+          }
+          assigning = e.target.kind === "Identifier";
           visit(e.target, "mut");
+          assigning = false;
           visit(e.value, e.op === "=" ? "owned" : "ref");
           break;
         case "ConditionalExpr":
@@ -395,13 +486,13 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             else {
               const staticOwner = object.kind === "Identifier" && !ctx.lookup(object.name) && ctx.types.has(object.name) ? object.name : undefined;
               const owner = object.kind === "ThisExpr" ? ctx.currentClass : ctx.types.get(staticOwner ?? recvTy.name);
-              const method = owner?.methods.get(property);
+              const method = owner?.methods.get(property) ?? heldMethod(recvTy, property, ctx);
               if (method) failing = ["method", method];
             }
             // res.status(...), res.json(...) in a middleware: the reply of the request, a &mut ExpressResponse.
             // `p.add(x)` after `p !== undefined`: a method of the class that p holds, not Set.add.
-            const held = recvTy.name === "Option" ? ctx.types.get(recvTy.args[0]!.name)?.methods.get(property) : undefined;
-            const mut = (hasMutableNext(recvTy, ctx) && readsIterator(recvTy, property, ctx)) || (fn && "receiver" in fn ? fn.receiver === "mut" : (mutators.has(property) && (!held || held.receiver === "mut") && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
+            const held = heldMethod(recvTy, property, ctx);
+            const mut = (hasMutableNext(recvTy, ctx) && readsIterator(recvTy, property, ctx)) || (fn && "receiver" in fn ? fn.receiver === "mut" : held?.receiver === "mut" || (mutators.has(property) && !held && recvTy.name !== "Mutex" && !isSyncType(recvTy) && !isSharedType(recvTy)) ||
               (isResponse(recvTy) && RESPONSE_METHODS.has(property)) || dateSetter(recvTy, property) ||
               (recvTy.name === "RustTsArena" && (property === "alloc" || property === "reset")) ||
               (recvTy === DATA_VIEW && property.startsWith("set"))) || (mode === "mut" && chosenPlace(e, ctx));
@@ -460,7 +551,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(a, passing);
             storing = undefined;
             // A shared reference remains live through evaluation of sibling arguments.
-            if (passing === "ref") {
+            if (passing === "ref" || (passing === "mut" && lentParts.size)) {
               let base = a;
               while (base.kind === "MemberExpr") base = base.object;
               const v = base.kind === "Identifier" && ctx.lookup(base.name);
@@ -468,6 +559,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               if (b) held.push(b);
             }
           });
+          if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && e.callee.object.kind === "Identifier" && e.callee.object.name === "console") holdPrinted(e.args);
           if (held.length) uses.push(live => held.forEach(b => live.add(b)));
           // Inspect liveness after the call, before adding temporary argument borrows.
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && fn) {
@@ -553,6 +645,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(s.iterable, forwards ? "mut" : s.await ? "owned" : iteratorMode(s.iterable, ctx));
           }
           depth++;
+          loopStack.push(s);
           branches([() => {
             if (s.kind === "ForOfStmt") vars.forEach(([name, t, decl]) => bind(name, t, decl));
             else if (s.test) visit(s.test);
@@ -563,6 +656,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               if (s.kind === "LoopStmt" && s.update) visit(s.update);
             });
           }, () => {}]);
+          loopStack.pop();
           depth--;
           ctx.popScope();
           // Elements modified in place: the collection is borrowed mutably.
@@ -587,7 +681,13 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (s.init?.kind === "ObjectExpr" && s.type?.kind === "TypeRef" && !s.mutable) literalOf.set(s.init, s.type.name);
           const outer = result;
           result = s.mutable ? undefined : s;
-          if (s.init) visit(s.init, place ? "ref" : "owned");
+          if (s.init?.kind === "ArrowExpr") storedArrows.add(s.init);
+          const source = s.init && !s.pattern && s.mutable && !s.using ? sourceOf(s.init, ctx) : undefined;
+          const alias: Alias | undefined = source && isAlias(s) ? { name: s.name, decl: s, path: source.path, loops: loopStack.length, inLoops: new Set() } : undefined;
+          if (source) candidates.push({ decl: s, init: s.init!, local: source.root === s.init && s.init!.kind === "Identifier" && !bindings.get(ctx.lookup(s.init!.name)!)?.param });
+          else if (s.init && s.mutable && !s.pattern && mayShare(s.init, ctx)) unsure.push(s);
+          if (s.init) visit(s.init, alias ? "mut" : place ? "ref" : "owned");
+          if (alias) uses.push(live => { if (alias.binding) live.delete(alias.binding); });
           result = outer;
           let t = bytes ? DATA_VIEW : s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
           if (s.type && s.init && hasMutableNext(t, ctx)) {
@@ -596,6 +696,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           if (s.pattern) patternTypes(s.pattern, t, ctx).forEach(([b, bt]) => bind(b.name, bt, b));
           else bind(s.name, t, s);
+          if (alias && source) {
+            alias.binding = bindings.get(ctx.lookup(s.name)!);
+            lend(source, alias);
+          }
           break;
         }
         case "ThrowStmt":
@@ -705,6 +809,19 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     each(body);
     const live = new Set(liveOnExit);
     for (const use of uses.reverse()) use(live);
+    for (const { decl, init, local } of candidates) {
+      if (!inPlace.has(decl) || isAlias(decl) || storedBack(decl, ctx) || (local && !ctx.reused.has(init))) continue;
+      if (suspends) lostAlias(decl.name, decl.pos);
+      markAlias(decl);
+      changed = true;
+    }
+    for (const decl of unsure) if (inPlace.has(decl) && !storedBack(decl, ctx)) lostAlias(decl.name, decl.pos);
+    for (const { decl, e, part } of assigned) {
+      if (!inPlace.has(decl) || (isAlias(decl) ? part : e.value.kind === "Identifier" && !ctx.reused.has(e.value))) continue;
+      lostAlias(decl.name, e.pos);
+    }
+    for (const { alias, loops, source, pos } of loopUses) if (loops.some(l => alias.inLoops.has(l))) conflicts.push({ source, alias, pos });
+    if (conflicts[0]) usedWhileLent(conflicts[0].source, conflicts[0].alias.name, conflicts[0].pos);
     ctx.popScope();
     ctx.currentClass = undefined;
     leaveGenerics(typeParams, ctx);

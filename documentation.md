@@ -619,7 +619,17 @@ A change made through a returned value reaches the original, as in JavaScript. r
 | `task.spend(5).spend(10);` with `return this` | `fn spend(&mut self, ...) -> &mut Self` |
 | `week.get("mon")!.push(45);` | `week.get_mut("mon").expect(...).push(45);` |
 
-The value must be declared with `let`. When Rust cannot lend the result (a local copy, a mix of new values and elements, a method of an interface), the change is refused with a message. `let x = last(tasks);` is still a copy. See [writtenReturns.ts](examples/writtenReturns.ts).
+The value must be declared with `let`. When Rust cannot lend the result (a local copy, a mix of new values and elements, a method of an interface), the change is refused with a message. See [writtenReturns.ts](examples/writtenReturns.ts).
+
+A variable that holds a part of another value, and changes it, borrows that part:
+
+| TypeScript | Rust |
+|---|---|
+| `let first = tasks[0]; first.minutes = 5;` | `let first = &mut tasks[0];` |
+| `first = tasks[1];` | `first = &mut tasks[1];` |
+| `let found = tasks.find(f); if (found) { found.minutes += 10; }` | `if let Some(found) = found.as_deref_mut() { ... }` |
+
+Compilation stops with a message when `tasks` is used while `first` is still needed, when a stored function uses `first`, and when the value may or may not be shared (`ok ? tasks[0] : new Task()`). A value that is stored again (`groups.set(k, list)`) stays a copy. One case still differs from JavaScript: after `const x = tasks[0]; tasks[0].minutes = 9;`, `x` shows the old value. See [changedElements.ts](examples/changedElements.ts).
 
 ## 6. Arrays and collections
 

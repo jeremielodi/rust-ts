@@ -7,6 +7,8 @@ import { ownsDestructor, emitDrop, refuseDisposableClone, refuseUsingMove } from
 import { emitSubarrayCall, mutableSlice, textView } from "./views.js";
 import { borrowedCallCode, borrowedFieldRead, borrowedFieldValue } from "./borrows.js";
 import { lentSlice } from "./lentSlices.js";
+import { heldCall, heldField, heldMethod } from "./optionalWrites.js";
+import { emitAliasAssign } from "./mutableAliases.js";
 import { chosenPlace, emitChosen, lendsForWriting, ownedChain } from "./mutableReturns.js";
 import { emitNonNull, isNonNull, nonNullValue } from "./nonNull.js";
 import { emitAssignCall } from "./assignOperators.js";
@@ -372,7 +374,7 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   if (member) return member.info.members.has(member.member) ? enumTy(member.owner) : UNKNOWN;
   const narrowed = narrowedFieldInfo(e, ctx);
   if (narrowed) return narrowed.ty;
-  const objTy = e.nonNull ? nonNullType(e, ctx) : inferType(e.object, ctx);
+  const objTy = isPresent(e, ctx) ? nonNullType(e, ctx) : inferType(e.object, ctx);
   const shared = sharedMemberType(e, objTy);
   if (shared) return shared;
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
@@ -391,6 +393,8 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   if (collection) return collection;
   return fieldType(objTy, e.property, ctx);
 }
+
+const isPresent = (e: MemberExpr, ctx: Ctx): boolean => !!e.nonNull || heldField(inferType(e.object, ctx), e.property, ctx);
 
 /** `x!.field`: the type of the optional object once set. */
 function nonNullType(e: MemberExpr, ctx: Ctx): Ty {
@@ -514,7 +518,8 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
       fmt += `{${v.rustName}${spec}}`;
     } else {
       fmt += `{${spec}}`;
-      const code = shown ? shown.code : emitExpr(part.expr, ctx);
+      const read = shown ? shown.code : emitExpr(part.expr, ctx);
+      const code = ctx.copiedFirst.has(part.expr) ? `{ ${read} }` : read;
       if (part.comments || part.after) {
         const lines: string[] = [];
         applyComments(lines, part.comments);
@@ -1176,10 +1181,11 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   if (e.object.kind === "Identifier" && !ctx.lookup(e.object.name) && ctx.types.has(e.object.name)) {
     fail(`\`${e.object.name}.${e.property}\`: static fields are not supported`, e.pos, "use a `static` method");
   }
-  const objTy = e.nonNull ? nonNullType(e, ctx) : inferType(e.object, ctx);
+  const nonNull = isPresent(e, ctx);
+  const objTy = nonNull ? nonNullType(e, ctx) : inferType(e.object, ctx);
   // req.user!.id: TypeError in Node when the value is not set.
   const missing = `.expect("TypeError: Cannot read properties of undefined (reading '${e.property}')")`;
-  const obj = e.nonNull && ctx.writes.has(e) && chosenPlace(e.object, ctx) ? emitChosen(e.object, ctx) + missing : e.nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` + missing : wrap(e.object, ctx, ATOM);
+  const obj = nonNull && ctx.writes.has(e) && chosenPlace(e.object, ctx) ? emitChosen(e.object, ctx) + missing : nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` + missing : wrap(e.object, ctx, ATOM);
   if (objTy.name === processSig.ret.name) {
     if (ctx.writes.has(e)) fail("process output fields are read-only", e.pos);
     processField(e.property, e.pos);
@@ -1394,6 +1400,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
       return { params: [], ret: ty("Vec", result) };
     }
   }
+  if (heldMethod(recvTy, c.property, ctx)) return methodSig(recvTy.args[0]!, c.property, ctx);
   const combinator = recvTy.name === "Option" || recvTy.name === "Result" ? wrapperMethodType(e, c, recvTy, ctx) : undefined;
   if (combinator) return { params: [], ret: combinator };
   const wrapper = WRAPPER_METHODS[c.property];
@@ -1427,7 +1434,7 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
     const a = args[i];
     if (!a || (a.kind === "Identifier" && a.name === "undefined" && !ctx.lookup(a.name))) {
       if (!p.input && (!a || p.ty.name !== "Option")) fail("missing required argument " + p.name, a?.pos ?? pos);
-      return omittedArgument(p);
+      return (p.mode === "mut" ? "&mut " : "") + omittedArgument(p);
     }
     if (p.input) {
       const actual = inferType(a, ctx);
@@ -2013,6 +2020,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     }
   }
 
+  const held = heldCall(e, c, objTy, ctx, call => emitCall(call, ctx, expected));
+  if (held) return held;
   if (objTy.name === "Option" || objTy.name === "Result") return emitWrapperMethod(e, c, objTy, recv, ctx, expected);
   if (c.property === "try") {
     fail("`.try()` applies to an `Option` or `Result` value", c.pos, isKnown(objTy) ? `here the value has type \`${renderType(objTy)}\`` : undefined);
@@ -2477,6 +2486,8 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
 export const emitAssign = (e: AssignExpr, ctx: Ctx): string => appendBeforeWrite(e, ctx, assign => emitAssignment(assign, ctx));
 
 function emitAssignment(e: AssignExpr, ctx: Ctx): string {
+  const alias = emitAliasAssign(e, ctx);
+  if (alias) return alias;
   const env = emitEnvWrite(e, ctx) ?? emitRecordWrite(e, ctx);
   if (env) return env;
   const next = outerTarget(e, ctx, (value, expected) => emitOwned(value, ctx, expected));

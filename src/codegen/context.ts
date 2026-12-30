@@ -265,6 +265,10 @@ export class Ctx {
   lastCallInputs = new WeakSet<Expr>();
   /** Texts stored in one kind of record, and not changed, moved or captured elsewhere (borrowedRecords.ts). */
   recordInputs = new WeakMap<Expr, string>();
+  /** Variables that receive another value after their declaration. */
+  readonly reassigned = new WeakSet<object>();
+  /** Printed numbers read through a borrow that ends before the next argument: `{ x.n }` (mutableAliases.ts). */
+  readonly copiedFirst = new WeakSet<object>();
   /** Calls whose result is read or changed where it stands: `b.add(1).n` (mutableReturns.ts). */
   readonly readInPlace = new WeakSet<Expr>();
   /** The Rust module of an imported file or a namespace. */

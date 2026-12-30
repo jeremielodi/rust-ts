@@ -14,6 +14,7 @@ import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
 import { binding, narrowed, noneTest, presentValue, writes, type OptionNarrowing } from "./optional.js";
 import { openFields } from "./narrowing.js";
 import { isCopy, isFloat, isInt, isKnown, isString, renderType, type Ty } from "./types.js";
+import { changesValue, writableBinding } from "./optionalWrites.js";
 
 /** The value type of an optional operand. */
 function optionInner(e: Expr, ctx: Ctx): Ty | undefined {
@@ -196,10 +197,7 @@ function operands(rest: Expr[], op: "&&" | "||", ctx: Ctx): string[] {
 }
 
 /** A variable narrowed by a truthy test, with the tests that follow it in the `&&` chain. */
-interface Narrowing {
-  name: string;
-  v: VarInfo;
-  inner: Ty;
+interface Narrowing extends OptionNarrowing {
   rest: Expr[];
   /** Tested as JavaScript does (`if (x)`), not only for presence (`if (x !== undefined && ...)`). */
   truthy: boolean;
@@ -214,7 +212,9 @@ function narrowing(test: Expr, body: Stmt[], ctx: Ctx): Narrowing | undefined {
   const p0 = first && presence(first, "&&");
   if (!p0) return undefined;
   const n = narrowed({ subject: p0.subject }, ctx);
-  if (!n || (p0.truthy && n.inner.name === "bool") || writes(n.name, body, ctx)) return undefined;
+  if (!n || (p0.truthy && n.inner.name === "bool")) return undefined;
+  n.inPlace = changesValue(n.name, n.v, n.inner, body, ctx);
+  if (!n.inPlace && writes(n.name, body, ctx)) return undefined;
   let read = false;
   forEachExpr(body, e => { if (e.kind === "Identifier" && e.name === n.name) read = true; });
   return read ? { ...n, rest, truthy: p0.truthy } : undefined;
@@ -240,9 +240,9 @@ function presentHead(n: Narrowing, ctx: Ctx): { head: string; declare: () => voi
   // A copy, a `&str`, or a reference to the value: `&x` alone, `x.as_ref()` before `.filter`.
   // The copy of a field is filtered by reference.
   const cloned = !!n.v.place?.clone;
-  const source = plain || cloned || isCopy(n.inner) || isString(n.inner) ? b.source : presentValue(n.v, n.inner);
-  const seen: VarInfo = cloned ? { ...b.info, mode: "ref" } : b.info;
-  const code = plain ? "" : filter(n, seen, ctx, () => operands(n.rest, "&&", ctx), !cloned);
+  const source = n.inPlace ? writableBinding(n.v, n.inner, !plain).source : plain || cloned || isCopy(n.inner) || isString(n.inner) ? b.source : presentValue(n.v, n.inner);
+  const seen: VarInfo = cloned || n.inPlace ? { ...b.info, mode: "ref" } : b.info;
+  const code = plain ? "" : filter(n, seen, ctx, () => operands(n.rest, "&&", ctx), !cloned && !n.inPlace);
   return { head: `let Some(${name}) = ${source}${code}`, declare: () => ctx.declare(n.name, b.info) };
 }
 
@@ -290,7 +290,8 @@ function several(test: Expr, op: "&&" | "||", body: Stmt[], ctx: Ctx): (OptionNa
     const p = presence(part, op);
     const n = p && narrowed({ subject: p.subject }, ctx);
     if (!p || !n || (p.truthy && n.inner.name === "bool") || found.some(f => f.name === n.name)) return undefined;
-    if (writes(n.name, body, ctx) || (n.v.decl && op === "||" && ctx.mutated.has(n.v.decl))) return undefined;
+    n.inPlace = op === "&&" && changesValue(n.name, n.v, n.inner, body, ctx);
+    if ((!n.inPlace && writes(n.name, body, ctx)) || (n.v.decl && op === "||" && ctx.mutated.has(n.v.decl))) return undefined;
     let read = false;
     forEachExpr(body, e => { if (e.kind === "Identifier" && e.name === n.name) read = true; });
     if (read) used++;

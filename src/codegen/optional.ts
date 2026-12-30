@@ -6,6 +6,7 @@
 import type { BinaryExpr, Expr, IfStmt, Stmt } from "../ast.js";
 import { fail, forEachExpr, type Ctx, type VarInfo } from "./context.js";
 import { isCopy, isKnown, isString, type Ty } from "./types.js";
+import { changesValue, writableBinding } from "./optionalWrites.js";
 
 /** `undefined` (None after the parser), outside a call argument; `undefined` in an argument. */
 export function isNone(e: Expr, ctx: Ctx): boolean {
@@ -60,6 +61,8 @@ export interface OptionNarrowing {
   name: string;
   v: VarInfo;
   inner: Ty;
+  /** The branch changes the value in place (optionalWrites.ts). */
+  inPlace?: boolean;
 }
 
 export function narrowed(test: { subject: Expr } | undefined, ctx: Ctx): OptionNarrowing | undefined {
@@ -82,6 +85,7 @@ export function writes(name: string, stmts: Stmt[], ctx: Ctx): boolean {
  * otherwise. `declare` gives the narrowed variable its value type in the branch.
  */
 export function binding(n: OptionNarrowing, owned: boolean): { source: string; info: VarInfo } {
+  if (n.inPlace) return writableBinding(n.v, n.inner);
   const name = n.v.rustName;
   const place = n.v.place;
   if (place) {
@@ -108,7 +112,9 @@ export function presentBranch(s: IfStmt, ctx: Ctx): { head: string; declare: () 
   const test = noneTest(s.test);
   if (!test?.present) return undefined;
   const n = narrowed(test, ctx);
-  if (!n || writes(n.name, [s.then], ctx)) return undefined;
+  if (!n) return undefined;
+  n.inPlace = changesValue(n.name, n.v, n.inner, [s.then], ctx);
+  if (!n.inPlace && writes(n.name, [s.then], ctx)) return undefined;
   const b = binding(n, false);
   return { head: `let Some(${b.info.rustName}) = ${b.source}`, declare: () => ctx.declare(n.name, b.info) };
 }
