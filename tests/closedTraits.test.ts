@@ -84,11 +84,8 @@ describe("values of an interface with a generic method", () => {
   it.each([
     ["function keep<S extends Store>(list: Store[], s: S): void { list.push(s); }",
       "a value of type S cannot be stored as Store: Store has a generic method, and its classes must be known"],
-    ["class C<T> implements Store { v: T; constructor(v: T) { this.v = v; } name(): string { return \"c\"; } read<U>(key: string, parse: (text: string) => U): U { return parse(key); } }\nconst s: Store = new C<int>(1);",
-      "a value of type C<i32> cannot be stored as Store: Store has a generic method, and its classes must be known"],
     ["class C { x: int = 1; }\nconst s: Store = new C();", "C does not implement Store"],
     ["function same(s: Store): Store { return s; }\nconst m: Store = same(new Memory());\nfunction lent(s: Store): Store[] { console.log(s.name()); return [s, s]; }", "cannot copy a trait object"],
-    ["interface Repo<T> { all<U>(f: (x: T) => U): U[]; }\nfunction g(r: Repo<int>): int { return 1; }", "Repo has a generic method: it cannot be the type of a value"],
   ])("%s", (source, message) => {
     expect(compileError(STORE + source).message).toBe(message);
   });

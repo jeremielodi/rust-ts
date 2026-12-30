@@ -174,9 +174,10 @@ export interface ModuleFile {
 /**
  * `modulePath` puts each imported module in its own file, at the path it returns relative
  * to the entry (`#[path = "http/users.rs"] mod users;`); without it, the modules are inline.
+ * `enumsApart` keeps the enums of closedTraits.ts out of the modules, which other programs share.
  */
 export function compileModules(source: string, file: string, program: Program, entryTestsOnly = false,
-  modulePath?: (source: string) => string) {
+  modulePath?: (source: string) => string, enumsApart = false) {
   const moduleFiles: ModuleFile[] = [];
   // Scope Oxc's filesystem cache to one compilation so edits to manifests are visible.
   const resolver = new ResolverFactory({
@@ -512,7 +513,7 @@ export function compileModules(source: string, file: string, program: Program, e
     unit.ctx.captureTimerStores = true;
     timerWork = (unit === root ? "" : unit.name + "::") + "rust_ts_local_stores(" + timerWork + ")";
   }
-  nameClosedTraits(emission);
+  nameClosedTraits(emission, enumsApart);
   const modules: string[] = [];
   let rust = "";
   // Dependencies precede their users. All modules must agree on collection
@@ -545,10 +546,12 @@ export function compileModules(source: string, file: string, program: Program, e
       }
     } else rust = code;
   }
-  const written = writeClosedTraits([rust, ...modules, ...moduleFiles.map(m => m.code)], emission);
+  const written = writeClosedTraits([rust, ...modules, ...moduleFiles.map(m => m.code)], emission,
+    ["", ...emission.filter(unit => unit !== root).map(unit => unit.name), ...moduleFiles.map(m => m.name)]);
   rust = written[0]!;
   modules.splice(0, modules.length, ...written.slice(1, 1 + modules.length));
   moduleFiles.forEach((m, i) => { m.code = written[1 + modules.length + i]!; });
+  modules.push(...written.slice(1 + modules.length + moduleFiles.length));
   if (timerWork !== "work") modules.push(captureFunction("rust_ts_capture_stores", timerWork));
   if (startup) modules.push(`fn ${startup}() {
     static INIT: std::sync::Once = std::sync::Once::new();

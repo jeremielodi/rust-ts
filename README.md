@@ -3569,9 +3569,18 @@ function describe(store: Store): string { // → store: &impl Store
 
 Un champ, un résultat ou une valeur rangée dans un tableau a le type `AnyStore`. L’enum est écrit dans le module de l’interface, même si les classes viennent d’autres fichiers. Les autres interfaces gardent `Box<dyn Shape>`.
 
-Deux limites : l’interface ne peut pas avoir elle-même de paramètre de type (`Repo<T>`), et une classe générique ne peut pas être rangée dans l’enum. Le compilateur te le signale.
+Une interface générique a un enum par type utilisé, et une classe générique peut y être rangée :
 
-Lance [anyStore.ts](examples/anyStore.ts) avec `rust-ts run examples/anyStore.ts`.
+```typescript
+const users: Repo<User> = new Memory<User>();                   // → AnyRepoUser::MemoryUser(..)
+const numbers: Repo<int>[] = [new Memory<int>(), new Total()];  // → vec![AnyRepoI32::MemoryI32(..), AnyRepoI32::Total(..)]
+```
+
+Si deux programmes d’un dossier partagent le module de l’interface et n’utilisent pas les mêmes classes, chacun écrit son enum dans son propre fichier (`mod any_store`).
+
+Une limite : tu ne peux pas ranger un `Repo<T>` là où `T` est inconnu, par exemple dans un champ d’une classe `Service<T>`. Donne le type (`Repo<int>`) ou ajoute un paramètre `S extends Repo<T>`. Le compilateur te le signale.
+
+Lance [anyStore.ts](examples/anyStore.ts) avec `rust-ts run examples/anyStore.ts`, et [anyRepo.ts](examples/anyRepo.ts) pour les interfaces génériques.
 
 ### Chercher et modifier dans un tableau
 

@@ -6,6 +6,7 @@ import { checkTypeBounds } from "./boundArgs.js";
 import { isKindTy, renderApply, resolveKind } from "./kinds.js";
 import { resolveFixed, resolveSize } from "./constGenerics.js";
 import { resolveReturnType } from "./projections.js";
+import { closedName } from "./closedNames.js";
 import { satisfies } from "./closedTraits.js";
 import { lentType } from "./lending.js";
 import { isSyncName, renderSyncType, resolveSyncType } from "./syncTypes.js";
@@ -28,6 +29,8 @@ export interface Ty {
   trait?: boolean;
   /** The enum that holds any class of the interface, `AnyStore`: it has no `dyn` version (closedTraits.ts). */
   closed?: string;
+  /** An argument of a callback that a generic interface declares with its type parameter: `&i32`, `&String`. */
+  lentArg?: boolean;
   /** A Vec of a fixed length, `[T; N]`: a number or a parameter (constGenerics.ts). */
   size?: Ty;
   /** The hidden type of a function result, `impl Shape` (implTrait.ts). */
@@ -391,14 +394,14 @@ export function renderType(t: Ty, uses?: Set<string>): string {
   if (t.name === "$Ptr" || t.name === "$MutPtr")
     return (t.name === "$Ptr" ? "*const " : "*mut ") + renderType(t.args[0]!, uses);
   if (t.name === "Fn") {
-    const args = t.args.slice(0, -1).map(a => isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : "&" + renderType(a, uses));
+    const args = t.args.slice(0, -1).map(a => a.lentArg ? "&" + renderType(a, uses) : isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : "&" + renderType(a, uses));
     return "impl Fn(" + args.join(", ") + ") -> " + renderType(t.args.at(-1)!, uses);
   }
   const applied = renderApply(t, uses);
   if (applied) return applied;
   if (t.size) return `[${renderType(t.args[0]!, uses)}; ${t.size.name}]`;
   if (t.impl) return "impl " + traitPath(t, uses);
-  if (t.closed) return t.closed;
+  if (t.closed) return closedName(t);
   if (t.trait) return "Box<dyn " + traitPath(t, uses) + ">";
   if (t.name === "Tuple") return `(${t.args.map(a => renderType(a, uses)).join(", ")}${t.args.length === 1 ? "," : ""})`;
   const sync = renderSyncType(t, uses) ?? renderSharedType(t, uses);

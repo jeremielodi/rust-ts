@@ -309,6 +309,8 @@ export class Ctx {
   readonly uses = new Set<string>();
   /** `use` lines added only if the generated code names their item (the types of the Express request). */
   readonly lazyUses = new Map<string, string>();
+  /** The enums of the generic interfaces of other modules, with their module (closedTraits.ts). */
+  readonly closedImports = new Map<string, string>();
   private scopes: Map<string, VarInfo>[] = [];
 
   /** Class whose method is being generated (for `this`). */

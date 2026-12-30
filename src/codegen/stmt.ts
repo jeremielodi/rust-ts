@@ -71,7 +71,7 @@ import { readPattern, unusedPattern } from "./patterns.js";
 import { discoverLending, emitLentLet, emitLentReturn, lentLet, lentLoop, lentReturnType, lentType } from "./lending.js";
 import { checkKinds, declareKinds, emitKind, isKindTy, kindArgument, kindBinding } from "./kinds.js";
 import { indexedIterator } from "./arrayCopies.js";
-import { closedMethod, discoverClosedTraits, markClosedTrait, writeClosedTraits } from "./closedTraits.js";
+import { closedMethod, closedUses, discoverClosedTraits, markClosedTrait, writeClosedTraits } from "./closedTraits.js";
 import { refuseGenericObjects } from "./genericMethods.js";
 import { operatorClauses } from "./operatorBounds.js";
 import { namesProjection, projectionClauses } from "./projections.js";
@@ -239,6 +239,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   if (named.includes("memmap2::Mmap")) ctx.features.add("mmap");
   if (/\bRustTsProcessOutput\b/.test(named)) ctx.uses.add(processOutput);
   for (const [name, line] of ctx.lazyUses) if (new RegExp(`\\b${name}\\b`).test(named)) ctx.uses.add(line);
+  for (const line of closedUses(named, ctx)) ctx.uses.add(line);
   const uses = [...ctx.uses].sort();
   const parts = [header.join("\n") + (uses.length ? "\n\n" + uses.join("\n") : "")];
   for (const item of items) parts.push(item.join("\n"));

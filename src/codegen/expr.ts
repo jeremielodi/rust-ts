@@ -1439,9 +1439,12 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
       }
       if (a.kind === "ArrowExpr") return emitClosure(a, ctx, p.ty, p.genericFn);
       const actual = inferType(a, ctx);
-      if (renderType(actual) !== renderType(p.ty)) fail("incompatible callback signature", a.pos);
+      const plain = (t: Ty): string => renderType({ ...t, args: t.args.map(x => x.lentArg ? { ...x, lentArg: false } : x) });
+      if (plain(actual) !== plain(p.ty)) fail("incompatible callback signature", a.pos);
+      const lends = (t: Ty, declared: Ty | undefined, i: number): boolean => !!t.args[i]!.lentArg ||
+        (!!declared && (isCopy(declared.args[i]!) !== isCopy(t.args[i]!) || isString(declared.args[i]!) !== isString(t.args[i]!)));
       // A function that takes an i32, where the callback receives a `&A`.
-      if (p.genericFn?.args.slice(0, -1).some((t, i) => isCopy(t) !== isCopy(p.ty.args[i]!) || isString(t) !== isString(p.ty.args[i]!))) {
+      if (p.ty.args.slice(0, -1).some((_, i) => lends(p.ty, p.genericFn, i) !== lends(actual, undefined, i))) {
         const params = p.ty.args.slice(0, -1).map((_, i) => ({ name: "arg" + i, type: undefined, pos: a.pos }));
         const args = params.map(({ name, pos }): Expr => ({ kind: "Identifier", name, pos }));
         return emitClosure({ kind: "ArrowExpr", pos: a.pos, params, returnType: undefined, body: { kind: "CallExpr", callee: a, args, pos: a.pos } }, ctx, p.ty, p.genericFn);
@@ -2120,7 +2123,7 @@ export function emitStringOperation(e: CallExpr, method: string, recv: string, c
 export function closureSig(t: Ty): FnSig | undefined {
   if (t.name !== "Fn") return;
   return { ret: t.args.at(-1)!, params: t.args.slice(0, -1).map((ty, i) =>
-    ({ name: "arg" + i, ty, mode: isCopy(ty) ? undefined : "ref", ...(ty.closed && { exact: true }) })) };
+    ({ name: "arg" + i, ty, mode: isCopy(ty) && !ty.lentArg ? undefined : "ref", ...(ty.lentArg && { genericRef: true }), ...(ty.closed && { exact: true }) })) };
 }
 
 /** `declared`: the callback type of a generic function, before its type parameters are known. */

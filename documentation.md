@@ -1145,7 +1145,16 @@ Rust has no `dyn` version of an interface with a generic method (`read<T>(...)`)
 | a field, a result or a stored value of type `Store` | `AnyStore` |
 | a parameter that is only read or modified, `s: Store` | `s: &impl Store` or `s: &mut impl Store` |
 
-The interface and the classes stored in it cannot have type parameters.
+A generic interface has one enum per instance, and generic classes can be stored in it ([anyRepo.ts](examples/anyRepo.ts)):
+
+| TypeScript | Rust |
+|---|---|
+| `const users: Repo<User> = new Memory<User>()` | `let users: AnyRepoUser = AnyRepoUser::MemoryUser(Memory::<User>::new())` |
+| `const numbers: Repo<int>[] = [new Memory<int>(), new Total()]` | `vec![AnyRepoI32::MemoryI32(Memory::<i32>::new()), AnyRepoI32::Total(Total::new())]` |
+
+When two programs of a folder share the module of the interface and use different classes, each program writes the enum in its own file (`mod any_store`).
+
+`Repo<T>` cannot be stored where `T` is unknown, such as a field of `Service<T>`. Give the type, or take a type parameter: `S extends Repo<T>`.
 
 ### Generics
 
@@ -3672,6 +3681,6 @@ The [roadmap](next_steps.md) follows each of these points.
 | Threads, channels | [15](#15-native-rust-integration) | [threads.ts](examples/threads.ts), [channels.ts](examples/channels.ts) |
 | Resources | [16](#16-resource-management) | [dispose.ts](examples/dispose.ts) |
 | Operators, iterators, generators | [17](#17-advanced-abstractions) | [operators.ts](examples/operators.ts), [classIterators.ts](examples/classIterators.ts), [generators.ts](examples/generators.ts), [iterables.ts](examples/iterables.ts) |
-| Traits | [17](#17-advanced-abstractions) | [defaultMethods.ts](examples/defaultMethods.ts), [anyStore.ts](examples/anyStore.ts), [blankets.ts](examples/blankets.ts), [associatedBounds.ts](examples/associatedBounds.ts), [projections.ts](examples/projections.ts), [lending.ts](examples/lending.ts), [kinds.ts](examples/kinds.ts) |
+| Traits | [17](#17-advanced-abstractions) | [defaultMethods.ts](examples/defaultMethods.ts), [anyStore.ts](examples/anyStore.ts), [anyRepo.ts](examples/anyRepo.ts), [blankets.ts](examples/blankets.ts), [associatedBounds.ts](examples/associatedBounds.ts), [projections.ts](examples/projections.ts), [lending.ts](examples/lending.ts), [kinds.ts](examples/kinds.ts) |
 | Derives, compile-time functions | [12](#12-standard-apis-and-nodejs-compatibility) | [derives.ts](examples/derives.ts), [deriveMacros.ts](examples/deriveMacros.ts), [compileTime.ts](examples/compileTime.ts) |
 | Contracts, WebAssembly | [18](#18-contracts-tests-and-webassembly) | [contracts.ts](examples/contracts.ts), [wasm.ts](examples/wasm.ts) |

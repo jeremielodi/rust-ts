@@ -1,6 +1,7 @@
 import type { Program } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { isCopy, renderType, ty, type Ty } from "./types.js";
+import { lentCallback } from "./closedTraits.js";
 import { implementedType, methodSig } from "./generics.js";
 import { unifyBlankets } from "./blankets.js";
 import { refuseUnsizedCoercion } from "./unsizedParams.js";
@@ -49,6 +50,13 @@ export function checkTraits(program: Program, ctx: Ctx): void {
             }) ||
             renderType(actual.ret) !== renderType(required.ret))
           fail("signature incompatible with " + label, pos);
+        // (item: T) => R: the callback of the class takes a `&i32` too, when T is int.
+        trait.methods.get(key)!.params.forEach((p, i) => {
+          const own = actual.params[i]!;
+          if (p.ty.name !== "Fn") return;
+          own.ty = lentCallback(own.ty, p.ty);
+          if (own.ty.args.some(a => a.lentArg)) own.genericFn = p.ty;
+        });
       }
     }
   }
