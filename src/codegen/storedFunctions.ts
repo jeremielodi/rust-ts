@@ -246,14 +246,20 @@ export function spreadCopy(e: Expr, ctx: Ctx, emit: () => string): string {
   finally { ctx.callbackState = state; }
 }
 
-function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string {
+/** `return () => { n++; return n; }`: the function that the caller receives owns its state. */
+export function returnedArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string | undefined {
+  return ctx.mutated.has(arrow) && !arrow.async ? boxArrow(arrow, expected, ctx, true) : undefined;
+}
+
+/** `returned`: an `impl Fn`, without the box, and the last use of what it captures. */
+function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): string {
   if (!!arrow.async !== !!expected.asyncFn)
     fail("stored async functions require a matching Promise<T> callback type", arrow.pos);
   if (arrow.async && ctx.mutated.has(arrow)) fail("an async stored function cannot modify captures", arrow.pos);
   let usesThis = false;
-  const returned = new Set<string>();
+  const results = new Set<string>();
   const result = (value: Expr | undefined): void => {
-    if (value?.kind === "Identifier") returned.add(value.name);
+    if (value?.kind === "Identifier") results.add(value.name);
     if (value?.kind === "ConditionalExpr") {
       result(value.then);
       result(value.else);
@@ -271,7 +277,7 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string {
   if (usesThis) fail("a stored function cannot keep `this`: the object would hold a borrow of itself", arrow.pos,
     "pass the object as an argument, or copy the field that it reads into a const first");
   const writes = ctx.writtenCaptures.get(arrow);
-  const live = ctx.keptArrows.get(arrow);
+  const live = returned ? new Set<string>() : ctx.keptArrows.get(arrow);
   const lets: string[] = [];
   const futureCaptures = arrow.async ? [] as string[] : undefined;
   ctx.pushScope();
@@ -279,6 +285,8 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string {
     const read = captures(arrow, ctx, undefined, true);
     if (ctx.mutated.has(arrow) && (!writes || [...writes].some(decl => {
       const capture = read.find(([, v]) => v.decl === decl);
+      // `function counter(n: int) { return () => { n++; return n; }; }`: a parameter of its own.
+      if (returned && capture && (decl as LetDecl).kind !== "LetDecl" && (isCopy(capture[1].ty) || isString(capture[1].ty))) return false;
       return !capture || !live || live.has(capture[0]) || (decl as LetDecl).kind !== "LetDecl" ||
         !capture[1].mutable || !!capture[1].mode || !privateState(capture[1].ty, ctx);
     }))) fail("a stored function cannot modify a variable of the program", arrow.pos,
@@ -294,7 +302,7 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string {
             "return a number, a string or a boolean, or update the state without returning it");
       }
       // Returning the same array would expose future mutations in JS but a snapshot in Rust.
-      if (v.ty.name === "Vec" && v.decl && writes?.has(v.decl) && returned.has(name))
+      if (v.ty.name === "Vec" && v.decl && writes?.has(v.decl) && results.has(name))
         fail("a stored function cannot return its mutable array directly", arrow.pos, `return ${name}.slice() for an independent copy`);
       const again = !live || live.has(name);
       const modified = !!v.decl && (ctx.reassigned.has(v.decl as LetDecl) || (ctx.mutated.has(v.decl) && !sharedValue(v.ty, ctx)));
@@ -310,7 +318,7 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string {
       if (!isCopy(v.ty) && (again || borrowed)) {
         if (containsTrait(v.ty)) fail(`\`${name}\` cannot be copied into the stored function`, arrow.pos, "use it only there, or share it with Rc");
         requireBound(v.ty, "Clone", ctx);
-        lets.push(`let ${v.rustName} = ${v.rustName}.${borrowed && isString(v.ty) ? "to_string" : "clone"}();`);
+        lets.push(`let ${v.decl && writes?.has(v.decl) ? "mut " : ""}${v.rustName} = ${v.rustName}.${borrowed && isString(v.ty) ? "to_string" : "clone"}();`);
       }
       ctx.declare(name, { rustName: v.rustName, ty: v.ty, mutable: !!v.decl && !!writes?.has(v.decl), ...(v.decl && { decl: v.decl }) });
     }
@@ -325,13 +333,14 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string {
       ctx.inAsync = before;
       ctx.callbackState = state;
     }
-    let code = `Box::new(${closure})`;
+    const box = (code: string): string => returned ? code : `Box::new(${code})`;
+    let code = box(closure);
     if (writes?.size) {
       // Keep the collection's Fn interface while each stored FnMut owns its state.
       const cell = ctx.freshName("__callback");
       const args = expected.args.slice(0, -1).map((_, i) => "arg" + i).join(", ");
       lets.push(`let ${cell} = std::cell::RefCell::new(${closure});`);
-      code = `Box::new(move |${args}| (${cell}.borrow_mut())(${args}))`;
+      code = box(`move |${args}| (${cell}.borrow_mut())(${args})`);
     }
     return lets.length ? `{\n${[...lets, code].join("\n").split("\n").map(l => l && "    " + l).join("\n")}\n}` : code;
   } finally {

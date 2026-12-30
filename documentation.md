@@ -482,6 +482,8 @@ const button = new Button(times => `${user} saved ${times}x`);
 console.log(button.onClick(2));
 ```
 
+A function can return a function that keeps its own state, in locals or in number and text parameters: `function counter(n: int): () => int { return () => { n++; return n; }; }`. An arrow function that returns an object it captured (`const read = () => base`) gives a copy in Rust, where JavaScript gives the object itself. Changing the result is refused when the program then uses `base` or calls `read` again. Write `read().slice()` for an intended copy. See [counters.ts](examples/counters.ts).
+
 An optional callback can move into a list on its last use. Both `if (f) this.fs.push(f)` and `if (f !== undefined) this.fs.push(f)` move the box out of the option. Storing the same callback twice is rejected.
 
 A stored arrow can update a mutable local holding a `Copy` value, a string, or a dynamic array of strings or `Copy` elements when no other code needs it afterwards. A `RefCell` holds the `FnMut` closure so repeated calls share its state while the field or collection still accepts `Box<dyn Fn>`. For state shared with the caller, use `Rc<RefCell<int>>`. To return an independent snapshot of a modified array, use `return xs.slice()`. Returning the captured array directly is rejected.

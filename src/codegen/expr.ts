@@ -52,6 +52,7 @@ import { narrowedField, narrowedFieldInfo, plainPattern, tagAccess, tagTest, tag
 import { checkFixed, checkSize, emitFilled, refuseResize, widens } from "./constGenerics.js";
 import { sameProjection } from "./projections.js";
 import { appendBeforeWrite, blockCalls, orderArguments, readBeforeWrite } from "./argumentOrder.js";
+import { assignIndicesFirst, callIndicesFirst } from "./indexOrder.js";
 import { outerTarget } from "./loopNarrowing.js";
 import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
 import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optional.js";
@@ -193,6 +194,13 @@ export function arrayFrom(e: CallExpr, ctx: Ctx): Expr | undefined {
 }
 
 /** `Array.from(s)` → `s.iter().cloned().collect::<Vec<_>>()`: a copy of the elements, in order. */
+/** The index of an array, as a `usize`. */
+export function indexCode(e: Expr & { kind: "IndexExpr" }, ctx: Ctx): string {
+  const t = inferType(e.index, ctx);
+  if (!isInt(t)) fail("the index must be an integer", e.index.pos);
+  return t.name === "usize" || e.index.kind === "Literal" ? emitExpr(e.index, ctx) : wrap(e.index, ctx, UNARY) + " as usize";
+}
+
 function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
   const source = iterSource(arg, ctx);
   if (!source) fail("`Array.from` expects an array, a Set, a Map or keys()/values()/entries()", pos);
@@ -678,11 +686,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       const indexed = emitIndexOperator(e, objTy, ctx);
       if (indexed) return indexed;
       if (objTy.name !== "Vec") fail("indexing is only allowed on arrays and tuples or indexable classes", e.pos);
-      const t = inferType(e.index, ctx);
-      if (!isInt(t)) fail("the index must be an integer", e.index.pos);
-      const index = t.name === "usize" || e.index.kind === "Literal"
-        ? emitExpr(e.index, ctx) : wrap(e.index, ctx, UNARY) + " as usize";
-      return wrap(e.object, ctx, ATOM) + "[" + index + "]";
+      return wrap(e.object, ctx, ATOM) + "[" + (ctx.firstIndices.get(e) ?? indexCode(e, ctx)) + "]";
     }
     case "SpreadExpr": return spreadError(e);
     case "OptionalExpr": return emitOptionalChain(e, ctx, expected);
@@ -829,7 +833,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (isRowsAccess(e, x => inferType(x, ctx))) return emitRows(e, expected, ctx);
       return emitMember(e, ctx);
     case "CallExpr":
-      return borrowedCallCode(e, readBeforeWrite(e, ctx, call => emitCall(call, ctx, expected)), ctx) + (ownedChain(e, ctx) ? ownedChainCopy(e, ctx) : "");
+      return borrowedCallCode(e, callIndicesFirst(e, ctx, () => readBeforeWrite(e, ctx, call => emitCall(call, ctx, expected))), ctx) + (ownedChain(e, ctx) ? ownedChainCopy(e, ctx) : "");
     case "NewExpr": {
       if (ctx.express && ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) {
         if (e.args.length > 1 || e.typeArgs) fail("expected new Error(message)", e.pos);
@@ -2553,7 +2557,7 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
 
 // ---------- assignments (statements) ----------
 
-export const emitAssign = (e: AssignExpr, ctx: Ctx): string => appendBeforeWrite(e, ctx, assign => emitAssignment(assign, ctx));
+export const emitAssign = (e: AssignExpr, ctx: Ctx): string => assignIndicesFirst(e, ctx, () => appendBeforeWrite(e, ctx, assign => emitAssignment(assign, ctx)));
 
 function emitAssignment(e: AssignExpr, ctx: Ctx): string {
   const alias = emitAliasAssign(e, ctx);

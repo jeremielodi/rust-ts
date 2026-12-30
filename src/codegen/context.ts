@@ -391,6 +391,10 @@ export class Ctx {
   /** Variables whose arrow function moves into an object. */
   readonly keptFunctions = new WeakSet<object>();
   readonly threadInputs = new WeakSet<object>();
+  /** Indices computed before the change of their list, with their variable (indexOrder.ts). */
+  readonly firstIndices = new Map<Expr, string>();
+  /** The result types of the arrow functions that return a part of what they captured (staleCopies.ts). */
+  readonly sharingArrows = new Set<string>();
   /** Inside a stored function that modifies an object or a list of its own (storedFunctions.ts). */
   callbackState = false;
   /** Its `const r = rows[i]`: the copy is only read, until `r` is stored or returned. */

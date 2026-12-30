@@ -6,20 +6,22 @@
 //
 // The ownership pass records what a function does in order (reads, changes, copies); `check` walks
 // this record backwards once the passing modes are known.
-import type { CallExpr, Expr } from "../ast.js";
+import type { ArrowExpr, CallExpr, Expr } from "../ast.js";
 import { isNonNull } from "../nonNull.js";
 import { fail, type Ctx, type FnSig, type TypeInfo } from "./context.js";
 import { inferType } from "./expr.js";
 import { chosenPlace, resultPlace, sharedValue } from "./mutableReturns.js";
 import { followTwins, refuseTwins, type Rules, type Twins } from "./slotCopies.js";
+import { storedCallee } from "./storedFunctions.js";
 import { captures } from "./timers.js";
-import { isCopy, isString, renderType, type Ty } from "./types.js";
+import { holdsFunction, isCopy, isString, renderType, type Ty } from "./types.js";
 
 /** `xs[0].tags` → root `xs`, path `[0]`, `tags`. `[]` is any element, `*` any part. */
 export interface Place { key: object; name: string; path: string[]; /** The path as it is written: `[i + 1]`. */ names?: string[] }
 interface Read extends Place { kind: "read" }
 export interface Change extends Place { kind: "change"; effects: Effects; pos: number }
-interface Copy { kind: "copy"; from: Place; to: Place; type: Ty }
+/** `when`: only if an arrow function of the program returns a part of what it captured, with this type. */
+interface Copy { kind: "copy"; from: Place; to: Place; type: Ty; when?: string }
 /** A call: its function may leave one value in two of these places. */
 interface Call { kind: "call"; sig: FnSig; places: Map<string, Place> }
 /** `moved`: an element leaves its list, and what the function stored of it elsewhere is no longer shared.
@@ -29,6 +31,9 @@ interface Kill { kind: "kill"; key: object; path: string[]; holder?: TypeInfo; m
 interface Put { kind: "put"; key: object; path: string[] }
 export type Node = Put | { kind: "twins"; twins: Twins } | Read | Change | Copy | Call | Kill | { kind: "either"; paths: Node[][] }
   | { kind: "loop"; body: Node[] } | { kind: "return" | "break" | "continue" };
+
+/** What an arrow function does when it is called, and where its results go. */
+interface Body { params: (object | undefined)[]; nodes: Node[]; result: object }
 
 const THIS = "this";
 /** The value that a function returns, among its arguments. */
@@ -82,8 +87,14 @@ export class CopyFlow {
   /** `this` and the parameters. `outlives`: the caller sees the argument after the call. */
   private roots: { key: object; name: string; outlives: boolean; holder?: TypeInfo }[] = [];
   /** The body of a function kept in a variable, which runs at each call. */
-  private readonly bodies = new Map<object, { params: (object | undefined)[]; nodes: Node[] }>();
-  private lastBody?: { params: (object | undefined)[]; nodes: Node[] };
+  private readonly bodies = new Map<object, Body>();
+  private lastBody?: Body;
+  /** The arrow functions whose body is being recorded: where their results go. */
+  private readonly frames: object[] = [];
+  private readonly made = new Map<Expr, Body>();
+  /** For a variable that holds functions: the arrows stored there, the arguments given to a function
+   * that returned it, and the place of the results of its calls. */
+  private readonly held = new Map<object, { arrows: Set<Body>; given: Place[]; unknown: boolean; result: object }>();
 
   enter(params: { name: string; ty: Ty; mode?: string }[], cls: TypeInfo | undefined): void {
     this.roots = [{ key: this.self, name: THIS, outlives: true, ...(cls && cls.ctor !== this.sig && { holder: cls }) }];
@@ -94,12 +105,56 @@ export class CopyFlow {
   }
 
   /** The body of an arrow function; `params` is asked while they are in scope. */
-  arrow(body: () => void, params: string[]): void {
+  arrow(body: () => void, params: string[], arrow: ArrowExpr): void {
     let keys: (object | undefined)[] = [];
+    const result = {};
+    this.frames.push(result);
     const nodes = this.inside(() => { body(); keys = params.map(p => this.keyOf(p)); });
+    this.frames.pop();
     for (const key of keys) if (key) this.nodes.push({ kind: "kill", key, path: [] });
     this.nodes.push(...nodes);
-    this.lastBody = { params: keys, nodes };
+    this.lastBody = { params: keys, nodes, result };
+    this.made.set(arrow, this.lastBody);
+    // Does it return a part of a variable of the program?
+    const outside = new Set<object>(captures(arrow, this.ctx, undefined).flatMap(([name]) => this.keyOf(name) ?? []));
+    const copies = flat(nodes).filter((n): n is Copy => n.kind === "copy");
+    if (copies.some(n => outside.has(n.from.key))) for (const n of copies) if (n.to.key === result) this.ctx.sharingArrows.add(this.nameOf(n.type));
+  }
+
+  /** `return value;` in an arrow function, or its expression. */
+  arrowResult(value: Expr): void {
+    const key = this.frames.at(-1);
+    if (key) this.store(value, { key, name: RESULT, path: [] });
+  }
+
+  /** The variable or the field whose function is called: `get()`, `handlers[0]()`, `this.byName.get(x)!()`. */
+  private calledFunction(e: CallExpr): { place: Place; type: Ty } | undefined {
+    const c = e.callee;
+    if (c.kind === "Identifier" ? !this.ctx.lookup(c.name) : !storedCallee(e, this.ctx)) return undefined;
+    const t = present(inferType(c, this.ctx)), place = this.place(c), type = t.name === "Fn" ? present(t.args.at(-1)!) : undefined;
+    return place && type && sharedValue(type, this.ctx) ? { place, type } : undefined;
+  }
+
+  private holderOf(key: object) {
+    const known = this.held.get(key) ?? { arrows: new Set<Body>(), given: [], unknown: false, result: {} };
+    this.held.set(key, known);
+    return known;
+  }
+
+  /** The object that a kept function returns is the one that it captured, not a copy. */
+  private callKept(e: CallExpr): void {
+    const called = this.calledFunction(e);
+    if (!called) return;
+    const { place, type } = called, holder = this.holderOf(place.key);
+    const to: Place = { key: holder.result, name: place.name, path: [] };
+    for (const body of holder.arrows) {
+      body.params.forEach((key, i) => { if (key && e.args[i]) this.store(e.args[i]!, { key, name: (key as { name: string }).name, path: [] }); });
+      this.nodes.push(...flat(body.nodes).filter(n => n.kind === "read" || n.kind === "copy"));
+      this.nodes.push({ kind: "copy", from: { key: body.result, name: place.name, path: [] }, to, type });
+    }
+    if (holder.arrows.size && !holder.unknown) return;
+    const when = this.nameOf(type);
+    for (const from of [place, ...holder.given]) this.nodes.push({ kind: "copy", from: { ...from, path: [...from.path, ANY] }, to, type, when });
   }
 
   place(e: Expr): Place | undefined {
@@ -114,6 +169,8 @@ export class CopyFlow {
       case "IndexExpr": return inside(this.place(e.object), indexPart(e.index), written(e.index));
       case "CastExpr": return this.place(e.value);
       case "CallExpr": {
+        const kept = this.calledFunction(e);
+        if (kept) return { key: this.holderOf(kept.place.key).result, name: kept.place.name, path: [] };
         if (chosenPlace(e, this.ctx) && e.callee.kind === "MemberExpr")
           return inside(this.place(e.callee.object), ["get", "at"].includes(e.callee.property) ? indexPart(e.args[0]) : "[]");
         const from = resultPlace(e, this.ctx);
@@ -161,7 +218,10 @@ export class CopyFlow {
     const holder = own || !init ? undefined : this.ctx.types.get(present(inferType(init, this.ctx)).name);
     this.nodes.push({ kind: "kill", key, path: [], ...(holder && { holder }) });
     if (own?.ctor) this.nodes.push({ kind: "call", sig: own.ctor, places: new Map([[THIS, { key, name, path: [] }]]) });
-    if (init?.kind === "ArrowExpr" && this.lastBody) this.bodies.set(key, this.lastBody);
+    if (init?.kind === "ArrowExpr" && this.lastBody) {
+      this.bodies.set(key, this.lastBody);
+      this.holderOf(key).arrows.add(this.lastBody);
+    }
     if (init && init.kind !== "ArrowExpr") this.store(init, { key, name, path: [] });
   }
 
@@ -210,6 +270,7 @@ export class CopyFlow {
       });
       this.nodes.push(...body.nodes);
     }
+    this.callKept(e);
     if (!holder) return;
     if (!own && c.kind === "MemberExpr" && c.property === "fill") this.fill(e, holder);
     e.args.forEach((a, i) => {
@@ -246,6 +307,7 @@ export class CopyFlow {
         return;
       // A stored function owns a copy of what it reads (storedFunctions.ts).
       case "ArrowExpr":
+        if (this.made.has(e)) this.holderOf(to.key).arrows.add(this.made.get(e)!);
         for (const [name, v] of captures(e, this.ctx, undefined)) share(this.place({ kind: "Identifier", name, pos: e.pos }), present(v.ty), under(ANY));
         return;
       case "ConditionalExpr": this.store(e.then, to); this.store(e.else, to); return;
@@ -258,7 +320,12 @@ export class CopyFlow {
       case "CallExpr":
         if (e.callee.kind === "MemberExpr" && e.callee.property === "fill" && e.callee.object.kind === "NewExpr") this.fill(e, to);
         if (this.callees.get(e)?.ret.name === "Fn") {
-          for (const a of e.args) share(this.place(a), present(inferType(a, this.ctx)), under(ANY));
+          for (const a of e.args) {
+            const from = this.place(a), type = present(inferType(a, this.ctx));
+            share(from, type, under(ANY));
+            if (from && sharedValue(type, this.ctx)) this.holderOf(to.key).given.push(from);
+          }
+          this.holderOf(to.key).unknown = true;
           return;
         }
         if (this.callees.has(e)) this.nodes.push({ kind: "call", sig: this.callees.get(e)!, places: new Map([[RESULT, to]]) });
@@ -266,6 +333,7 @@ export class CopyFlow {
         if (e.callee.kind === "MemberExpr" && ["slice", "filter", "concat", "toSorted", "toReversed"].includes(e.callee.property) &&
             inferType(e.callee.object, this.ctx).name === "Vec") return elements(e.callee.object);
     }
+    if (holdsFunction(inferType(e, this.ctx))) this.holderOf(to.key).unknown = true;
     if (e.kind === "Identifier" || e.kind === "MemberExpr" || e.kind === "IndexExpr" || e.kind === "CastExpr" || e.kind === "CallExpr")
       share(this.place(e), present(inferType(e, this.ctx)), to);
   }
@@ -417,11 +485,12 @@ export class CopyFlow {
   /** Walks `nodes` backwards. `report` gets each change that a copy read later would not show; with `probe`, each pair of places of the arguments that share a value. */
   private run(nodes: Node[], probe: boolean, report: (changed: Place, kept: Place, type: Ty, change?: Change) => void): void {
     const brought = new Map<Node, Copy[]>();
+    const used = (n: Copy): boolean => !n.when || this.ctx.sharingArrows.has(n.when);
     let any = false;
     const prepare = (list: Node[]): void => list.forEach(n => {
       if (n.kind === "either") return n.paths.forEach(prepare);
       if (n.kind === "loop") return prepare(n.body);
-      if (n.kind === "copy") any = true;
+      if (n.kind === "copy" && used(n)) any = true;
       const copies = this.copiesAt(n);
       if (copies.length) { any = true; brought.set(n, copies); }
     });
@@ -513,7 +582,7 @@ export class CopyFlow {
             }
             break;
           case "kill": if (!n.moved || probe) kill(state, n.key, n.path); break;
-          case "copy": passCopy(state, n); break;
+          case "copy": if (used(n)) passCopy(state, n); break;
           case "either": state = n.paths.map(path => walk(path, state, onBreak, onContinue)).reduce(join, new Map()); break;
           case "loop": {
             const out = new Map(state);
@@ -552,6 +621,9 @@ function twinsOf(sig: FnSig): { root: string; twins: Twins }[] {
   twinCache.set(sig, found);
   return found;
 }
+
+/** The nodes of every path. */
+const flat = (nodes: Node[]): Node[] => nodes.flatMap(n => n.kind === "either" ? flat(n.paths.flat()) : n.kind === "loop" ? flat(n.body) : [n]);
 
 /** An index as text, whatever its place in the source. */
 const written = (e: Expr): string => JSON.stringify(e, (k, v: unknown) => k === "pos" || k === "end" ? undefined : v);

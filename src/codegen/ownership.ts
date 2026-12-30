@@ -404,8 +404,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           e.params.forEach((p, i) => bind(p.name, p.type ? resolveType(p.type, ctx.types) : arrowTypes.get(e)?.[i] ?? UNKNOWN, p));
           flow.arrow(() => {
             if (e.body.kind === "Block") stmt(e.body);
-            else visit(e.body, "owned");
-          }, e.params.map(p => p.name));
+            else { visit(e.body, "owned"); flow.arrowResult(e.body); }
+          }, e.params.map(p => p.name), e);
           if (keptArrows.has(e) || storedArrows.has(e))
             uses.push(live => ctx.keptArrows.set(e, new Set([...live].map(b => (b as { name: string }).name).concat([...outer.get(e) ?? []]))));
           closures.pop();
@@ -778,6 +778,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           } else if (s.value) visit(s.value, lentForWriting(s.value) ? "mut" : "owned");
           // A throw caught here goes on in the catch block.
           if (!armDepth && s.kind === "ReturnStmt" && s.value) flow.result(s.value);
+          else if (closures.length && s.kind === "ReturnStmt" && s.value) flow.arrowResult(s.value);
           if (!armDepth && !(s.kind === "ThrowStmt" && ctx.errors.byNode.get(s)?.target === "try")) {
             // A return runs the finally blocks around it first.
             const pending = tries.filter(t => t.finally && t.depth === callbackDepth).map(t => t.entry);

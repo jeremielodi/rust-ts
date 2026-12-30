@@ -43,7 +43,7 @@ import { innerStarts, simpleStart, splitLoop } from "./fastForms.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { usesBigInt } from "./bigInts.js";
-import { boxedArrowType, emitStoredLet, keptArrow, sentFunctions } from "./storedFunctions.js";
+import { boxedArrowType, emitStoredLet, keptArrow, returnedArrow, sentFunctions } from "./storedFunctions.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, asStored, containsTrait, holdsFunction, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { constTextHeader, emitConstLet, lendConstTexts } from "./constTexts.js";
 import { explicitDerives, fieldAttributes } from "./derives.js";
@@ -1224,7 +1224,7 @@ function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
   }
   const borrowed = emitWritableReturn(value, ctx) ?? emitBorrowedReturn(value, ret, ctx) ?? emitLentReturn(value, ctx);
   if (borrowed) return borrowed;
-  if (ret.name === "Fn" && value.kind === "ArrowExpr") return "move " + emitOwned(value, ctx, ret);
+  if (ret.name === "Fn" && value.kind === "ArrowExpr") return returnedArrow(value, ret, ctx) ?? "move " + emitOwned(value, ctx, ret);
   if (ret.name === "()") fail("this function returns nothing (`void`)", pos, "remove the value, or declare a return type");
   return emitOwned(value, ctx, ret);
 }

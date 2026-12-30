@@ -2901,6 +2901,18 @@ Le champ devient un `Box<dyn Fn(i32) -> String>` : une allocation au rangement, 
 - Un objet qui contient une fonction ne se copie pas : `slice` et `[...list]` sont refusés. Les boucles, `list.filter(...).map(...)` et `const f = byName.get("save")` empruntent.
 - `find` et `findLast` peuvent emprunter un objet contenant une fonction. Avec `const rule = rules.find(r => r.check(text))`, vérifie `if (rule)` avant de lire ses champs. Garde le tableau dans une variable et termine les lectures de `rule` avant de le modifier.
 
+Une fonction peut aussi renvoyer une fonction qui garde son propre état :
+
+```ts
+function compteur(n: int): () => int {
+  return () => { n++; return n; };
+}
+const suivant = compteur(0);
+console.log(suivant(), suivant()); // 1 2
+```
+
+Si une fonction renvoie un objet qu'elle a capturé (`const lire = () => base`), JavaScript donne l'objet lui-même. rust-ts en donne une copie : il refuse donc de modifier le résultat si le programme relit ensuite `base` ou rappelle `lire`. Écris `lire().slice()` pour une copie voulue. Voir [counters.ts](examples/counters.ts).
+
 Une méthode peut stocker un paramètre facultatif après avoir vérifié sa présence. Dans `add(f?: () => int) { if (f) this.fs.push(f); }`, la liste reçoit la fonction sans copie. Le même principe s’applique à `if (f !== undefined)`. Le stockage doit être la dernière utilisation de `f`.
 
 
