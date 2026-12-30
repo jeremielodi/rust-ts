@@ -27,6 +27,7 @@ import { shareInterfaces } from "./codegen/sharedInterfaces.js";
 import { discoverExportedImplReturns, importReturnedInterfaces } from "./codegen/exportedImpl.js";
 import { nameClosedTraits, writeClosedTraits } from "./codegen/closedTraits.js";
 import { reconcileTraits } from "./codegen/traitModules.js";
+import { linkMethods } from "./codegen/lentReturns.js";
 import { CompileError } from "./diagnostics.js";
 import { evaluatePattern, linkPatterns } from "./patternConstants.js";
 import type { Literal, LetDecl } from "./ast.js";
@@ -498,7 +499,11 @@ export function compileModules(source: string, file: string, program: Program, e
   importReturnedInterfaces(emission);
   shareInterfaces(emission.filter(unit => !unit.twin));
   reconcileTraits(emission.filter(unit => !unit.twin));
-  if (!application && !sharedModules) inferExportedBorrows(emission.filter(unit => !unit.twin), root);
+  if (!application && !sharedModules) {
+    const analyzed = emission.filter(unit => !unit.twin);
+    linkMethods(analyzed, root);
+    inferExportedBorrows(analyzed, root);
+  }
   // Traverse value imports independently: a type-only edge must neither run a
   // module nor move it ahead of its first value import.
   const seen = new Set<Unit>();

@@ -493,7 +493,8 @@ export const writableParam = (sig: FnSig, i: number, code: string): string =>
 export const writableGenerics = (sig: FnSig, generics: string): string =>
   (lending.get(sig)?.root ?? -1) < 0 ? generics : withLifetime(generics);
 
-export const withLifetime = (generics: string): string => generics ? "<'a, " + generics.slice(1) : "<'a>";
+export const withLifetime = (generics: string, lifetimes = "'a"): string =>
+  generics ? "<" + lifetimes + ", " + generics.slice(1) : "<" + lifetimes + ">";
 
 const dropped = new WeakMap<Ctx, Set<string>>();
 

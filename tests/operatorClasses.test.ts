@@ -105,7 +105,7 @@ describe("operator bounds on types", () => {
     const code = rust(classes);
     expect(code).toContain("struct Sum<T> {");
     expect(code).toContain("impl<T> Sum<T> where for<'a> &'a T: std::ops::Add<&'a T, Output = T> {");
-    expect(code).toContain("impl<T: Clone> Total<T> for Sum<T> where for<'a> &'a T: std::ops::Add<&'a T, Output = T> {");
+    expect(code).toContain("impl<T> Total<T> for Sum<T> where for<'a> &'a T: std::ops::Add<&'a T, Output = T> {");
     expect(code).toContain("self.total = &self.total + x;");
   });
 

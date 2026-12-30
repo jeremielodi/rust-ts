@@ -257,13 +257,14 @@ export class Ctx {
   unsafeBlock = false;
   /** Inside a `const fn`: no `for` over a range. */
   inConst = false;
-  readonly borrowedFields = new Map<string, ReadonlySet<string>>();
+  readonly borrowedFields = new Map<string, ReadonlyMap<string, string>>();
   /** The functions of this module that no other module calls (lentSlices.ts). */
   readonly privateFns = new Set<string>();
   readonly borrowedReturns = new Map<string, import("./borrows.js").BorrowedReturn>();
   borrowedCalls = new WeakMap<CallExpr, import("./borrows.js").BorrowedReturn>();
   /** The method being written returns a reference (lentReturns.ts). */
   currentLent?: import("./borrows.js").BorrowedReturn;
+  borrowedFind?: import("../ast.js").CallExpr;
   lastCallInputs = new WeakSet<Expr>();
   /** Texts stored in one kind of record, and not changed, moved or captured elsewhere (borrowedRecords.ts). */
   recordInputs = new WeakMap<Expr, string>();
@@ -278,6 +279,7 @@ export class Ctx {
   readonly shadowedFunctions = new WeakSet<Expr>();
   readonly features = new Set<import("../cargo.js").CargoFeature>();
   readonly blankets: import("./blankets.js").Blanket[] = [];
+  blanketSites?: { calls: Map<string, import("../ast.js").CallExpr[]>; indirect: Set<string> };
   readonly jsonTypes = new Set<string>();
   /** Interfaces serialized by res.json (derive Serialize). */
   readonly serializeTypes = new Set<string>();

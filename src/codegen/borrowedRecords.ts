@@ -1,7 +1,7 @@
-// P8-1: a private record that borrows its texts, with one lifetime for all of them.
+// P8-1: a private record with one lifetime per borrowed text or array.
 //
-//   interface Entry { key: string; value: string; line: int; }      →  struct Entry<'a> { key: &'a str, value: &'a str, line: i32 }
-//   function entry(key: string, value: string): Entry { ... }       →  fn entry<'a>(key: &'a str, value: &'a str, ...) -> Entry<'a>
+//   interface Entry { key: string; value: string; line: int; }      →  struct Entry<'a, 'b> { key: &'a str, value: &'b str, line: i32 }
+//   function entry(key: string, value: string): Entry { ... }       →  fn entry<'a, 'b>(key: &'a str, value: &'b str, ...) -> Entry<'a, 'b>
 //   const e: Entry = { key: text, value: "x", line: 1 };            →  let e: Entry = Entry { key: &text, value: "x", line: 1 };
 //
 // Every value of the record must come from a factory or from a literal in a `const`, and stay in
@@ -10,7 +10,7 @@ import type { CallExpr, Expr, FnDecl, LetDecl, Program, TypeRef } from "../ast.j
 import type { Ctx } from "./context.js";
 import type { BorrowedReturn } from "./borrows.js";
 import { moduleConstants } from "./moduleConstants.js";
-import { isString, type Ty } from "./types.js";
+import { containsTrait, isString, renderType, type Ty } from "./types.js";
 
 export interface RecordSites {
   calls: Map<string, CallExpr[]>;
@@ -25,7 +25,7 @@ const names = (t: Ty, name: string): boolean => t.name === name || t.args.some(a
 
 type Literal = Expr & { kind: "ObjectExpr" };
 
-/** A text that outlives the record: a literal, or a variable that is not changed or moved while the record lives. */
+/** A literal text or a variable that is not changed or moved while the record lives. */
 const kept = (e: Expr | undefined, record: string, ctx: Ctx): boolean => !!e && ((e.kind === "Literal" && e.litKind === "string") ||
   (e.kind === "Identifier" && (ctx.lastCallInputs.has(e) || ctx.recordInputs.get(e) === record)));
 
@@ -47,39 +47,49 @@ export function borrowRecords(program: Program, factories: FnDecl[], sites: Reco
       if (fn.returnType?.kind === "TypeRef") allowed.add(fn.returnType);
       for (const call of sites.calls.get(fn.name) ?? []) {
         const local = sites.locals.get(call);
-        if (!local) clear = false;
+        if (!local || ctx.mutated.has(local)) clear = false;
         else if (local.type?.kind === "TypeRef") allowed.add(local.type);
       }
     }
     for (const [init, decl] of sites.locals) if (init.kind === "ObjectExpr" && decl.type?.kind === "TypeRef" && decl.type.name === record.name) {
       literals.push(init);
+      if (ctx.mutated.has(decl)) clear = false;
       allowed.add(decl.type);
     }
     if (!clear || (!makers.length && !literals.length) || sites.refs.get(record.name)?.some(ref => !allowed.has(ref))) continue;
-    // Each text field: borrowed when every value that it receives is.
-    const fields = [...info.fields].filter(([name, field]) => isString(field.ty) && !field.optional && [
-      ...literals.map(value => kept(value.fields.find(f => f.name === name)?.value, record.name, ctx)),
-      ...makers.map(fn => {
+    // Keep the Vec type so readers can pass the field directly to a &Vec parameter.
+    const fields = [...info.fields].filter(([name, field]) => {
+      const t = field.ty;
+      if (field.optional || field.generatorShared || (!isString(t) &&
+          (t.name !== "Vec" || t.size || t.typedBytes || containsTrait(t)))) return false;
+      if (!literals.every(value => kept(value.fields.find(f => f.name === name)?.value, record.name, ctx))) return false;
+      return makers.every(fn => {
         const given = ((fn.body.body[0] as { value: Literal }).value).fields.find(f => f.name === name)?.value;
-        if (given?.kind === "Literal") return true;
+        if (given?.kind === "Literal") return isString(t);
         if (given?.kind !== "Identifier") return false;
         const at = fn.params.findIndex(p => p.name === given.name), p = ctx.fns.get(fn.name)!.params[at];
-        return !!p && isString(p.ty) && !p.input && !p.rest && (sites.calls.get(fn.name) ?? []).every(call => kept(call.args[at], record.name, ctx));
-      }),
-    ].every(Boolean)).map(([name]) => name);
+        return !!p && renderType(p.ty) === renderType(t) && !p.input && !p.rest && (sites.calls.get(fn.name) ?? []).every(call => kept(call.args[at], record.name, ctx));
+      });
+    }).map(([name]) => name);
     // A borrow of literals alone brings nothing that a static text does not.
     const given = [...literals, ...makers.map(fn => (fn.body.body[0] as { value: Literal }).value)];
     if (!fields.some(name => given.some(value => value.fields.find(f => f.name === name)?.value.kind === "Identifier"))) continue;
-    ctx.borrowedFields.set(record.name, new Set(fields));
+    const lifetimes = new Map(fields.map((name, i) => [name, i < 26 ? "'" + String.fromCharCode(97 + i) : "'field" + i]));
+    ctx.borrowedFields.set(record.name, lifetimes);
     for (const fn of makers) {
       const value = (fn.body.body[0] as { value: Literal }).value;
-      const params = fields.flatMap(name => {
+      const params = new Map<number, string>();
+      // Return arguments follow field order, even when parameters are reordered or reused.
+      const result = fields.map(name => {
         const given = value.fields.find(f => f.name === name)!.value;
-        return given.kind === "Identifier" ? [fn.params.findIndex(p => p.name === given.name)] : [];
+        if (given.kind !== "Identifier") return "'static";
+        const index = fn.params.findIndex(p => p.name === given.name);
+        if (!params.has(index)) params.set(index, lifetimes.get(name)!);
+        return params.get(index)!;
       });
       const sig = ctx.fns.get(fn.name)!;
-      for (const i of params) sig.params[i]!.mode = "ref";
-      const plan: BorrowedReturn = { kind: "struct", param: params[0] ?? -1, params: new Set(params), value };
+      for (const i of params.keys()) sig.params[i]!.mode = "ref";
+      const plan: BorrowedReturn = { kind: "struct", param: params.keys().next().value ?? -1, record: { params, result }, value };
       ctx.borrowedReturns.set(fn.name, plan);
     }
   }

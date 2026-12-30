@@ -196,14 +196,14 @@ describe("borrowed reads and records", () => {
   it("borrows every text of a record, from a factory and from a literal", () => {
     const code = rust(records);
     expect(code).toContain("key: &'a str,");
-    expect(code).toContain("value: &'a str,");
-    expect(code).toContain("fn entry<'a>(key: &'a str, value: &'a str, line: i32) -> Entry<'a> {");
+    expect(code).toContain("value: &'b str,");
+    expect(code).toContain("fn entry<'a, 'b>(key: &'a str, value: &'b str, line: i32) -> Entry<'a, 'b> {");
     expect(code).toContain('Entry { key: &k, value: "lit", line: 4 }');
   });
 
   it("copies the texts that change, move or are captured", () => {
-    expect(rust(copies)).not.toContain("struct Pair<'a>");
-    expect(rust(statics)).not.toContain("struct Pair<'a>");
+    expect(rust(copies)).not.toContain("struct Pair<");
+    expect(rust(statics)).not.toContain("struct Pair<");
   });
 
   it("keeps a view while its source is only read", () => {

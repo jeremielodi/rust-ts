@@ -4,6 +4,103 @@ import { compileAndRun, hasRustc, rust } from "./helpers.js";
 
 const example = readFileSync("examples/traits.ts", "utf8");
 
+it.skipIf(!hasRustc())("shares one borrowed method between two traits and concrete calls", () => {
+  const r = compileAndRun(`
+    interface Left { title(i: int): string; }
+    interface Right { title(i: int): string; }
+    class Both implements Left, Right {
+      names: string[] = ["one", "two"];
+      title(i: int): string { return this.names[i]; }
+    }
+    function left(x: Left): void { console.log(x.title(0).toUpperCase()); }
+    function right(x: Right): void { console.log(x.title(1)); }
+    const a = new Both();
+    left(a);
+    right(a);
+    const saved = a.title(0);
+    console.log(saved);
+  `);
+  expect(r.rust.match(/fn title\(&self, .*\) -> &str/g)).toHaveLength(5);
+  expect(r.rust.match(/Self::title\(self, arg0\)/g)).toHaveLength(2);
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "ONE\ntwo\none\n" });
+});
+
+it.skipIf(!hasRustc())("propagates ownership through overlapping trait implementations", () => {
+  const r = compileAndRun(`
+    interface Left { title(): string; }
+    interface Right { title(): string; }
+    class Both implements Left, Right {
+      name: string = "one";
+      title(): string { return this.name; }
+    }
+    class Fresh implements Right {
+      title(): string { return "two".toUpperCase(); }
+    }
+    function left(x: Left): void { console.log(x.title().toUpperCase()); }
+    function right(x: Right): void { console.log(x.title()); }
+    left(new Both());
+    right(new Fresh());
+  `);
+  expect(r.rust.match(/fn title\(&self\) -> String/g)).toHaveLength(6);
+  expect(r).toMatchObject({ code: 0, stdout: "ONE\nTWO\n" });
+});
+
+it("rejects incompatible signatures for a shared method", () => {
+  expect(() => rust(`
+    interface Left { title(): string; }
+    interface Right { title(): int; }
+    class Both implements Left, Right { title(): string { return "one"; } }
+  `)).toThrow(/signature incompatible with Right.title/);
+});
+
+it.skipIf(!hasRustc())("borrows associated items through specialized bounds and trait objects", () => {
+  const r = compileAndRun(`
+    interface Row { name: string; }
+    /** @associatedType Item */
+    interface Source<Item> { read(): Item; }
+    class Rows implements Source<Row> {
+      rows: Row[] = [{ name: "one" }];
+      read(): Row { return this.rows[0]; }
+    }
+    class Text implements Source<string> {
+      text: string = "two";
+      read(): string { return this.text; }
+    }
+    function show<S extends Source<Row>>(s: S): void { console.log(s.read().name); }
+    const rows = new Rows();
+    show(rows);
+    const text: Source<string> = new Text();
+    console.log(text.read().toUpperCase());
+    const saved = rows.read();
+    console.log(saved.name);
+  `);
+  expect(r.rust).toContain("fn read(&self) -> &Self::Item;");
+  expect(r.rust).toContain("fn read(&self) -> &Row");
+  expect(r.rust).toContain("fn read(&self) -> &String");
+  expect(r.rust).toContain("rows.read().clone()");
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "one\nTWO\none\n" });
+});
+
+it.skipIf(!hasRustc())("keeps the associated result owned when one implementation builds it", () => {
+  const r = compileAndRun(`
+    /** @associatedType Item */
+    interface Source<Item> { read(): Item; }
+    class Text implements Source<string> {
+      text: string = "one";
+      read(): string { return this.text; }
+    }
+    class Fresh implements Source<string> {
+      read(): string { return "two".toUpperCase(); }
+    }
+    function show(s: Source<string>): void { console.log(s.read().toUpperCase()); }
+    show(new Text());
+    show(new Fresh());
+  `);
+  expect(r.rust).toContain("fn read(&self) -> Self::Item;");
+  expect(r.rust.match(/fn read\(&self\) -> String/g)).toHaveLength(2);
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "ONE\nTWO\n" });
+});
+
 it.skipIf(!hasRustc())("emits an associated type and a mutable trait object binding", () => {
   const r = compileAndRun(readFileSync("examples/associatedTypes.ts", "utf8"));
   expect(r.rust).toContain("fn read(&mut self) -> Self::Item;");
@@ -62,7 +159,8 @@ it.skipIf(!hasRustc())("specializes boxed trait objects and a generic implementa
     const count: Read<int> = new Cell(42);
     console.log(text.get().toUpperCase(), count.get());
   `);
-  expect(r.rust).toContain("impl<U: Clone> Read<U> for Cell<U>");
+  expect(r.rust).toContain("impl<U> Read<U> for Cell<U>");
+  expect(r.rust).toContain("fn get(&self) -> &U");
   expect(r).toMatchObject({ code: 0, stdout: "ADA 42\n", warnings: "" });
 });
 

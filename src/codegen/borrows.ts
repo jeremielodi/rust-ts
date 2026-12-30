@@ -8,16 +8,19 @@ import { emitCall, emitExpr, emitSlice, emitStringOperation, inferType, rustStri
 import { forEachNode } from "./lending.js";
 import { emitLentValue, lendable, lentMethodCall, lentValues, wantLentMethod } from "./lentReturns.js";
 import { requireBound } from "./generics.js";
+import { writableResult } from "./mutableReturns.js";
 import { UNKNOWN, containsTrait, isCopy, isString, renderType, type Ty } from "./types.js";
 
 export interface BorrowedReturn {
+  /** A trait's &T specialized to &String. */
+  stringRef?: boolean;
   kind: "array" | "text" | "struct" | "field";
   param: number;
   value: Expr;
   /** The other returns of the function: a field or an element of the same argument (P8-1). */
   others?: Set<Expr>;
   /** The parameters that a record borrows (borrowedRecords.ts). */
-  params?: Set<number>;
+  record?: { params: Map<number, string>; result: string[] };
 }
 
 // Only change private signatures whose callers are known. In particular a function
@@ -27,7 +30,8 @@ export function inferBorrows(program: Program, ctx: Ctx): void {
     !s.async && !s.generator && !s.constant && !s.body.contracts?.length &&
     s.body.body.length === 1 && s.body.body[0]?.kind === "ReturnStmt");
   const branching = program.body.filter((s): s is FnDecl => s.kind === "FnDecl" && !s.exported && !s.async && !s.generator &&
-    !s.body.contracts?.length && !s.blanket && !s.cAbi && !s.constant && !candidates.includes(s) && lendable(ctx.fns.get(s.name)?.ret ?? UNKNOWN, ctx));
+    !s.body.contracts?.length && !s.blanket && !s.cAbi && !s.constant && !candidates.includes(s) &&
+    (lendable(ctx.fns.get(s.name)?.ret ?? UNKNOWN, ctx) || returnsParameter(s, ctx)));
   const literals = program.body.some(s => s.kind === "InterfaceDecl" && !s.exported && !s.typeParams?.length && !s.methods.length);
   if (!candidates.length && !branching.length && !literals) return;
   const calls = new Map<string, CallExpr[]>();
@@ -108,12 +112,22 @@ export function inferBorrows(program: Program, ctx: Ctx): void {
     }
   }
   borrowRecords(program, functions, { calls, refs, locals, indirect, readers }, ctx);
+  if (ctx.blankets.length) ctx.blanketSites = { calls, indirect };
+}
+
+/** An element of T[] can be lent without requiring T: Clone. */
+function returnsParameter(fn: FnDecl, ctx: Ctx): boolean {
+  const ret = ctx.fns.get(fn.name)?.ret;
+  return !!ret && !ret.args.length && !!fn.typeParams?.some(p => p.name === ret.name && !p.const && !p.associated);
 }
 
 /** Every return reads a part of the same argument: `p.a`, `names[i]`, `ok ? p.a : p.b` (lentReturns.ts). */
 function branches(fn: FnDecl, ctx: Ctx): BorrowedReturn | undefined {
   const sig = ctx.fns.get(fn.name);
-  if (!sig || !lendable(sig.ret, ctx) || fn.typeParams?.some(p => p.const || p.associated || names(sig.ret, p.name)) || ctx.errors.results.has(sig) || sig.params.some(p => p.input || p.rest)) return undefined;
+  const generic = returnsParameter(fn, ctx);
+  if (!sig || writableResult(sig, "") || (!generic && !lendable(sig.ret, ctx)) ||
+      fn.typeParams?.some(p => p.associated || (!p.const && !generic && names(sig.ret, p.name))) ||
+      ctx.errors.results.has(sig) || sig.params.some(p => p.input || p.rest)) return undefined;
   const found = lentValues(fn.body, fn.params.map(p => p.name), sig, ctx);
   return found && { kind: "field", param: sig.params.findIndex(p => p.name === found.root), value: [...found.values][0]!, others: found.values };
 }
@@ -172,6 +186,7 @@ export function borrowedCallCode(e: CallExpr, code: string, ctx: Ctx, owned = fa
   if (!borrow || (!owned && borrow.kind !== "text" && ctx.readInPlace.has(e))) return code;
   if (borrow.kind !== "field") return code + (borrow.kind === "array" ? ".to_vec()" : ".into_owned()");
   const t = inferType(e, ctx);
+  if (isCopy(t)) return "*" + code;
   if (isString(t)) return code + ".to_owned()";
   requireBound(t, "Clone", ctx);
   return code + ".clone()";
@@ -196,16 +211,16 @@ export function borrowedFieldValue(field: { name: string; value: Expr }, label: 
 /** The return type of a function that returns a borrow. */
 export function borrowedReturnType(borrow: BorrowedReturn | undefined, ret: Ty, ctx: Ctx): string | undefined {
   return borrow?.kind === "array" ? " -> &'a [" + renderType(ret.args[0]!, ctx.uses) + "]"
-    : borrow?.kind === "field" ? " -> &'a " + (isString(ret) ? "str" : renderType(ret, ctx.uses))
+    : borrow?.kind === "field" ? " -> &'a " + (isString(ret) && !borrow.stringRef ? "str" : renderType(ret, ctx.uses))
     : borrow?.kind === "text" ? " -> std::borrow::Cow<'a, str>"
-    : borrow?.kind === "struct" ? " -> " + ret.name + "<'a>"
+    : borrow?.record ? " -> " + ret.name + "<" + borrow.record.result.join(", ") + ">"
     : undefined;
 }
 
 /** The parameter that a returned borrow comes from: `&'a [T]`, `&'a str`, `&'a T`. */
-export function borrowedParam(rn: string, t: Ty, type: string, borrow: BorrowedReturn["kind"], ctx: Ctx): string {
+export function borrowedParam(rn: string, t: Ty, type: string, borrow: BorrowedReturn["kind"], ctx: Ctx, lifetime = "'a"): string {
   if (borrow === "array") return rn + ": &'a [" + renderType(t.args[0]!, ctx.uses) + "]";
-  return rn + ": &'a " + (type === "String" ? "str" : type);
+  return rn + ": &" + lifetime + " " + (type === "String" ? "str" : type);
 }
 
 /** The returned value of a function that returns a borrow; undefined for the other returns. */

@@ -8,6 +8,8 @@ import { refuseUnsizedCoercion } from "./unsizedParams.js";
 import { linkTraitBounds, matchTypeParams } from "./genericMethods.js";
 
 export function checkTraits(program: Program, ctx: Ctx): void {
+  const local = new Set(program.body.flatMap(s => s.kind === "InterfaceDecl" && !s.exported &&
+    !s.abstractBase && !s.typeParams?.length ? [s.name] : []));
   for (const s of program.body) {
     if (s.kind === "InterfaceDecl" && s.methods.length) {
       if (s.fields.length) fail("an interface cannot mix fields and methods", s.pos);
@@ -21,14 +23,20 @@ export function checkTraits(program: Program, ctx: Ctx): void {
     }
     if (s.kind !== "ClassDecl") continue;
     const cls = ctx.types.get(s.name)!;
-    const seen = new Set<string>();
+    const seen = new Map<string, string>();
     for (const { name } of s.implements) {
       const trait = ctx.types.get(name);
       if (!trait?.isTrait) fail(name + " is not a trait", s.pos, "use an interface of methods");
       for (const key of trait.methods.keys()) {
         let required = methodSig(cls.implementedTypes!.get(name)!, key, ctx)!;
-        if (seen.has(key)) fail("ambiguous method in the traits: " + key, s.pos);
-        seen.add(key);
+        const previous = seen.get(key);
+        if (previous) {
+          const other = ctx.types.get(previous)!.methods.get(key)!;
+          if (!local.has(previous) || !local.has(name) || s.typeParams?.length ||
+              [required, other].some(m => m.typeParams?.length || m.async || m.hasDefault || m.lends))
+            fail("ambiguous method in the traits: " + key, s.pos);
+        }
+        seen.set(key, name);
         const actual = cls.methods.get(key);
         const label = name + "." + key;
         if (!actual && required.hasDefault && s.base === name) {

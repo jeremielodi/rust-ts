@@ -3,7 +3,7 @@ import { fail, rustName, type Ctx, type TypeInfo } from "./context.js";
 import { genericList, linkBounds, methodSig } from "./generics.js";
 import { declaresOperator, isOperatorBound, operatorOf } from "./operatorBounds.js";
 import { projectionClauses } from "./projections.js";
-import { renderType, ty, type Ty } from "./types.js";
+import { isString, renderType, ty, type Ty } from "./types.js";
 import { declareParam } from "./stmt.js";
 
 /** A single blanket impl applies to every type satisfying its source bound. */
@@ -106,7 +106,8 @@ export function emitBlanket(rule: Blanket, ctx: Ctx): string[] {
   const lines = [`impl${genericList(params, true, bounds)} ${target} for ${rule.receiver}${projectionClauses(params, bounds)} {`];
   for (const fn of rule.functions) {
     const sig = ctx.fns.get(fn.name)!;
-    if (ctx.errors.results.has(sig) || ctx.borrowedReturns.has(fn.name))
+    const borrow = ctx.borrowedReturns.get(fn.name);
+    if (ctx.errors.results.has(sig) || (borrow && !(borrow.kind === "field" && borrow.param === 0 && borrow.value.kind === "CallExpr")))
       fail("@blanket cannot require propagated errors or borrowed returns", fn.pos);
     const method = ctx.types.get(rule.target)!.methods.get(fn.name)!;
     const receiver = method.receiver === "mut" ? "&mut self" : "&self";
@@ -114,7 +115,8 @@ export function emitBlanket(rule: Blanket, ctx: Ctx): string[] {
     ctx.pushScope();
     const params = method.params.map((p, i) => declareParam(args[i]!, { ...p, ty: sig.params[i + 1]!.ty }, ctx));
     ctx.popScope();
-    const ret = sig.ret.name === "()" ? "" : " -> " + renderType(sig.ret, ctx.uses);
+    const ret = borrow ? " -> &" + (isString(sig.ret) ? "str" : renderType(sig.ret, ctx.uses))
+      : sig.ret.name === "()" ? "" : " -> " + renderType(sig.ret, ctx.uses);
     const name = rustName(fn.name);
     lines.push(`    fn ${name}(${[receiver, ...params].join(", ")})${ret} {`,
       `        ${name}(${["self", ...args].join(", ")})`, "    }");

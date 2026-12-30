@@ -8,6 +8,59 @@ import { compileAndRun, hasRustc } from "./helpers.js";
 
 const native = it.skipIf(!hasRustc());
 
+native("links borrowed trait results across the declaration, implementations and caller", () => {
+  project({
+    "source.ts": `export interface Source { title(): string; }`,
+    "first.ts": `import { Source } from "./source";
+      export class First implements Source {
+        name: string = "one";
+        title(): string { return this.name; }
+      }`,
+    "second.ts": `import { Source } from "./source";
+      export class Second implements Source {
+        names: string[] = ["two"];
+        title(): string { return this.names[0]; }
+      }`,
+  }, file => {
+    const r = compileAndRun(`
+      import { Source } from "./source";
+      import { First } from "./first";
+      import { Second } from "./second";
+      function show(s: Source): void { console.log(s.title().toUpperCase()); }
+      const a = new First();
+      show(a);
+      show(new Second());
+      const saved = a.title();
+      console.log(saved);
+    `, "release", file);
+    expect(r.rust.match(/fn title\(&self\) -> &str/g)).toHaveLength(3);
+    expect(r.rust).toContain("a.title().to_owned()");
+    expect(r).toMatchObject({ code: 0, stdout: "ONE\nTWO\none\n" });
+  });
+});
+
+native("keeps the imported trait owned when a downstream implementation creates text", () => {
+  project({
+    "source.ts": `export interface Source { title(): string; }
+      export class First implements Source {
+        name: string = "one";
+        title(): string { return this.name; }
+      }`,
+  }, file => {
+    const r = compileAndRun(`
+      import { Source, First } from "./source";
+      class Fresh implements Source {
+        title(): string { return "two".toUpperCase(); }
+      }
+      function show(s: Source): void { console.log(s.title().toUpperCase()); }
+      show(new First());
+      show(new Fresh());
+    `, "release", file);
+    expect(r.rust.match(/fn title\(&self\) -> String/g)).toHaveLength(3);
+    expect(r).toMatchObject({ code: 0, stdout: "ONE\nTWO\n" });
+  });
+});
+
 native("specializes an imported field interface", () => {
   project({ "slot.ts": "export interface Slot<T> { item: T; }" }, file => {
     const r = compileAndRun(`

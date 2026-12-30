@@ -131,11 +131,18 @@ export function satisfies(t: Ty, bound: string, types: ReadonlyMap<string, { tra
   return !!types.get(t.name)?.traits?.has(bound) || declaresOperator(types.get(t.name), bound) || (!!t.closed && t.name === bound);
 }
 
-const later = new WeakMap<ClosedTrait, { m: MethodDecl; ctx: Ctx }[]>();
+const later = new WeakMap<ClosedTrait, { m: MethodDecl; ctx: Ctx; lent: boolean }[]>();
+
+/** Match the trait header after substitution. &T becomes &String, while a text getter returns &str. */
+function closedReturn(mi: MethodInfo, uses: Set<string>, lent: boolean): string {
+  if (mi.ret.name === "()") return "";
+  const type = lent && isString((mi.origin ?? mi).ret) ? "str" : renderType(mi.ret, uses);
+  return " -> " + (lent ? "&" : "") + type;
+}
 
 /** The methods of `impl Repo<i32> for AnyRepoI32`. */
 function instanceMethods(closed: ClosedTrait, t: Ty, uses: Set<string>): ClosedTrait["methods"] {
-  return (later.get(closed) ?? []).map(({ m, ctx }) => {
+  return (later.get(closed) ?? []).map(({ m, ctx, lent }) => {
     enterGenerics(m.typeParams, ctx);
     ctx.pushScope();
     const mi = methodSig(t, m.name, ctx)!;
@@ -146,7 +153,7 @@ function instanceMethods(closed: ClosedTrait, t: Ty, uses: Set<string>): ClosedT
       uses.add(use);
       ctx.uses.delete(use);
     }
-    const ret = mi.ret.name === "()" ? "" : ` -> ${renderType(mi.ret, uses)}`;
+    const ret = closedReturn(mi, uses, lent);
     const needed = ctx.inferredBounds.get(mi.origin ?? mi);
     const clauses = [...(m.typeParams ?? []).flatMap(p => needed?.get(p.name)?.size ? [`${p.name}: ${[...needed.get(p.name)!].join(" + ")}`] : []),
       ...operatorClauses(m.typeParams)];
@@ -172,12 +179,12 @@ export function lentCallback(t: Ty, declared: Ty | undefined): Ty {
 }
 
 /** Writes the header of a method of the enum: its bounds are known with those of the interface. */
-export function closedMethod(m: MethodDecl, info: TypeInfo, mi: MethodInfo, ctx: Ctx): void {
+export function closedMethod(m: MethodDecl, info: TypeInfo, mi: MethodInfo, ctx: Ctx, lent: boolean): void {
   if (!info.closed) return;
   if (info.typeParams) {
     // Written for each instance, once the bounds are known.
     const list = later.get(info.closed) ?? [];
-    list.push({ m, ctx });
+    list.push({ m, ctx, lent });
     later.set(info.closed, list);
     return;
   }
@@ -187,7 +194,7 @@ export function closedMethod(m: MethodDecl, info: TypeInfo, mi: MethodInfo, ctx:
   const params = m.params.map((p, i) => declareParam(p.name, { ...mi.params[i]! }, ctx));
   ctx.popScope();
   const self = mi.receiver === "mut" ? "&mut self" : "&self";
-  const ret = mi.ret.name === "()" ? "" : ` -> ${renderType(mi.ret, ctx.uses)}`;
+  const ret = closedReturn(mi, ctx.uses, lent);
   methodHeader(`${asyncPrefix(mi)}fn ${rustName(m.name)}${genericList(m.typeParams, true)}(${[self, ...params].join(", ")})${ret}`, info, mi, out, ctx);
   const names = m.params.map(p => rustName(p.name));
   // A type parameter that no argument and no result shows is given to the class.

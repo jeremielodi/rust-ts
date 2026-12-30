@@ -4,6 +4,71 @@ import { compileAndRun, hasRustc, runRust, rust } from "./helpers.js";
 
 const example = readFileSync("examples/borrowedReturns.ts", "utf8");
 
+it.skipIf(!hasRustc())("borrows arrays from factories and local record literals", () => {
+  const result = compileAndRun(`
+    interface Batch { label: string; items: int[]; }
+    function batch(label: string, items: int[]): Batch { return { label, items }; }
+    function read(b: Batch): int[] { return b.items; }
+    function main() {
+      const xs: int[] = [2, 3];
+      const ys: int[] = [4, 5];
+      const a = batch("first", xs);
+      const b: Batch = { label: "second", items: ys };
+      for (const x of a.items) console.log(x);
+      console.log(a.label, read(a)[0], b.items[1]);
+    }`);
+  expect(result.rust).toContain("items: &'b Vec<i32>");
+  expect(result.rust).not.toMatch(/\.clone\(\)|\.to_owned\(\)/);
+  expect(result).toMatchObject({ code: 0, warnings: "", stdout: "2\n3\nfirst 2 5\n" });
+});
+
+it.skipIf(!hasRustc())("keeps independent fields alive across different scopes", () => {
+  const code = rust(`
+    interface Pair { left: string; right: string; }
+    function pair(y: string, x: string): Pair { return { right: y, left: x }; }
+    function repeat(x: string): Pair { return { left: x, right: x }; }
+    function fixed(x: string): Pair { return { left: "fixed", right: x }; }
+    const a = pair("r", "l");
+    const b = repeat("twice");
+    const c = fixed("end");
+    console.log(a.left, b.right, c.left);`);
+  expect(code).toContain("fn pair<'a, 'b>(y: &'b str, x: &'a str) -> Pair<'a, 'b>");
+  expect(code).toContain("fn repeat<'a>(x: &'a str) -> Pair<'a, 'a>");
+  expect(code).toContain("fn fixed<'b>(x: &'b str) -> Pair<'static, 'b>");
+  const result = runRust(code.replace("println!", `
+    let outer = String::from("outer");
+    let kept = {
+      let inner = String::from("inner");
+      pair(&inner, &outer).left
+    };
+    assert_eq!(kept, "outer");
+    println!`), "debug");
+  expect(result).toMatchObject({ code: 0, stdout: "l twice fixed\n" });
+});
+
+it.skipIf(!hasRustc())("owns array fields when the source is changed", () => {
+  const result = compileAndRun(`
+    interface Batch { items: int[]; }
+    function batch(items: int[]): Batch { return { items }; }
+    function main() {
+      let xs: int[] = [2, 3];
+      const a = batch(xs);
+      xs.push(4);
+      console.log(a.items.length, xs.length);
+    }`);
+  expect(result.rust).toContain("items: Vec<i32>");
+  expect(result).toMatchObject({ code: 0, warnings: "", stdout: "2 3\n" });
+});
+
+it("keeps temporary arrays owned", () => {
+  const code = rust(`
+    interface Batch { items: int[]; }
+    function batch(items: int[]): Batch { return { items }; }
+    const b = batch([5, 6]);
+    console.log(b.items[1]);`);
+  expect(code).toContain("items: Vec<i32>");
+});
+
 it("ties array, Unicode and record results to their respective inputs", () => {
   const out = rust(example);
   expect(out).toContain("struct Parser<'a>");

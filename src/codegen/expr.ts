@@ -140,6 +140,8 @@ function precOf(e: Expr, ctx: Ctx): number {
   if (e.kind === "MemberExpr" && e.property === "length") return inferType(e.object, ctx).name === "Tuple" ? ATOM : 0;
   // A Copy field of a narrowed variant reads as `*binding`.
   if (e.kind === "MemberExpr" && narrowedField(e, ctx)?.rustName.startsWith("*")) return UNARY;
+  // A generic element of a Copy type reads as `*first(&items)`.
+  if (e.kind === "CallExpr" && !ctx.readInPlace.has(e) && borrowOf(e, ctx) && isCopy(inferType(e, ctx))) return UNARY;
   // a.add(b) of an Add implementation reads as `&a + &b` (operatorInterfaces.ts).
   const operator = e.kind === "CallExpr" ? operatorCallPrecedence(e, ctx) : undefined;
   if (operator !== undefined) return operator;
@@ -2448,9 +2450,11 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
     return `{ let ${values} = &${recv}; ${values}${steps}.skip(1).fold(${isCopy(item) ? "*" : ""}${first}, ${callback}) }`;
   }
   if (method === "find") {
+    const found = `${iter}.find(${callback})` + (indexed ? ".map(|(_, v)| v)" : "");
+    if (ctx.borrowedFind === e) return found;
     if (containsTrait(item)) fail("find cannot copy trait objects", c.pos);
     requireBound(item, "Clone", ctx);
-    return `${iter}.find(${callback})` + (indexed ? ".map(|(_, v)| v)" : "") + (isCopy(item) ? ".copied()" : ".cloned()");
+    return found + (isCopy(item) ? ".copied()" : ".cloned()");
   }
   if (method === "findIndex" && last) return `${recv}.iter()${indexed ? ".enumerate()" : ""}.rposition(${callback}).map_or(-1, |i| i as i32)`;
   if (method === "findIndex") return `${iter}.position(${callback}).map_or(-1, |i| i as i32)`;

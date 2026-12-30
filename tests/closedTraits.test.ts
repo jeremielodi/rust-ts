@@ -8,6 +8,73 @@ import { compileAndRun, compileError, hasRustc, runRust, rust } from "./helpers.
 
 const native = it.concurrent.skipIf(!hasRustc());
 
+native("forwards a generic method borrow through a closed trait", () => {
+  const r = compileAndRun(`
+    interface Row { name: string; }
+    interface Store { pick<K>(keys: K[]): Row; }
+    class Rows implements Store {
+      rows: Row[] = [{ name: "one" }, { name: "two" }];
+      pick<K>(keys: K[]): Row { return this.rows[keys.length - 1]; }
+    }
+    const store: Store = new Rows();
+    console.log(store.pick([1, 2]).name);
+    const saved = store.pick(["key"]);
+    console.log(saved.name);
+  `);
+  expect(r.rust.match(/fn pick<K.*\(&self, .*\) -> &Row/g)).toHaveLength(3);
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "two\none\n" });
+});
+
+native("keeps the enum result owned when one variant builds a value", () => {
+  const r = compileAndRun(`
+    interface Store { title(): string; echo<T>(x: T): T; }
+    class Named implements Store {
+      name: string = "Ada";
+      title(): string { return this.name; }
+      echo<T>(x: T): T { return x; }
+    }
+    class Fresh implements Store {
+      title(): string { return "new".toUpperCase(); }
+      echo<T>(x: T): T { return x; }
+    }
+    const a: Store = new Named();
+    const b: Store = new Fresh();
+    console.log(a.title().toUpperCase(), b.title(), a.echo(3));
+  `);
+  expect(r.rust.match(/fn title\(&self\) -> String/g)).toHaveLength(4);
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "ADA NEW 3\n" });
+});
+
+native("forwards borrowed results through both enum variants", () => {
+  const r = compileAndRun(`
+    interface Row { name: string; }
+    interface Store { top(): Row; title(): string; echo<T>(x: T): T; }
+    class A implements Store {
+      row: Row = { name: "one" };
+      top(): Row { return this.row; }
+      title(): string { return this.row.name; }
+      echo<T>(x: T): T { return x; }
+    }
+    class B implements Store {
+      rows: Row[] = [{ name: "two" }];
+      top(): Row { return this.rows[0]; }
+      title(): string { return this.rows[0].name; }
+      echo<T>(x: T): T { return x; }
+    }
+    function show(s: Store): void { console.log(s.top().name, s.title(), s.echo(3)); }
+    const a: Store = new A();
+    const b: Store = new B();
+    show(a);
+    show(b);
+    const saved = a.top();
+    console.log(saved.name);
+  `);
+  expect(r.rust.match(/fn top\(&self\) -> &Row/g)).toHaveLength(4);
+  expect(r.rust.match(/fn title\(&self\) -> &str/g)).toHaveLength(4);
+  expect(r.rust).toContain("a.top().clone()");
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "one one 3\ntwo two 3\none\n" });
+});
+
 const STORE = `
   interface Store { name(): string; read<T>(key: string, parse: (text: string) => T): T; }
   class A implements Store { name(): string { return "a"; } read<T>(key: string, parse: (text: string) => T): T { return parse(key); } }

@@ -149,7 +149,7 @@ native("passes inferred Clone requirements to a concrete type declared after the
 it("keeps one generic definition with static trait dispatch", () => {
   const code = rust(example);
   expect(code).toContain("fn identity<T>(value: T) -> T");
-  expect(code).toContain("fn first<T: Clone>(values: &Vec<T>) -> T");
+  expect(code).toContain("fn first<'a, T>(values: &'a Vec<T>) -> &'a T");
   expect(code).toContain("fn bonus<T: Scored>(player: &T)");
   expect(code).toContain("struct Pair<A, B>");
   expect(code).toContain("Pair::<i32, String>::new");

@@ -28,7 +28,7 @@ import { typeReceived } from "./sentValues.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
-import { lentMethod } from "./lentReturns.js";
+import { lendBlankets, lentMethod } from "./lentReturns.js";
 import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn, inferBorrows, type BorrowedReturn } from "./borrows.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
@@ -141,6 +141,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   declareRestStructs(program, ctx);
   prepareDerives(program, ctx);
   dropUnread(program, ctx);
+  lendBlankets(program, ctx);
   // setTimeout / setInterval: main runs in Tokio and waits for the timers (timers.ts).
   ctx.timers ||= usesTimers(program.body);
 
@@ -565,7 +566,11 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   }
   ctx.pushScope();
   const borrow = ctx.borrowedReturns.get(fn.name);
-  const params = fn.params.map((p, i) => writableParam(sig, i, declareParam(p.name, sig.params[i]!, ctx, borrow?.param === i || borrow?.params?.has(i) ? borrow.kind : undefined)));
+  const params = fn.params.map((p, i) => {
+    const lifetime = borrow?.record?.params.get(i);
+    const kind = borrow && (borrow.param === i || lifetime) ? borrow.kind : undefined;
+    return writableParam(sig, i, declareParam(p.name, sig.params[i]!, ctx, kind, lifetime));
+  });
   const result = writableResult(sig, renderType(ret, ctx.uses)) ?? renderType(ret, ctx.uses);
   const retCode = borrowedReturnType(borrow, ret, ctx) ?? (ctx.resultMode ? ` -> Result<${result}, crate::RustTsError>`
     : ret.name === "()" ? "" : ` -> ${result}`);
@@ -579,7 +584,10 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   ctx.inConst = false;
   ctx.resultMode = false;
   ctx.genericHeaders.push(() => {
-    const generics = borrow && !(borrow.kind === "struct" && borrow.param < 0) ? withLifetime(genericList(fn.typeParams, true, ctx.inferredBounds.get(sig))) : writableGenerics(sig, genericList(fn.typeParams, true, ctx.inferredBounds.get(sig)));
+    const base = genericList(fn.typeParams, true, ctx.inferredBounds.get(sig));
+    const generics = borrow && !(borrow.kind === "struct" && borrow.param < 0)
+      ? withLifetime(base, borrow.record && [...borrow.record.params.values()].join(", "))
+      : writableGenerics(sig, base);
     out.lines[header] = `${vis}${fn.async || (fn.name === "main" && ctx.timers) ? "async " : ""}${fn.constant ? "const " : ""}fn ${name}${texts?.lifetime ? withLifetime(generics) : generics}(${(texts?.params ?? params).join(", ")})${texts?.ret ?? retCode}${projectionClauses(fn.typeParams, ctx.inferredBounds.get(sig))} {`;
   });
   out.line("}");
@@ -588,7 +596,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   return out.lines;
 }
 
-export function declareParam(name: string, param: ParamInfo, ctx: Ctx, borrow?: BorrowedReturn["kind"]): string {
+export function declareParam(name: string, param: ParamInfo, ctx: Ctx, borrow?: BorrowedReturn["kind"], lifetime?: string): string {
   const { ty: t, mode } = param;
   const rn = typeofOnlyName(param, rustName(name)) ?? rustName(name);
   ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode, decl: param });
@@ -597,7 +605,7 @@ export function declareParam(name: string, param: ParamInfo, ctx: Ctx, borrow?: 
     return `${mut}${rn}: Option<${renderType(param.input, ctx.uses)}>`;
   }
   const type = t.trait && mode !== "owned" ? (t.closed || implArg(param) ? "impl " : "dyn ") + traitPath(t, ctx.uses) : renderType(t, ctx.uses);
-  if (borrow) return borrowedParam(rn, t, type, borrow, ctx);
+  if (borrow) return borrowedParam(rn, t, type, borrow, ctx, lifetime);
   if (t === DATA_VIEW) return viewParam(name, param, ctx);
   if (lentSlice(param)) {
     ctx.declare(name, { rustName: rn, ty: t, mutable: true, mode, decl: param, sliceView: true });
@@ -2349,7 +2357,7 @@ function emitStruct(
     return;
   }
   const borrowedField = ctx.borrowedFields.get(name);
-  out.line(`${vis}struct ${name}${borrowedField ? "<'a>" : genericList(info.typeParams, info.typeParams?.some(p => p.const) || [...info.fields.values()].some(f => namesProjection(f.ty) || appliesKind(f.ty)))} {`);
+  out.line(`${vis}struct ${name}${borrowedField ? "<" + [...borrowedField.values()].join(", ") + ">" : genericList(info.typeParams, info.typeParams?.some(p => p.const) || [...info.fields.values()].some(f => namesProjection(f.ty) || appliesKind(f.ty)))} {`);
   out.indent();
   for (const [fname, f] of info.fields) {
     const fvis = exported && !privateFields.has(fname) ? "pub " : exported && iteratedField(info, fname) ? "pub(crate) " : "";
@@ -2365,7 +2373,9 @@ function emitStruct(
       const wrapper = isString(storage) ? "PgText" : "PgNullableText";
       pgText.push([out.lines.length, [`    #[sqlx(try_from = "crate::rust_ts::postgres::${wrapper}")]`]]);
     }
-    const fieldTypeName = borrowedField?.has(fname) ? "&'a str" : renderType(storage, ctx.uses);
+    const fieldTypeName = borrowedField?.has(fname)
+      ? "&" + borrowedField.get(fname) + " " + (isString(storage) ? "str" : renderType(storage, ctx.uses))
+      : renderType(storage, ctx.uses);
     out.line(`${fvis}${rustName(fname)}: ${f.generatorShared ? "std::sync::Arc<std::sync::Mutex<" + fieldTypeName + ">>" : fieldTypeName},`);
     out.comments(fieldDecls.get(fname)?.after);
   }
@@ -2427,9 +2437,12 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
   emitConstructor(s, info, out, ctx);
   // Blanket implementations are emitted once, never again on each class.
   const traits = s.implements.map(ref => ctx.types.get(ref.name)!);
+  const shared = new Set<string>();
   for (const m of s.methods) {
     if (m.name === DISPOSE || isIteratorNext(info, m.name)) continue;
-    if (traits.some(t => t.methods.has(m.name))) continue;
+    const owners = traits.filter(t => t.methods.has(m.name));
+    if (owners.length === 1) continue;
+    if (owners.length > 1) shared.add(m.name);
     out.line();
     if (m.name === info.operators?.index || m.name === info.operators?.indexMut || isIndexSetter(info, m.name))
       out.line("#[allow(dead_code)]");
@@ -2467,7 +2480,7 @@ function emitClass(s: ClassDecl, ctx: Ctx, comments?: Comment[]): string[] {
       else if (name) out.line(`type ${name} = ${renderType(impl.args[i]!, ctx.uses)};`);
     });
     for (const m of s.methods) {
-      if (trait.methods.has(m.name)) emitMethod(m, info, false, out, ctx);
+      if (trait.methods.has(m.name)) emitMethod(m, info, false, out, ctx, undefined, shared.has(m.name));
     }
     selfViewMethods(trait, impl, true, ctx.uses).forEach(line => out.line(line));
     out.dedent();
@@ -2494,7 +2507,7 @@ export function methodHeader(head: string, info: TypeInfo, sig: FnSig, out: Out,
   });
 }
 
-function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, ctx: Ctx, signature?: MethodInfo): void {
+function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, ctx: Ctx, signature?: MethodInfo, delegate = false): void {
   enterGenerics(m.typeParams, ctx);
   const mi = signature ?? info.methods.get(m.name)!;
   const body = m.body ?? { kind: "Block" as const, body: [], pos: m.pos };
@@ -2503,9 +2516,9 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   ctx.pushScope();
   const dispose = m.name === DISPOSE;
   const self = dispose || isIteratorNext(info, m.name) || mi.receiver === "mut" ? ["&mut self"] : mi.receiver === "ref" ? ["&self"] : [];
-  const params = m.params.map((p, i) => declareParam(p.name, mi.params[i]!, ctx));
+  const params = m.params.map((p, i) => declareParam(delegate ? "arg" + i : p.name, mi.params[i]!, ctx));
   const vis = exported && !m.isPrivate ? "pub " : "";
-  const lent = info.isTrait ? undefined : lentMethod(mi);
+  const lent = lentMethod(mi);
   ctx.currentLent = lent;
   const retCode = lent ? borrowedReturnType(lent, mi.ret, ctx)!.replace("&'a ", "&") : mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${writableResult(mi, renderType(mi.ret, ctx.uses)) ?? renderType(generatorOutput(mi.ret, ctx), ctx.uses)}`;
   out.comments(m.comments, { doc: true });
@@ -2515,13 +2528,19 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   const method = dispose ? "drop" : display ? "__rust_ts_display" :
     m.name === "default" && info.standard?.factory ? "__rust_ts_default" : rustName(m.name);
   const head = `${vis}${asyncPrefix(mi)}fn ${method}${genericList(m.typeParams, true)}(${[...self, ...params].join(", ")})${retCode}`;
-  if (info.isTrait) closedMethod(m, info, mi, ctx);
+  if (info.isTrait) closedMethod(m, info, mi, ctx, !!lent);
   if (info.isTrait && !m.body) methodHeader(head, info, mi, out, ctx, ";");
   else {
     methodHeader(head, info, mi, out, ctx);
-    enterMethod(mi, ctx);
-    emitBody(body, mi.ret, m.name, m.pos, out, ctx, mi.params);
-    leaveMethod(ctx);
+    if (delegate) {
+      out.indent();
+      out.line(`Self::${method}(${["self", ...params.map((_, i) => "arg" + i)].join(", ")})`);
+      out.dedent();
+    } else {
+      enterMethod(mi, ctx);
+      emitBody(body, mi.ret, m.name, m.pos, out, ctx, mi.params);
+      leaveMethod(ctx);
+    }
     out.line("}");
   }
   ctx.currentLent = undefined;

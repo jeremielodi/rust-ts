@@ -8,6 +8,24 @@ import { compileAndRun, compileError, hasRustc, runRust, rust } from "./helpers.
 
 const native = it.concurrent.skipIf(!hasRustc());
 
+native("specializes the enum's borrowed T as String and i32", () => {
+  const r = compileAndRun(`
+    interface Source<T> { get(): T; echo<R>(x: R): R; }
+    class Cell<U> implements Source<U> {
+      item: U;
+      constructor(item: U) { this.item = item; }
+      get(): U { return this.item; }
+      echo<R>(x: R): R { return x; }
+    }
+    const text: Source<string> = new Cell<string>("Ada");
+    const count: Source<int> = new Cell<int>(42);
+    console.log(text.get().toUpperCase(), count.get(), text.echo(3));
+  `);
+  expect(r.rust).toContain("fn get(&self) -> &String");
+  expect(r.rust).toContain("fn get(&self) -> &i32");
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "ADA 42 3\n" });
+});
+
 const REPO = `interface Repo<T> { add(item: T): void; size(): int; each<R>(f: (item: T) => R): R[]; }
 class List<T> implements Repo<T> { items: T[] = []; add(item: T): void { this.items.push(item); } size(): int { return this.items.length; } each<R>(f: (item: T) => R): R[] { return this.items.map(f); } }
 class Sum implements Repo<int> { n: int = 0; add(item: int): void { this.n += item; } size(): int { return 1; } each<R>(f: (item: int) => R): R[] { return [f(this.n)]; } }

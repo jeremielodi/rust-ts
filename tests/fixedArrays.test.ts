@@ -5,6 +5,58 @@ import { compileAndRun, compileError, hasRustc, rust } from "./helpers.js";
 
 const native = it.concurrent.skipIf(!hasRustc());
 
+native("borrows indexed elements of fixed arrays without requiring Clone", () => {
+  const r = compileAndRun(`
+    interface Row { name: string; }
+    function first<T, N extends number>(xs: FixedArray<T, N>): T { return xs[0]; }
+    const rows: FixedArray<Row, 2> = [{ name: "one" }, { name: "two" }];
+    console.log(first(rows).name);
+    const saved = first(rows);
+    console.log(saved.name);
+  `);
+  expect(r.rust).toContain("fn first<'a, T, const N: usize>(xs: &'a [T; N]) -> &'a T");
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "one\none\n" });
+});
+
+native("borrows a fixed array and its first element through a const generic trait", () => {
+  const r = compileAndRun(`
+    interface Row { name: string; }
+    interface Source<N extends number> {
+      items(): FixedArray<Row, N>;
+      first(): Row;
+    }
+    class Shelf<N extends number> implements Source<N> {
+      rows: FixedArray<Row, N>;
+      constructor(rows: FixedArray<Row, N>) { this.rows = rows; }
+      items(): FixedArray<Row, N> { return this.rows; }
+      first(): Row { return this.rows[0]; }
+    }
+    function show(s: Source<2>): void { console.log(s.first().name, s.items()[1].name); }
+    const rows: FixedArray<Row, 2> = [{ name: "one" }, { name: "two" }];
+    const shelf = new Shelf<2>(rows);
+    show(shelf);
+    const saved = shelf.items();
+    const dynamic: Row[] = shelf.items();
+    console.log(saved[0].name, dynamic[1].name);
+  `);
+  expect(r.rust.match(/fn items\(&self\) -> &\[Row; N\]/g)).toHaveLength(2);
+  expect(r.rust.match(/fn first\(&self\) -> &Row/g)).toHaveLength(2);
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "one two\none two\n" });
+});
+
+native("keeps a fixed-array selection owned across different inputs", () => {
+  const r = compileAndRun(`
+    function pick<N extends number>(a: FixedArray<string, N>, b: FixedArray<string, N>, left: bool): string {
+      return left ? a[0] : b[0];
+    }
+    const a: FixedArray<string, 1> = ["one"];
+    const b: FixedArray<string, 1> = ["two"];
+    console.log(pick(a, b, false).toUpperCase());
+  `);
+  expect(r.rust).toMatch(/fn pick<.*\) -> String/);
+  expect(r).toMatchObject({ code: 0, warnings: "", stdout: "TWO\n" });
+});
+
 describe("arrays of a fixed size", () => {
   it("are Rust arrays, with sizes as const generics", () => {
     const code = rust(`

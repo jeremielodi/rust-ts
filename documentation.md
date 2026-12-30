@@ -1276,12 +1276,12 @@ fn describe<T: Named + Scored>(player: &T) -> String {
     format!("{}: {}", player.name(), player.score())
 }
 
-fn first<T: Clone>(items: &Vec<T>) -> T {
-    items[0].clone()
+fn first<'a, T>(items: &'a Vec<T>) -> &'a T {
+    &items[0]
 }
 
 fn main() {
-    println!("{} {} {}", describe::<Player>(&Player::new(String::from("Ada"), 42)), first::<String>(&vec![String::from("x"), String::from("y")]), first::<i32>(&vec![7, 8]));
+    println!("{} {} {}", describe::<Player>(&Player::new(String::from("Ada"), 42)), first::<String>(&vec![String::from("x"), String::from("y")]).to_owned(), *first::<i32>(&vec![7, 8]));
 }
 ```
 </details>
@@ -1295,6 +1295,32 @@ Ada: 42 x 7
 *Node.js: same output.*
 
 Functions, classes, methods, interfaces of fields (`Page<T>`) and interfaces of methods (`Repository<T>`) accept type parameters. Type arguments are inferred or written (`first<string>(...)`). Clone bounds are added when the body needs them.
+
+When every return path selects an element of the same borrowed array, a function like `first<T>` can return `&T`. Reading `first(rows).name` needs no copy of the row. A caller that keeps an owned value copies or clones the element at the call site.
+
+An instance method on `Shelf<T>` can also lend a value. For example, `first(): T { return this.items[0]; }` can become `fn first(&self) -> &T` when a caller reads `shelf.first().name`. All return paths must borrow from the receiver. A method that can return a separate argument keeps its owned result.
+
+A private, read-only record can store `items: int[]` as `items: &'a Vec<i32>`. Local literals and factory calls must all supply stable arrays. Temporary arrays and changes to the source during the borrow keep the field owned. Each borrowed field has its own lifetime. A factory returning two fields from the same input uses `Pair<'a, 'a>`. A literal string can use `'static`.
+
+For a local interface, a read such as `source.top().name` can produce `fn top(&self) -> &Row` in the trait and every implementation. All implementations must borrow from the receiver. If even one builds a new `Row`, the entire group keeps an owned result.
+
+A local `@blanket` getter such as `label<T extends Named>(x: T): string { return x.name(); }` can forward the reference through both the function and the trait. This requires one local source bound, no additional arguments and a borrowed result from every source implementation. The source and target interfaces must be non-generic.
+
+When compiling a program together with its TypeScript dependencies, the compiler groups implementations by interface declaration across files. A single implementation that constructs a value keeps the method owned in all modules. Entry-point exports and modules shared across programs retain their original signatures.
+
+For a local generic interface `Source<T>`, `top(): T` can become `fn top(&self) -> &T`. A concrete `Source<string>` implementation must then return `&String`. If it can return a string literal, all implementations keep an owned result.
+
+In `Shelf<T>`, a method `pick<K>(key: K, index: (k: K) => int): T` can lend `this.rows[index(key)]`. The method parameter `K` selects an element. A result whose type depends on `K` or that can come from a caller argument stays owned.
+
+With `@associatedType Item`, `read(): Item` can become `fn read(&self) -> &Self::Item` when all implementations borrow from the receiver. Interfaces using `@lends` retain their explicit lifetime handling.
+
+A function such as `first<T, N extends number>(xs: FixedArray<T, N>): T { return xs[0]; }` can borrow an element without requiring `T: Clone`. A method can also lend an entire field as `&[Row; N]`. A selection between two input parameters keeps an owned result.
+
+When a local interface uses a Rust enum for dispatch, each variant forwards the borrowed result directly. A trait method returning `&T` returns `&i32` on the enum for `Source<int>` and `&String` for `Source<string>`. If any implementation constructs a new value, that method keeps an owned result across all variants.
+
+In an abstract class, including a generic one, a default method can borrow its result when every return path calls an abstract method on `this` that lends a value. For example, `pick(i: int): Row { return i < 0 ? this.backup() : this.read(i); }` can return `&Row`. Early returns inside `if` follow the same rule. All overrides must also borrow from the receiver.
+
+Functions and methods can lend the element from `rows.find(test)!` or `rows.findLast(test)!` when all return paths borrow from the same parameter or receiver. A missing match still triggers the non-null assertion.
 
 ### Standard behavior of a class
 

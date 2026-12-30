@@ -35,6 +35,50 @@ console.log(log(new A()));`)).toContain("impl<T: Show + Clone> Log for T {");
 });
 
 describe("implementations for many types: native", () => {
+  native("keeps a blanket getter owned if one source constructs its result", () => {
+    const r = compileAndRun(`
+      interface Named { name(): string; }
+      interface Label { label(): string; }
+      /** @blanket Label */
+      function label<T extends Named>(value: T): string { return value.name(); }
+      class User implements Named {
+        text: string = "Ada";
+        name(): string { return this.text; }
+      }
+      class Guest implements Named {
+        name(): string { return "guest".toUpperCase(); }
+      }
+      const user = new User();
+      const guest = new Guest();
+      console.log(label(user).toUpperCase(), label(guest));
+    `);
+    expect(r.rust.match(/fn label\(&self\) -> String/g)).toHaveLength(2);
+    expect(r).toMatchObject({ code: 0, stdout: "ADA GUEST\n" });
+  });
+
+  native("forwards a borrowed getter through the blanket and free calls", () => {
+    const r = compileAndRun(`
+      interface Named { name(): string; }
+      interface Label { label(): string; }
+      /** @blanket Label */
+      function label<T extends Named>(value: T): string { return value.name(); }
+      class User implements Named {
+        text: string = "Ada";
+        name(): string { return this.text; }
+      }
+      function show(x: Label): void { console.log(x.label().toUpperCase()); }
+      const user = new User();
+      show(user);
+      console.log(label(user).toUpperCase());
+      const saved = label(user);
+      console.log(saved);
+    `);
+    expect(r.rust.match(/fn label\(&self\) -> &str/g)).toHaveLength(2);
+    expect(r.rust).toContain("fn label<'a, T: Named>(value: &'a T) -> &'a str");
+    expect(r.rust).not.toContain("value.name().to_owned()");
+    expect(r).toMatchObject({ code: 0, warnings: "", stdout: "ADA\nADA\nAda\n" });
+  });
+
   native("gives the output of Node.js", async () => {
     const file = "examples/genericImpls.ts";
     const r = runRust(compile(readFileSync(file, "utf8"), file));

@@ -4008,9 +4008,35 @@ fn parser<'a>(input: &'a str) -> Parser<'a> { Parser { input } }
 fn read_input<'a>(parser: &'a Parser) -> &'a str { parser.input }
 ```
 
-L'inférence vise les fonctions synchrones qui renvoient une partie d'un argument : un texte, un tableau ou une structure (`p.name`, `rows[i]`, `s.items[0].tags`), y compris les fonctions génériques et exportées. Elle couvre aussi les retours de `xs.subarray(...)` et `s.slice(...)` dans les fonctions privées. Une tranche de texte utilise `Cow<'a, str>` pour pouvoir remplacer un demi-caractère UTF-16 si nécessaire. Une structure privée peut emprunter plusieurs textes, avec une seule durée de vie. Elle est créée par une fonction ou par un littéral (`const e: Entry = { key, value };`). Une vue locale constante reste empruntée tant que sa source n'est ni modifiée, ni déplacée, ni capturée. Les fonctions passées en rappel gardent leur signature possédée. La valeur renvoyée peut aussi être un ternaire (`ok ? p.a : p.b`), la variable d'une boucle ou un texte littéral.
+L'inférence vise les fonctions synchrones qui renvoient une partie d'un argument : un texte, un tableau ou une structure (`p.name`, `rows[i]`, `s.items[0].tags`), y compris les fonctions génériques et exportées. Elle couvre aussi les retours de `xs.subarray(...)` et `s.slice(...)` dans les fonctions privées. Une tranche de texte utilise `Cow<'a, str>` pour pouvoir remplacer un demi-caractère UTF-16 si nécessaire. Une structure privée peut emprunter plusieurs textes ou tableaux, avec une durée de vie par champ. Si deux champs proviennent du même paramètre, la fonction leur attribue la même durée de vie dans son type de retour. Elle est créée par une fonction ou par un littéral (`const e: Entry = { key, value };`). Une vue locale constante reste empruntée tant que sa source n'est ni modifiée, ni déplacée, ni capturée. Les fonctions passées en rappel gardent leur signature possédée. La valeur renvoyée peut aussi être un ternaire (`ok ? p.a : p.b`), la variable d'une boucle ou un texte littéral.
 
 Les méthodes suivent la même règle quand le programme lit une partie du résultat : `top(): Row { return this.rows[0]; }` devient `fn top(&self) -> &Row`, et `table.top().tags.length` ne copie rien. Un texte prêté est affiché ou comparé sans copie. La copie reste là où la valeur est gardée, ou quand l'objet change dans la même expression. Voir [lentParts.ts](examples/lentParts.ts).
+
+Une fonction générique comme `first<T>(xs: T[]): T` peut renvoyer `&T` si toutes les branches lisent un élément du même tableau emprunté. Lire `first(rows).name` ne copie pas la ligne. Si l'appelant garde une valeur indépendante, le compilateur effectue la copie au point d'appel.
+
+Dans une classe `Shelf<T>`, une méthode `first(): T { return this.items[0]; }` peut devenir `fn first(&self) -> &T` si un appel lit directement le résultat, par exemple `shelf.first().name`. Si une branche renvoie un argument extérieur à l'objet, la méthode garde un résultat possédé.
+
+Dans une structure privée utilisée en lecture seule, `items: int[]` peut devenir `items: &'a Vec<i32>`. Le compilateur vérifie les constructions locales et les fonctions qui créent la structure. Si une construction fournit un tableau temporaire ou si la source est modifiée pendant l’emprunt, le champ reste possédé.
+
+Une interface locale peut aussi prêter une valeur. Si toutes les classes renvoient une partie de `this`, une lecture comme `source.top().name` peut faire passer la signature de `top()` à `fn top(&self) -> &Row` dans le trait et toutes ses implémentations. Si une classe construit un nouveau `Row`, toutes gardent un résultat possédé.
+
+Une fonction locale `@blanket` comme `label<T extends Named>(x: T): string { return x.name(); }` peut transmettre la référence de `name()` à travers le trait et la fonction. Cette optimisation couvre un seul trait source local, sans autre argument, si toutes les classes empruntent leur résultat.
+
+Dans un programme compilé avec ses dépendances TypeScript, cette analyse couvre aussi les interfaces importées. Le compilateur regroupe les classes par déclaration d’interface, même si elles se trouvent dans des fichiers différents. Les interfaces exportées par le point d’entrée et les modules partagés entre plusieurs programmes gardent leurs signatures d’origine.
+
+Dans une interface locale `Source<T>`, la méthode `top(): T` peut devenir `fn top(&self) -> &T`. Une classe qui implémente `Source<string>` doit alors fournir `&String`. Si elle peut renvoyer un texte littéral, toutes les implémentations gardent un résultat possédé.
+
+Dans `Shelf<T>`, une méthode `pick<K>(key: K, index: (k: K) => int): T` peut prêter `this.rows[index(key)]`. Le paramètre `K` sert à choisir l’élément. Si le type de retour dépend de `K` ou qu’une branche renvoie un argument de l’appelant, le résultat reste possédé.
+
+Avec `@associatedType Item`, une méthode `read(): Item` peut devenir `fn read(&self) -> &Self::Item` si toutes les implémentations empruntent leur résultat à `this`. Les interfaces qui utilisent `@lends` conservent leur gestion explicite des durées de vie.
+
+Pour un tableau fixe, `first<T, N extends number>(xs: FixedArray<T, N>): T { return xs[0]; }` peut emprunter l’élément sans exiger `T: Clone`. Une méthode peut aussi prêter un champ entier sous la forme `&[Row; N]`. Si le résultat peut provenir de deux paramètres différents, il reste possédé.
+
+Quand le compilateur représente une interface locale par une énumération Rust, chaque variante peut transmettre la référence de la classe sans copie. Par exemple, pour `Source<int>`, une méthode qui renvoie `&T` dans le trait renvoie `&i32` dans l’énumération. Si une variante construit une valeur, cette méthode garde un résultat possédé pour toutes les variantes.
+
+Dans une classe abstraite, même générique, une méthode par défaut peut emprunter son résultat si chaque branche appelle une méthode abstraite de `this` qui renvoie une référence. Par exemple, `pick(i: int): Row { return i < 0 ? this.backup() : this.read(i); }` peut renvoyer `&Row`. Les retours anticipés avec `if` suivent la même règle. Toutes les redéfinitions doivent aussi emprunter leur résultat.
+
+Les fonctions et méthodes peuvent aussi renvoyer une référence pour `rows.find(test)!` ou `rows.findLast(test)!` si le tableau provient du même paramètre ou de `this` sur tous les chemins. Une recherche sans résultat conserve le comportement de `!`.
 
 Sous Node.js, lance l'exemple avec `node --import tsx --import ./prelude/node.mjs examples/async/run.mjs examples/borrowedReturns.ts`.
 
