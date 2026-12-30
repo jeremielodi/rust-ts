@@ -1478,6 +1478,11 @@ function emitBlockBody(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
 }
 
 /** `return`, `break` or `continue` that leaves the statements (not those of their own loops). */
+/** `for (;;) { ... }` without a break: only an error or a return leaves it. */
+function neverEnds(last: Stmt | undefined): boolean {
+  return last?.kind === "LoopStmt" && (!last.test || (last.test.kind === "Literal" && last.test.value === true)) && !exitOf([last.body], false);
+}
+
 function exitOf(stmts: Stmt[], returns: boolean, inLoop = false, inSwitch = false): Stmt | undefined {
   for (const s of stmts) {
     const found = s.kind === "ReturnStmt" || (s.kind === "YieldStmt" && s.closes) ? (returns ? s : undefined)
@@ -1535,7 +1540,7 @@ function emitTry(s: TryStmt, ret: Ty, out: Out, ctx: Ctx): void {
     return;
   }
   const label = `try_${ctx.tryLabels.length + 1}`;
-  const plain = alwaysReturns(s.block.body, ctx);
+  const plain = alwaysReturns(s.block.body, ctx) || neverEnds(s.block.body.at(-1));
   let used = false;
   if (s.param) forEachExpr(handler, e => { if (e.kind === "Identifier" && e.name === s.param) used = true; });
   const error = used ? ctx.freshName(rustName(s.param!)) : undefined;

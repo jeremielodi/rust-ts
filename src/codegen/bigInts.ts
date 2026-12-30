@@ -6,7 +6,9 @@
 //   Number(a), a.toString(16)  →  crate::rust_ts_bigint_number(&a), a.to_str_radix(16)
 // As in JavaScript, bigint and number do not mix in an operation; / and % round towards zero.
 import type { AssignExpr, BinaryExpr, CallExpr, Expr, Literal, UnaryExpr } from "../ast.js";
+import { blockCalls } from "./argumentOrder.js";
 import { fail, type Ctx, type FnSig } from "./context.js";
+import { catches, propagate } from "./errors.js";
 import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { BIGINT, F64, STRING, isBigInt, isFloat, isInt, isKnown, isString, type Ty } from "./types.js";
@@ -24,6 +26,8 @@ function known(e: Expr): bigint | undefined {
   if (bigintLiteral(e)) return BigInt(e.value as string);
   return e.kind === "UnaryExpr" && e.op === "-" && bigintLiteral(e.operand) ? -BigInt(e.operand.value as string) : undefined;
 }
+
+export const bigintLiteralValue = known;
 
 function value(n: bigint): string {
   if (BigInt.asIntN(32, n) === n) return `${NAME}::from(${n})`;
@@ -74,6 +78,14 @@ function shift(left: string, right: Expr, op: string, ctx: Ctx): string {
   return `crate::rust_ts_bigint_shift(${left}, ${by}, ${op === "<<"})`;
 }
 
+/** `a / b`, `a ** b`, `a << b` where a try catches the RangeError; both operands are borrowed. */
+function tested(op: string, left: string, right: string, node: Expr, ctx: Ctx): string {
+  const call = op === "**" ? `rust_ts_try_pow(${left}, ${right})` : op === "/" || op === "%" ? `rust_ts_try_divide(${left}, ${right}, ${op === "%"})`
+    : `rust_ts_try_shift(${left}, ${right}, ${op === "<<"})`;
+  blockCalls.add(node);
+  return propagate(`crate::${call}`, node, ctx);
+}
+
 /** The value behind a reference, whatever the expression is. */
 function borrow(e: Expr, ctx: Ctx): string {
   const code = operand(e, ctx, UNARY, false);
@@ -89,6 +101,7 @@ export function emitBigIntBinary(e: BinaryExpr, lt: Ty, rt: Ty, ctx: Ctx): strin
   }
   if (!bigIntBinaryType(op, lt, rt)) return undefined;
   if (!isBigInt(lt) || !isBigInt(rt)) mixed(op, e.pos);
+  if (catches(e, ctx)) return tested(op, borrow(e.left, ctx), borrow(e.right, ctx), e, ctx);
   if (op === "**") {
     const n = known(e.right), base = known(e.left);
     const by = n !== undefined && n >= 0n && n < 2n ** 32n ? String(n) : `crate::rust_ts_bigint_exponent(${borrow(e.right, ctx)})`;
@@ -125,9 +138,10 @@ export function emitBigIntAssign(e: AssignExpr, target: string, targetTy: Ty, ct
   let root = e.value;
   while (root.kind === "MemberExpr" || root.kind === "IndexExpr") root = root.object;
   const same = isPlace(e.value) && usesName(e.target, root) && isBigInt(inferType(e.value, ctx));
-  if (same && !SHIFTS.has(op)) return `${place} = &${place} ${op} ${operand(e.value, ctx, UNARY, false)}`;
+  if (same && !catches(e, ctx) && !SHIFTS.has(op)) return `${place} = &${place} ${op} ${operand(e.value, ctx, UNARY, false)}`;
   if (e.postfix) return `${place} ${e.op} 1`;
   if (!isBigInt(inferType(e.value, ctx))) mixed(e.op, e.pos);
+  if (catches(e, ctx)) return `${place} = ${tested(op, "&" + place, borrow(e.value, ctx), e, ctx)}`;
   if (ARITHMETIC.has(op)) return `${place} ${e.op} ${operand(e.value, ctx, 0, true)}`;
   if (BITS.has(op)) return `${place} ${e.op} ${operand(e.value, ctx, 0, false)}`;
   if (!SHIFTS.has(op)) return fail(`${e.op} is not supported on a bigint`, e.pos);
@@ -189,10 +203,12 @@ export function emitBigIntCall(e: CallExpr, ctx: Ctx): string | undefined {
   const t = inferType(arg, ctx);
   if (isBigInt(t)) return `${wrap(arg, ctx, ATOM)}.clone()`;
   if (isInt(t) || t.name === "bool") return `${NAME}::from(${arg.kind === "Literal" || t.name !== "bool" ? "" : "u8::from("}${emitExpr(arg, ctx)}${arg.kind === "Literal" || t.name !== "bool" ? "" : ")"})`;
+  const caught = catches(e, ctx);
+  if (isFloat(t) && caught) return propagate(`crate::rust_ts_try_double(${emitExpr(arg, ctx)}, crate::rust_ts_double)`, e, ctx);
   if (isFloat(t)) return `crate::rust_ts_bigint_double(${emitExpr(arg, ctx)})`;
   if (isString(t)) {
-    if (arg.kind === "Literal") return `crate::rust_ts_bigint(${JSON.stringify(String(arg.value))})`;
-    return `crate::rust_ts_bigint(${lent(arg, ctx) ? "" : "&"}${wrap(arg, ctx, UNARY)})`;
+    const text = arg.kind === "Literal" ? JSON.stringify(String(arg.value)) : `${lent(arg, ctx) ? "" : "&"}${wrap(arg, ctx, UNARY)}`;
+    return caught ? propagate(`crate::rust_ts_try_bigint(${text})`, e, ctx) : `crate::rust_ts_bigint(${text})`;
   }
   return fail(isKnown(t) ? "BigInt converts a number, a boolean or a string" : "BigInt needs a value of a known type", arg.pos);
 }
@@ -207,7 +223,7 @@ export const bigIntBits = (e: Expr, name: string, ctx: Ctx): string => {
 
 export const fromBits = (code: string): string => `${NAME}::from(${code})`;
 
-export const usesBigInt = (rust: string, ctx: Ctx): boolean => (/\bBigInt\b/.test(rust) && !ctx.types.has("BigInt")) || rust.includes("num_bigint::") || /\brust_ts_bigint/.test(rust);
+export const usesBigInt = (rust: string, ctx: Ctx): boolean => (/\bBigInt\b/.test(rust) && !ctx.types.has("BigInt")) || rust.includes("num_bigint::") || /\brust_ts_(?:bigint|try_(?:bigint|double|divide|pow|shift)\b)/.test(rust);
 
 const HELPERS: Record<string, string> = {
   rust_ts_bigint: `/** BigInt(text): decimal, or 0x, 0o and 0b digits; spaces around them are ignored. */
@@ -272,8 +288,66 @@ pub fn rust_ts_bigint_wrap(bits: u32, x: &BigInt, signed: bool) -> BigInt {
 }`,
 };
 
+/** The helpers above, for a try: their name there, and the type that they give. */
+const CAUGHT: Record<string, [string, string]> = { rust_ts_try_bigint: ["rust_ts_bigint", "BigInt"] };
+
+const TESTED: Record<string, string> = {
+  rust_ts_try_double: `/** BigInt(x): only an integer has a value. */
+pub fn rust_ts_try_double<D: std::fmt::Display>(x: f64, shown: impl Fn(f64) -> D) -> Result<BigInt, RustTsError> {
+    if !x.is_finite() || x.fract() != 0.0 {
+        let message = format!("The number {} cannot be converted to a BigInt because it is not an integer", shown(x));
+        return Err(RustTsError::new("RangeError", message));
+    }
+    Ok(format!("{x:.0}").parse().unwrap())
+}`,
+  rust_ts_try_divide: `/** a / b, or the rest of the division. */
+pub fn rust_ts_try_divide(a: &BigInt, b: &BigInt, rest: bool) -> Result<BigInt, RustTsError> {
+    if b == &BigInt::from(0) {
+        return Err(RustTsError::new("RangeError", "Division by zero".to_string()));
+    }
+    Ok(if rest { a % b } else { a / b })
+}`,
+  rust_ts_try_pow: `/** a ** b: JavaScript stops at 2 ** 30 bits. */
+pub fn rust_ts_try_pow(a: &BigInt, b: &BigInt) -> Result<BigInt, RustTsError> {
+    if b < &BigInt::from(0) {
+        return Err(RustTsError::new("RangeError", "Exponent must be non-negative".to_string()));
+    }
+    // 0, 1 and -1 stay small.
+    if a.bits() <= 1 {
+        let exponent = if b == &BigInt::from(0) { 0 } else if b.bit(0) { 1 } else { 2 };
+        return Ok(a.pow(exponent));
+    }
+    match u32::try_from(b) {
+        Ok(n) if (a.bits() - 1).saturating_mul(u64::from(n)) < 1 << 30 => Ok(a.pow(n)),
+        _ => Err(RustTsError::new("RangeError", "Maximum BigInt size exceeded".to_string())),
+    }
+}`,
+  rust_ts_try_shift: `/** a << by and a >> by: a negative distance shifts the other way. */
+pub fn rust_ts_try_shift(a: &BigInt, by: &BigInt, left: bool) -> Result<BigInt, RustTsError> {
+    let zero = BigInt::from(0);
+    let left = left == (by >= &zero);
+    match u32::try_from(by.magnitude()) {
+        _ if a == &zero => Ok(zero),
+        Ok(n) if !left => Ok(a >> n),
+        Ok(n) if a.bits() + u64::from(n) <= 1 << 30 => Ok(a << n),
+        Err(_) if !left => Ok(BigInt::from(if a < &zero { -1 } else { 0 })),
+        _ => Err(RustTsError::new("RangeError", "Maximum BigInt size exceeded".to_string())),
+    }
+}`,
+};
+
 /** rust_ts/bigints.rs: the conversions that the program uses. */
 export function bigIntRuntime(rust: string): string | undefined {
   const used = Object.keys(HELPERS).filter(name => new RegExp(`\\b${name}\\b`).test(rust));
-  return used.length ? `use num_bigint::BigInt;\n\n${used.map(name => HELPERS[name]).join("\n\n")}\n` : undefined;
+  // The form for a try gives the error instead of ending the program.
+  const code = used.map(name => HELPERS[name]!);
+  for (const [name, [plain, ret]] of Object.entries(CAUGHT)) {
+    if (!new RegExp(`\\b${name}\\b`).test(rust)) continue;
+    const [doc, ...rest] = HELPERS[plain]!.split("\n");
+    code.push([doc!, rest.join("\n").replace(plain, name).replace(`-> ${ret} {`, `-> Result<${ret}, RustTsError> {`)
+      .replace(/return (.*);/g, "return Ok($1);")
+      .replace(/panic!\("(\w+): (.*)"\)/, 'Err(RustTsError::new("$1", format!("$2")))')].join("\n"));
+  }
+  for (const [name, text] of Object.entries(TESTED)) if (new RegExp(`\\b${name}\\b`).test(rust)) code.push(text);
+  return code.length ? `use num_bigint::BigInt;\n${code.some(c => c.includes("RustTsError")) ? "use super::error::RustTsError;\n" : ""}\n${code.join("\n\n")}\n` : undefined;
 }

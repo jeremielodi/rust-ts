@@ -3,15 +3,18 @@ import { fail, rustName, type Ctx, type ParamInfo } from "./context.js";
 import { integer } from "../patternInteger.js";
 import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { bigIntBits, fromBits } from "./bigInts.js";
+import { catches, propagate } from "./errors.js";
 import { BIGINT, isBytes, isFloat, isInt, ty, UNIT, type Ty } from "./types.js";
 
 export const DATA_VIEW = ty("DataView");
 
-function index(e: Expr, ctx: Ctx): string {
+/** `checked`: the bounds are tested afterwards, with the number as it is written. */
+function index(e: Expr, ctx: Ctx, checked = false): string {
   if (!isInt(inferType(e, ctx))) fail("expected an integer byte offset or length", e.pos);
   if (e.kind === "UnaryExpr" && e.op === "-" && e.operand.kind === "Literal" && Number(e.operand.value) > 0)
     fail("negative byte offset or length", e.pos);
   const code = emitExpr(e, ctx);
+  if (checked) return e.kind === "Literal" ? code + "usize" : code;
   return e.kind === "Literal" ? code + "usize"
     : `<usize as std::convert::TryFrom<_>>::try_from(${code}).expect("invalid byte offset or length")`;
 }
@@ -90,8 +93,9 @@ export function emitDataViewLet(s: LetDecl, declared: Ty | undefined, ctx: Ctx):
   const writable = ctx.mutated.has(s);
   if (writable && source.mode === "ref") fail("a writable DataView requires a mutable buffer", root.pos);
   const [, offset, length] = e.args;
-  const start = part ? part.start : offset ? index(offset, ctx) : "0usize";
-  const size = !part && length ? index(length, ctx) : undefined;
+  const tested = !part && catches(e, ctx);
+  const start = part ? part.start : offset ? index(offset, ctx, tested) : "0usize";
+  const size = !part && length ? index(length, ctx, tested) : undefined;
   const name = rustName(s.name);
   const off = ctx.freshName("_byte_offset", [name]);
   const borrow = writable ? "&mut " : "&";
@@ -99,6 +103,10 @@ export function emitDataViewLet(s: LetDecl, declared: Ty | undefined, ctx: Ctx):
   ctx.declare(s.name, { rustName: name, ty: DATA_VIEW, mutable: false, mode: writable ? "mut" : "ref", decl: s, byteOffset: part ? undefined : off });
   // Evaluate arguments before borrowing. Two slices avoid overflow in offset + length.
   if (part) return `let ${name}: ${borrow}[u8] = ${borrow}${bytes}[..];`;
+  if (tested) return `let (${name}, ${off}): (${borrow}[u8], usize) = {
+    let (start, end) = ${propagate(`crate::rust_ts_try_view(${bytes}.len(), ${start}, ${size ? `Some(${size})` : "None::<usize>"})`, e, ctx)};
+    (${borrow}${bytes}[start..end], start)
+};`;
   return `let (${name}, ${off}): (${borrow}[u8], usize) = {
     let (start, ${size ? "size, " : ""}bytes) = (${start}, ${size ? size + ", " : ""}${borrow}${bytes}[..]);
     (${borrow}bytes[start..]${size ? "[..size]" : ""}, start)
@@ -125,7 +133,7 @@ export function emitDataViewCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
   const min = write ? 2 : 1;
   if (e.args.length < min || e.args.length > min + (width === 1 ? 0 : 1))
     fail("invalid arguments to DataView." + c.property, e.pos);
-  const offset = index(e.args[0]!, ctx);
+  const tested = catches(e, ctx), offset = index(e.args[0]!, ctx, tested);
   const flag = e.args[min];
   if (flag && inferType(flag, ctx).name !== "bool") fail("littleEndian must be a boolean", flag.pos);
   const endian = (little: string, big: string) => !flag || flag.kind === "Literal"
@@ -133,12 +141,14 @@ export function emitDataViewCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
   const at = ctx.freshName("_at");
   const val = ctx.freshName("_value", [at]);
   const bytes = `${view.rustName}[${at}..][..${width}]`;
+  const test = tested ? ` let ${at} = ${propagate(`crate::rust_ts_try_offset(${view.rustName}.len(), ${at}, ${width})`, e, ctx)};` : "";
   if (write) {
     const cast = big ? bigIntBits(e.args[1]!, name, ctx) : binaryValue(e.args[1]!, name, ctx);
     const raw = endian(val + ".to_le_bytes()", val + ".to_be_bytes()");
-    return `{ let ${at} = ${offset}; let ${val}: ${name} = ${cast}; let ${val} = ${raw}; ${bytes}.copy_from_slice(&${val}); }`;
+    return `{ let ${at} = ${offset}; let ${val}: ${name} = ${cast}; let ${val} = ${raw};${test} ${bytes}.copy_from_slice(&${val}); }`;
   }
   const raw = `<[u8; ${width}] as std::convert::TryFrom<&[u8]>>::try_from(&${bytes}).unwrap()`;
   const read = endian(name + "::from_le_bytes(" + raw + ")", name + "::from_be_bytes(" + raw + ")");
+  if (tested) return `{ let ${at} = ${propagate(`crate::rust_ts_try_offset(${view.rustName}.len(), ${offset}, ${width})`, e, ctx)}; ${big ? fromBits(read) : read} }`;
   return `{ let ${at} = ${offset}; ${big ? fromBits(read) : read} }`;
 }

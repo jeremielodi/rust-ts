@@ -890,7 +890,7 @@ console.log(packet[1], packet[2]); // 18 52
 
 Les positions sont en octets et partent du début de la vue. Les méthodes `get` et `set` acceptent les formats `Int8`, `Uint8`, `Int16`, `Uint16`, `Int32`, `Uint32`, `Float32` et `Float64`. Pour les valeurs sur plusieurs octets, l’ordre par défaut est big-endian. Passe `true` en dernier argument pour lire ou écrire en little-endian.
 
-Rust stocke le tableau dans un `Vec<u8>`. Une vue locale emprunte une tranche `&[u8]` ou `&mut [u8]` sans copier le paquet. Construis-la sur le tableau d’origine et donne le décalage et la longueur au constructeur. Pour une vue en écriture, attends sa dernière utilisation avant de relire le tableau. Passe le tableau aux fonctions et crée la vue sur place. Un accès hors limites arrête le programme Rust. Voir [binaryData.ts](examples/binaryData.ts).
+Rust stocke le tableau dans un `Vec<u8>`. Une vue locale emprunte une tranche `&[u8]` ou `&mut [u8]` sans copier le paquet. Construis-la sur le tableau d’origine et donne le décalage et la longueur au constructeur. Pour une vue en écriture, attends sa dernière utilisation avant de relire le tableau. Passe le tableau aux fonctions et crée la vue sur place. Un accès hors limites donne une `RangeError` qu'un `try` attrape, comme dans [rangeErrors.ts](examples/rangeErrors.ts). Hors d'un `try`, il arrête le programme. Voir [binaryData.ts](examples/binaryData.ts).
 
 Une vue se passe à une fonction (`function lire(vue: DataView): int`), qui la reçoit comme `&[u8]`, ou `&mut [u8]` si elle écrit. `new ArrayBuffer(n)` crée les octets, lus par un `DataView` ou donnés à un `Uint8Array`. En JavaScript, les deux partagent leur mémoire : rust-ts refuse donc d'utiliser le tampon après l'avoir donné au tableau. `new DataView(part.buffer, part.byteOffset, part.byteLength)` lit un `subarray`. Une vue ne peut pas être stockée dans un champ ni renvoyée. Voir [examples/byteViews.ts](examples/byteViews.ts).
 
@@ -2282,7 +2282,7 @@ Un `bigint` devient un `BigInt` de la bibliothèque num-bigint. Le programme pas
 - `**` s'applique à deux `bigint`. Pour des nombres, utilise `Math.pow`.
 - `BigInt(texte)`, `BigInt.asIntN` et `BigInt.asUintN` suivent JavaScript. Un `DataView` lit et écrit des entiers de 64 bits avec `getBigInt64`, `getBigUint64`, `setBigInt64` et `setBigUint64`.
 - `console.log(grand)` affiche `5n`, et un texte `${grand}` contient `5`. Une liste affichée entière montre ses valeurs sans le `n`.
-- Une division par zéro ou `BigInt("abc")` arrête le programme : un `try` ne les attrape pas.
+- Un `try` attrape une division par zéro (`RangeError`) et `BigInt("abc")` (`SyntaxError`), avec les messages de Node.js. Hors d'un `try`, l'erreur arrête le programme. Voir [rangeErrors.ts](examples/rangeErrors.ts).
 
 Voir [bigInts.ts](examples/bigInts.ts).
 

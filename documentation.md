@@ -290,7 +290,7 @@ Output:
 - `bigint` and `number` do not mix in an operation: write `BigInt(n)` or `Number(big)`. `**` applies to two `bigint` values. For numbers, use `Math.pow`.
 - `BigInt(text)`, `big.toString(16)`, `BigInt.asIntN(64, big)` and `BigInt.asUintN(64, big)` give the results of JavaScript. A `bigint` can be a Map key.
 - `console.log(big)` prints `5n`, and `` `${big}` `` is `5`. A list printed whole shows its values without the `n`.
-- An operation that throws in JavaScript, such as a division by zero or `BigInt("abc")`, stops the program: a `try` does not catch it.
+- A `try` catches the errors of these operations, with the class and the message of Node.js: a division by zero, a result that is too large, `BigInt("abc")` and `BigInt(1.5)`. It also catches a DataView access outside its bounds. Without a `try`, the error ends the program. An error that starts in a method or a callback called inside a `try` is refused at compile time, as for `throw`. See [rangeErrors.ts](examples/rangeErrors.ts).
 
 See [bigInts.ts](examples/bigInts.ts).
 

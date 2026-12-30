@@ -17,6 +17,7 @@ import { callSig, inferType, patternBindingType } from "./expr.js";
 import { patternLeaf } from "./matchPatterns.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
+import { throwsRangeError } from "./rangeErrors.js";
 import { keepsFunction, keptParam, markThreadInput, storedCallee } from "./storedFunctions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
@@ -439,6 +440,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           assigning = quiet = false;
           visit(e.value, e.op === "=" ? "owned" : "ref");
           flow.assign(e.target, e.value, e.op, e.pos);
+          if (throwsRangeError(e, ctx)) site(e, "builtin", e.pos);
           break;
         case "ConditionalExpr":
           visit(e.test);
@@ -462,6 +464,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (e.op === "===" || e.op === "!==") wantTexts([e.left, e.right], ctx);
             visit(e.left);
             visit(e.right);
+            if (throwsRangeError(e, ctx)) site(e, "builtin", e.pos);
           }
           break;
         case "UnaryExpr": visit(e.operand, e.op === "delete" ? "mut" : undefined); break;
@@ -638,6 +641,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             uses.push(live => ctx.spawns.set(call, { live: new Set([...live].map(b => (b as { name: string }).name)), crossing: spawn.crossing }));
           }
           if (e.kind === "CallExpr") flow.call(e, fn, writesReceiver, consumesArg);
+          if (!failing && throwsRangeError(e, ctx)) failing = ["builtin"];
           if (failing) site(e, failing[0], e.pos, failing[1]);
           break;
         }
