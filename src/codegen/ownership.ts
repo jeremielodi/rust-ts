@@ -28,6 +28,8 @@ import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { noteImplArgs } from "./implArgs.js";
 import { callbackOf, giveArrow, keepArrow, giveOptional, holdFunction, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
+import { isJoined, joinArrow } from "./joinedCalls.js";
+import { isPromiseAll } from "./promises.js";
 import { staysOnThread } from "./sentFunctions.js";
 import { checkAsyncArguments, ownAsyncParameters } from "./asyncArguments.js";
 import { boxedShape, expectFunctions, isStoredArrow, shapeOf, storedArrowSig } from "./storedErrors.js";
@@ -624,6 +626,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           let writesReceiver = false;
           let failing: [ErrorSite["kind"], FnSig?] | undefined;
           if (e.kind === "NewExpr" && fn) failing = ["method", fn];
+          // Promise.all(items.map(async ...)): the errors of the arrow are those of the join (promiseErrors.ts).
+          const joins = e.kind === "CallExpr" && isPromiseAll(e, ctx) && e.args[0]?.kind === "CallExpr" ? e.args[0].args[0] : undefined;
+          if (joins?.kind === "ArrowExpr" && joins.async) failing = ["call", joinArrow(joins)];
           // new RegExp(text): a SyntaxError when the pattern is translated at run time (regexNew.ts).
           if (e.kind === "NewExpr" && regExpNewFails(e, ctx)) failing = ["builtin"];
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && !ctx.lookup(e.callee.name)) {
@@ -717,7 +722,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const takenTypes = takes && (e.kind === "CallExpr" || !ctx.types.get(e.className)?.typeParams?.length) ? fn?.params[i]?.ty.args.slice(0, -1) : undefined;
             giveOptional(a, target?.params[i]);
             if (a.kind === "ArrowExpr") {
-              giveArrow(a, takes);
+              if (!isJoined(a)) giveArrow(a, takes);
               if (takenTypes) arrowTypes.set(a, takenTypes);
             }
             if (a.kind === "ArrowExpr" && !kept && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && !isWs(inferType(e.callee.object, ctx))) {
@@ -733,11 +738,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               closed += closes;
               later += waits;
               if (given) named.push({ sig: given, later, closed });
-              const types = given ? takenTypes ?? [] : method === "reduce" || method === "reduceRight" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
+              const types = given && !isJoined(a) ? takenTypes ?? [] : method === "reduce" || method === "reduceRight" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
                 : method === "sort" || method === "toSorted" ? [item, item] : regexCallbackTypes(e, ctx) ?? textCallbackTypes(e, ctx) ?? [item, I32];
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
               const element = a.params[method === "reduce" || method === "reduceRight" ? 1 : 0];
-              if (element && !given) flow.rename(element.name, e.callee.object, true);
+              if (element && (!given || isJoined(a))) flow.rename(element.name, e.callee.object, true);
               if (a.body.kind === "Block") stmt(a.body);
               else visit(a.body, "owned");
               armDepth--;

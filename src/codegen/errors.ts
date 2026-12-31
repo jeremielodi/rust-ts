@@ -9,6 +9,7 @@ import { escapingCallbacks, givenTo, isCallback, linkedCallbacks, linkedReturns 
 import { followStored, isShape, isStoredArrow, writtenFails } from "./storedErrors.js";
 import { fail, type Ctx, type ErrorFlow, type ErrorSite, type FnSig } from "./context.js";
 import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./expr.js";
+import { leavesFuture, noteFailure } from "./joinedCalls.js";
 import { forEachNode } from "./lending.js";
 import { ERROR, STRING, ty, type Ty } from "./types.js";
 
@@ -123,6 +124,7 @@ export function checkErrors(ctx: Ctx): void {
 function destination(node: object, ctx: Ctx): "try" | "return" | undefined {
   const site = ctx.errors.byNode.get(node);
   if (!site || site.target === "callback" || site.kind === "value" || site.kind === "implicit" || site.kind === "arrow" || site.kind === "given" || site.kind === "kept") return undefined;
+  if (leavesFuture(node)) return "return"; // a call of Promise.all, in its own future (promiseErrors.ts)
   if (site.target === "try") return ctx.errors.fallibleTries.has(site.tryNode!) ? "try" : undefined;
   // Inside a callback given to a function: `?` belongs to the closure.
   const stored = site.owner && writtenFails(site.owner);
@@ -159,8 +161,9 @@ export function leaves(e: Expr, ctx: Ctx): boolean {
 /** A `Result<T, RustTsError>` expression as the value T: the error goes to the try block or the caller. */
 export function propagate(result: string, node: object, ctx: Ctx): string {
   const returning = destination(node, ctx) === "return";
+  if (leavesFuture(node)) noteFailure(node);
   const target = returning ? -1 : ctx.tryLabels.indexOf(tryLabel(node, ctx));
-  const closes = ctx.loops.filter(loop => loop.stream && loop.tries > target)
+  const closes = leavesFuture(node) ? [] : ctx.loops.filter(loop => loop.stream && loop.tries > target)
     .reverse().map(loop => `${loop.stream}.close().await;`);
   if (closes.length) {
     const error = ctx.freshName("__error");

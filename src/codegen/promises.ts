@@ -10,12 +10,13 @@
 // The joins are written in rust_ts/promise.rs, without a dependency.
 import type { CallExpr, Expr, Stmt } from "../ast.js";
 import { SLEEP } from "../promises.js";
-import { catches } from "./errors.js";
+import { propagate } from "./errors.js";
 import { fail, forEachExpr, type Ctx, type FnSig } from "./context.js";
 import { UNARY, emitExpr, inferType, wrap } from "./expr.js";
+import { emitJoin, joinedFails, promiseErrorRuntime } from "./promiseErrors.js";
 import { F64, UNIT, isCopy, isFloat, isInt, ty } from "./types.js";
 
-const isPromiseAll = (e: CallExpr, ctx: Ctx): boolean =>
+export const isPromiseAll = (e: CallExpr, ctx: Ctx): boolean =>
   e.callee.kind === "MemberExpr" && e.callee.property === "all" && e.callee.object.kind === "Identifier" &&
   e.callee.object.name === "Promise" && !ctx.lookup("Promise");
 
@@ -74,15 +75,7 @@ export function emitPromiseCall(e: CallExpr, ctx: Ctx): string | undefined {
   if (!e.awaited) fail("Promise.all must be awaited", e.pos, "const [a, b] = await Promise.all([f(), g()]);");
   if (!ctx.inAsync) fail("await requires an async function", e.pos);
   const arg = promiseArgument(e);
-  if ("calls" in arg) {
-    const futures = arg.calls.map(call => {
-      if (catches(call, ctx))
-        fail("the errors of a call in Promise.all cannot reach a try or the caller yet", call.pos,
-          "await the calls one by one in the try: const a = await f(); const b = await g();");
-      return future(emitExpr(call, ctx));
-    });
-    return `crate::rust_ts_join${futures.length}(${futures.join(", ")}).await`;
-  }
+  if ("calls" in arg) return emitJoin(arg.calls, call => emitExpr(call, ctx), future, ctx);
   const arrow = arg.map.args[0]!;
   if (arrow.kind !== "ArrowExpr") return undefined;
   // The variables read from outside are lent to the futures (a reference is copied into each).
@@ -94,7 +87,8 @@ export function emitPromiseCall(e: CallExpr, ctx: Ctx): string | undefined {
       ctx.declare(name, { ...v, mode: "ref", mutable: false });
       return `let ${v.rustName} = &${v.rustName};`;
     });
-    const join = `crate::rust_ts_join_all(${emitExpr(arg.map, ctx)}).await`;
+    const join = joinedFails(arrow, ctx) ? propagate(`crate::rust_ts_try_join_all(${emitExpr(arg.map, ctx)}).await`, e, ctx)
+      : `crate::rust_ts_join_all(${emitExpr(arg.map, ctx)}).await`;
     return lets.length ? `{\n${[...lets, join].join("\n").split("\n").map(l => l && "    " + l).join("\n")}\n}` : join;
   } finally {
     ctx.popScope();
@@ -156,6 +150,7 @@ pub async fn rust_ts_join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F:
 }`);
   const arities = [...new Set([...rust.matchAll(/\brust_ts_join(\d+)\b/g)].map(m => Number(m[1])))].sort((a, b) => a - b);
   for (const n of arities) parts.push(joinTuple(n));
+  parts.push(...promiseErrorRuntime(rust));
   return parts.length ? parts.join("\n\n") : undefined;
 }
 

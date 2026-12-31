@@ -75,8 +75,6 @@ describe("promises: errors", () => {
     ["  await Promise.all([]);", "Promise.all of an empty array"],
     ["  await new Promise((resolve, reject) => resolve(1));", "new Promise is only supported as a wait for now"],
     ["  const p = new Promise(r => setTimeout(r, 5));", "a wait must be awaited"],
-    ["  try {\n    const [r] = await Promise.all([fetch(\"http://127.0.0.1:1/\")]);\n    console.log(await r.text());\n  } catch (e) {\n    console.log(\"failed\");\n  }",
-      "the errors of a call in Promise.all cannot reach a try or the caller yet"],
   ])("%s", (body, message) => {
     expect(() => main(body)).toThrow(message);
   });

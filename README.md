@@ -267,7 +267,9 @@ tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 - `Promise.all([f(), g()])` donne un tuple, qu'on déstructure avec `const [a, b] = ...`. `Promise.all(items.map(async (item) => ...))` donne un tableau dans l'ordre des éléments. Une fonction fléchée qui renvoie l'appel (`items.map(item => f(item))`) convient aussi. Les variables lues hors de la fonction fléchée sont prêtées à chaque future (`let started = &started;`).
 - Les jonctions `rust_ts_join2`, ..., `rust_ts_join_all` sont écrites dans `rust_ts/promise.rs`, sans dépendance.
 - `await new Promise(r => setTimeout(r, ms))` attend avec la minuterie de Tokio. Un délai négatif attend comme 0.
-- Ne sont pas encore pris en charge : les erreurs d'un appel de `Promise.all` qui atteindraient un `try` ou l'appelant (attends alors les appels un par un dans le `try`), une promesse rangée dans une variable, `Promise.allSettled` / `race`, et `new Promise` hors de l'attente.
+- Les erreurs des appels atteignent un `try` ou l'appelant : `try { const [a, b] = await Promise.all([f(), g()]); } catch (e) { ... }`. Le `catch` reçoit la première erreur survenue. Rust attend d'abord la fin des autres appels, alors que Node.js entre tout de suite dans le `catch` et laisse les autres finir derrière. Un argument qui lève une erreur (`f(check(n))`) est évalué avant le départ des appels. Voir [promiseErrors.ts](examples/async/promiseErrors.ts).
+- La fonction fléchée peut ne rien renvoyer : `await Promise.all(items.map(async item => { await save(item); }))`.
+- Ne sont pas encore pris en charge : une promesse rangée dans une variable, `Promise.allSettled` / `race`, et `new Promise` hors de l'attente.
 
 #### setTimeout et setInterval
 

@@ -43,6 +43,13 @@ export function nameCallbacks(program: Program, ctx: Ctx): void {
   }
 }
 
+/** A signature for the errors of a function value. */
+export function nameCallback(): FnSig {
+  const sig: FnSig = { params: [], ret: UNKNOWN };
+  signatures.add(sig);
+  return sig;
+}
+
 export const isCallback = (sig: FnSig | undefined): boolean => !!sig && signatures.has(sig);
 
 /** The signature of a parameter called during the call: a boxed one is kept. The declaration of a variable has none. */

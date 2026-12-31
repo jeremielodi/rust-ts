@@ -2252,7 +2252,95 @@ The runtime is Tokio, on one thread. Declare `Promise<T>` as the return type and
 
 - Functions, methods, static methods and Express handlers may be async. `await` at the top level is refused: use an async `main`.
 - A promise stored in a variable, `Promise.race`, `Promise.allSettled` and async methods of interfaces are not supported.
-- An error of a call inside `Promise.all` cannot reach a `try`: await the calls one by one in that case.
+
+#### Errors in `Promise.all`
+
+```typescript
+async function load(id: int): Promise<int> {
+  await new Promise(r => setTimeout(r, 10));
+  if (id < 0) throw new RangeError(`no item ${id}`);
+  return id * 10;
+}
+
+export async function main(): Promise<void> {
+  try {
+    const [a, b] = await Promise.all([load(1), load(2)]);
+    console.log(a, b);
+    const all = await Promise.all([3, -4].map(id => load(id)));
+    console.log(all.join(" "));
+  } catch (e) {
+    console.log(String(e));
+  }
+}
+```
+
+Generated Rust:
+
+```rust
+mod rust_ts {
+    pub mod error;
+    pub mod promise;
+}
+use rust_ts::error::RustTsError;
+use rust_ts::promise::{rust_ts_try_join2, rust_ts_try_join_all};
+
+async fn load(id: i32) -> Result<i32, crate::RustTsError> {
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    if id < 0 {
+        return Err(crate::RustTsError::new("RangeError", format!("no item {id}")));
+    }
+    Ok(id * 10)
+}
+
+#[cfg(not(test))]
+fn main() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("Tokio runtime");
+    runtime.block_on(rust_ts_async_main());
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub async fn rust_ts_async_main() {
+    let attempt: Result<(), crate::RustTsError> = 'try_1: {
+        let (a, b) = match crate::rust_ts_try_join2(load(1), load(2)).await {
+            Ok(value) => value,
+            Err(error) => break 'try_1 Err(error),
+        };
+        println!("{a} {b}");
+        let all = match crate::rust_ts_try_join_all(vec![3, -4].iter().map(|&id| load(id)).collect::<Vec<_>>()).await {
+            Ok(value) => value,
+            Err(error) => break 'try_1 Err(error),
+        };
+        println!("{}", {
+            use std::fmt::Write as _;
+            let (values, sep) = (&all, " ");
+            let mut text = String::new();
+            for (i, value) in values.iter().enumerate() {
+                if i != 0 { text.push_str(sep); }
+                write!(text, "{}", value).unwrap();
+            }
+            text
+        });
+        Ok(())
+    };
+    if let Err(e) = attempt {
+        println!("{}", e.to_string());
+    }
+}
+```
+
+Output:
+
+```text
+10 20
+RangeError: no item -4
+```
+
+*Node.js: same output.*
+
+- The error goes to the `try` around the `Promise.all`, or to the caller of the function. When several calls fail, the `catch` receives the first error that happened.
+- **Difference with Node.js:** the `catch` starts once all the calls are done. Node.js starts it at once, and the other calls go on behind it. In both cases every call runs to its end.
+- An argument that can throw (`f(check(n))`) is evaluated before the calls start.
+- The arrow function of `map` may return nothing: `await Promise.all(items.map(async item => { await save(item); }))`. It cannot `return` in the middle of its body.
 
 ### Timers
 

@@ -32,6 +32,7 @@ import { rawSig, emitRaw, pointerSig, emitPointer } from "./rawPointers.js";
 import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Array } from "./binaryData.js";
 import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { emitCallbackLoop, throwsOut } from "./fallibleCallbacks.js";
+import { failingFuture, isWholeCall, joinedFails } from "./promiseErrors.js";
 import { callResult, catches, emitInstanceof, errorMemberType, fallible, fallibleGenerator, generatorStep, propagate } from "./errors.js";
 import { boxedShape, shapeOf, storedFails } from "./storedErrors.js";
 import { adaptMade, madeBy, movesFunction } from "./returnedFunctions.js";
@@ -1443,7 +1444,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (c.property === "forEach") return { params: [], ret: UNIT };
     if (c.property === "reduce" || c.property === "reduceRight") return { params: [], ret: e.args[1] ? inferType(e.args[1], ctx) : innerOf(recvTy) };
     if (c.property === "map" && e.args[0]) {
-      const result = e.args[0].kind === "ArrowExpr" ? callbackType(e.args[0], [innerOf(recvTy), I32], ctx)
+      const result = e.args[0].kind === "ArrowExpr" ? callbackType(e.args[0], [innerOf(recvTy), I32], ctx, e.args[0].async)
         : closureSig(inferType(e.args[0], ctx))?.ret ?? UNKNOWN;
       return { params: [], ret: ty("Vec", result) };
     }
@@ -2586,7 +2587,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
 function emitArrayCallback(e: CallExpr, arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty, ctx: Ctx, expected: Ty | undefined,
   fused: boolean, iterator: boolean, sliced: boolean): string {
   const filter = c.property === "filter";
-  const result = callbackType(arg, [item, I32], ctx);
+  const result = callbackType(arg, [item, I32], ctx, arg.async); // Promise.all(items.map(async x => { await save(x); }))
   if (filter && result.name !== "bool") fail("filter requires a boolean predicate", arg.pos);
   const output = filter ? BOOL : expected?.name === "Vec" ? innerOf(expected) : result;
   const [first, second] = arg.params;
@@ -2599,23 +2600,24 @@ function emitArrayCallback(e: CallExpr, arg: ArrowExpr, c: MemberExpr, recv: str
   const box = !!first && keepsBox(arg, first.name, item, ctx);
   if (x !== "_" && !box && (isBoxed(item) || isString(item)))
     lines.push(`let ${x} = ${x}.${item.trait ? "as_ref" : "as_str"}();`);
-  const body = callbackScope(arg, [item, I32], ctx, () => {
+  const fails = joinedFails(arg, ctx); // Promise.all(...) in a try: the future gives its errors
+  const body = returningErrors(fails, ctx, () => callbackScope(arg, [item, I32], ctx, () => {
     if (box) declareBoxes([first!.name], ctx);
-    if (arg.body.kind === "Block") return ctx.emitArmBlock!(arg.body, output).join("\n");
+    if (arg.body.kind === "Block") return ctx.emitArmBlock!(arg.body, output, fails).join("\n");
     return emitOwned(arg.body, ctx, output);
-  });
-  lines.push(body);
+  }));
+  lines.push(fails && arg.body.kind !== "Block" ? `Ok(${body})` : body);
   applyComments(lines, arg.after);
   const block = lines.length === 1 && !arg.after && arg.body.kind !== "Block" ? body : "{\n" + indent(lines.join("\n")) + "\n}";
   // Promise.all(items.map(async (item) => ...)): each item gives a future (promises.ts).
-  const code = !arg.async ? block : lines.length === 1 && !arg.after && arg.body.kind !== "Block" && future(body) !== "async { " + body + " }"
+  const code = !arg.async ? block : fails && lines.length === 1 && !arg.after && arg.body.kind !== "Block" ? failingFuture(arg.body, body) : lines.length === 1 && !arg.after && arg.body.kind !== "Block" && isWholeCall(arg.body, body)
     ? future(body) : "async move " + (block.startsWith("{\n") ? block : "{ " + block + " }");
   // At the last use of an owned vector, filter can move retained values.
   const source = c.object;
   const mode = source.kind === "Identifier" ? ctx.lookup(source.name)?.mode : undefined;
   const move = filter && !copy && !sliced && (source.kind === "ArrayExpr" || source.kind === "CallExpr" ||
     (source.kind === "Identifier" && mode !== "ref" && mode !== "mut" && !ctx.reused.has(source)));
-  if (throwsOut(arg, ctx)) {
+  if (!arg.async && throwsOut(arg, ctx)) {
     const lent = ctx.lentFilters.has(c);
     if (filter && !move) {
       if (!lent) refuseFunctionCopy(item, c.pos, ctx);

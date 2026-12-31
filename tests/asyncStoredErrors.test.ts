@@ -78,10 +78,10 @@ describe("exported types that hold functions", () => {
   });
 });
 
-describe("errors of stored async functions: refused programs", () => {
-  it("in Promise.all", () => {
-    expect(() => rust(LIST + main("const l: ((n: int) => Promise<int>)[] = [check]; try { const r = await Promise.all([l[0](1), l[0](-1)]); console.log(r.length); } catch { console.log(0); }")))
-      .toThrow("the errors of a call in Promise.all cannot reach a try or the caller yet");
+describe("errors of stored async functions: Promise.all", () => {
+  it("gives their errors to the try", () => {
+    expect(rust(LIST + main("const l: ((n: int) => Promise<int>)[] = [check]; try { const r = await Promise.all([l[0](1), l[0](-1)]); console.log(r.length); } catch { console.log(0); }")))
+      .toContain("match crate::rust_ts_try_join2(l[0](1), l[0](-1)).await {");
   });
 });
 
