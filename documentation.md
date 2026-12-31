@@ -2509,7 +2509,9 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |
 | Timers | `setTimeout`, `setInterval`, `clear...`, `unref`, `ref` | [timers.ts](examples/timers.ts) |
 
-`JSON.stringify`, file writing, and request options of `fetch` are not available yet.
+`JSON.stringify` writes strings, numbers, booleans, dates, arrays, tuples, records, local interfaces and object literals, as Node.js does: `JSON.stringify(user)`, or `JSON.stringify(user, null, 2)` with an indentation. An optional field that is `undefined` is left out. A `Map`, a class, a union and a replacer function are refused. See [jsonText.ts](examples/jsonText.ts).
+
+File writing and request options of `fetch` are not available yet.
 
 ### Math, dates and regular expressions
 
@@ -3954,7 +3956,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 |---|---|
 | Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`) |
 | Arrays and strings | `normalize` |
-| Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
+| Node.js | writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, Cargo features of an imported derive crate, `break` or an export in a function with any number of arguments, other uses of `macro_rules!` |
 | Systems programming | escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |

@@ -126,6 +126,7 @@ import { BIGINT, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, cont
 import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
 import { emitFromEntries, fromEntriesSig } from "./entries.js";
+import { emitJsonText, jsonTextSig } from "./jsonText.js";
 import { collectionLoopSig, emitCollectionLoop } from "./collectionLoops.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -958,6 +959,7 @@ export function emitFieldValue(value: Expr, field: FieldInfo, label: string, ctx
 type ObjectLiteral = Extract<Expr, { kind: "ObjectExpr" }>;
 
 function emitObject(e: ObjectLiteral, ctx: Ctx, expected?: Ty): string {
+  if (expected?.name === "serde_json::Value") return jsonReference(e, ctx, jsonCaller).slice(1);
   // {} where a Record is expected (records.ts).
   const record = e.kind === "ObjectExpr" ? emitRecordLiteral(e, ctx, expected) : undefined;
   if (record) return record;
@@ -1378,7 +1380,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
-  const promise = promiseSig(e, ctx) ?? promiseHandleSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? radixSig(e, ctx) ?? textOrderSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? fromEntriesSig(e, ctx) ?? objectSig(e, ctx);
+  const promise = promiseSig(e, ctx) ?? promiseHandleSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? radixSig(e, ctx) ?? textOrderSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? fromEntriesSig(e, ctx) ?? jsonTextSig(e, ctx) ?? objectSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1629,6 +1631,7 @@ export function requireJsonType(t: Ty, ctx: Ctx, pos: number, what = "JSON.parse
   if (t.name === DATE.name) fail(`${what} gives the text of a date, not a Date`, pos, "declare the field as a string, then convert it: new Date(text)");
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
   if (t.name === "Vec" || t.name === "Option" || isRecord(t)) return requireJsonType(innerOf(t), ctx, pos, what);
+  if (t.name === "Tuple") return t.args.forEach(arg => requireJsonType(arg, ctx, pos, what));
   const info = ctx.types.get(t.name);
   if (!info || info.isClass || info.isTrait || !info.fields.size || ctx.importedTypes.has(t.name) || info.tags?.size)
     fail(what + " expects primitives, arrays or local data interfaces", pos);
@@ -1672,14 +1675,38 @@ function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
     if (!isString(inferType(arg, ctx))) fail("res.send expects a string", arg.pos, "use res.json(value) for other values");
     return `${recv}.send(${arg.kind === "Literal" ? rustStringLiteral(String(arg.value)) : "&" + wrap(arg, ctx, UNARY)})`;
   }
-  if (arg.kind === "ObjectSpreadExpr") {
-    const value = jsonObjectSpread(arg, ctx, x => jsonLiteral(x, ctx));
-    return `${recv}.json(&${value.literal ? "serde_json::json!(" + value.literal + ")" : value.block})`;
+  return `${recv}.json(${jsonReference(arg, ctx)})`;
+}
+
+/** The call that writes JSON, for the messages: res.json or JSON.stringify. */
+let jsonCaller = "res.json";
+
+/** `&value`, written as JSON by Serde: the argument of res.json and of JSON.stringify (jsonText.ts). */
+export function jsonReference(arg: Expr, ctx: Ctx, caller = "res.json"): string {
+  const outside = jsonCaller;
+  jsonCaller = caller;
+  try {
+    if (arg.kind === "ObjectSpreadExpr") {
+      const value = jsonObjectSpread(arg, ctx, x => jsonLiteral(x, ctx));
+      return `&${value.literal ? "serde_json::json!(" + value.literal + ")" : value.block}`;
+    }
+    // An optional value in the object: the JSON value is built key by key (optionalOutput.ts).
+    if (arg.kind === "ObjectExpr" && hasOptionalField(arg, ctx)) return `&${optionalJsonObject(arg, ctx, x => jsonLiteral(x, ctx))}`;
+    if (mapsToJson(arg, ctx)) return "&" + emitOwned(arg, ctx, JSON_LIST);
+    return `&${arg.kind === "ObjectExpr" || arg.kind === "ArrayExpr"
+      ? "serde_json::json!(" + jsonLiteral(arg, ctx) + ")" : wrap(arg, ctx, UNARY, serializable(arg, ctx))}`;
+  } finally {
+    jsonCaller = outside;
   }
-  // An optional value in the object: the JSON value is built key by key (optionalOutput.ts).
-  if (arg.kind === "ObjectExpr" && hasOptionalField(arg, ctx)) return `${recv}.json(&${optionalJsonObject(arg, ctx, x => jsonLiteral(x, ctx))})`;
-  return `${recv}.json(&${arg.kind === "ObjectExpr" || arg.kind === "ArrayExpr"
-    ? "serde_json::json!(" + jsonLiteral(arg, ctx) + ")" : wrap(arg, ctx, UNARY, serializable(arg, ctx))})`;
+}
+
+const JSON_LIST = ty("Vec", ty("serde_json::Value"));
+
+/** `users.map(u => ({ id: u.id }))` in a JSON value: a list of objects that need no interface. */
+function mapsToJson(e: Expr, ctx: Ctx): boolean {
+  if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || e.callee.property !== "map" || e.args[0]?.kind !== "ArrowExpr") return false;
+  const t = inferType(e, ctx);
+  return t.name === "Vec" && !isKnown(innerOf(t));
 }
 
 /** Object and array literals keep their key order: `json!({ "id": id, "tags": ["a"] })`. */
@@ -1696,6 +1723,7 @@ export function jsonLiteral(e: Expr, ctx: Ctx): string {
     return value.literal ?? `(${value.block})`;
   }
   if (e.kind === "Literal" && e.litKind === "string") return rustStringLiteral(String(e.value));
+  if (mapsToJson(e, ctx)) return `(${emitOwned(e, ctx, JSON_LIST)})`;
   const code = e.kind === "Literal" ? emitExpr(e, ctx) : emitExpr(e, ctx, serializable(e, ctx));
   return e.kind === "Literal" || /^[A-Za-z_][A-Za-z0-9_.]*$/.test(code) ? code : `(${code})`;
 }
@@ -1713,18 +1741,18 @@ function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void
   if (t.name === DATE.name) return;
   if (isNumeric(t) || isString(t) || t.name === "bool") return;
   if (ctx.types.get(t.name)?.serialized) return;
-  if (isBytes(t)) fail("res.json does not support Buffer values", pos, "send text with res.send(buffer.toString())");
+  if (isBytes(t)) fail(jsonCaller + " does not support Buffer values", pos, jsonCaller === "res.json" ? "send text with res.send(buffer.toString())" : "write its text: buffer.toString()");
   if (t.name === "Vec" || isRecord(t)) return requireSerializable(innerOf(t), ctx, pos, true);
   if (t.name === "Tuple") return t.args.forEach(arg => requireSerializable(arg, ctx, pos, true));
   // An optional field or element: its key is left out, or it is null in an array (optionalOutput.ts).
   if (t.name === "Option") {
-    if (!nested) fail("res.json does not support optional values yet", pos);
+    if (!nested) fail(jsonCaller + " does not support optional values yet", pos);
     return requireSerializable(innerOf(t), ctx, pos, true);
   }
   if (isCollection(t)) fail("JSON.stringify turns a Map or a Set into {}", pos, "convert it to an array or an object literal first");
   const info = ctx.types.get(t.name);
   if (!isKnown(t) || !info || info.isClass || info.isTrait || !info.fields.size || (ctx.importedTypes.has(t.name) && !sharedForJson(info)) || info.tags?.size)
-    fail("res.json expects primitives, arrays, object literals or local data interfaces", pos);
+    fail(jsonCaller + " expects primitives, arrays, object literals or local data interfaces", pos);
   if (ctx.serializeTypes.has(t.name)) return;
   ctx.serializeTypes.add(t.name);
   for (const field of info.fields.values()) requireSerializable(field.ty, ctx, pos, true);
@@ -1791,7 +1819,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
   // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts. re.test(s): regex.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitPromiseHandle(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitRadix(e, ctx) ?? emitTextOrder(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitFromEntries(e, ctx, expected) ?? emitObjectCall(e, ctx);
+  const promise = emitPromiseCall(e, ctx) ?? emitPromiseHandle(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitRadix(e, ctx) ?? emitTextOrder(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitFromEntries(e, ctx, expected) ?? emitJsonText(e, ctx) ?? emitObjectCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (target?.sig?.foreignC && !ctx.unsafeBlock)

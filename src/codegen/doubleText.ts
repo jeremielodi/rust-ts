@@ -32,7 +32,7 @@ export function doubleToString(object: Expr, ctx: Ctx): string {
 
 /** rust_ts/double.rs, when the program prints a double. */
 export function doubleRuntime(rust: string): string | undefined {
-  const shown = /\brust_ts_double\b/.test(rust), text = /\brust_ts_(?:double_text|radix_double)\b/.test(rust);
+  const shown = /\brust_ts_double\b/.test(rust), text = /\brust_ts_(?:double_text|radix_double|json_text|json_lines)\b/.test(rust);
   if (!shown && !text) return undefined;
   return `/** A number written with the digits and the exponent of JavaScript. */
 #[derive(Clone, Copy)]

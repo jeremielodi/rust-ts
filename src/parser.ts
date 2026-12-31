@@ -15,6 +15,7 @@ import { syntaxError } from "./oxcDiagnostics.js";
 import { lowerOptionalChain } from "./optionalChain.js";
 import { expandPromises } from "./promiseExecutors.js";
 import { lowerBoolean } from "./booleanCalls.js";
+import { stringifyArguments } from "./jsonCalls.js";
 import { lowerEntries, lowerTupleCast } from "./entryPairs.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
@@ -1232,7 +1233,7 @@ class Lowering {
         // Promise.all(items.map(async (item) => ...)): promises.ts.
         this.routeHandlers = route || property === "run" || (this.socketIO && property === "on")
           ? new Set(handlers) : property === "use" ? new Set(n.arguments) : promiseArrows(n, outer);
-        const args = this.arguments(n.arguments, property === "push" || property === "set", property);
+        const args = this.arguments(property === "stringify" ? stringifyArguments(n) : n.arguments, property === "push" || property === "set", property);
         this.routeHandlers = outer;
         // xs.map(String) → xs.map(x => String(x)).
         const only = args[0];

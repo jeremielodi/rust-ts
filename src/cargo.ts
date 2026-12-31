@@ -71,9 +71,10 @@ function dependencies(features: Features): string[] {
   // Regular expressions (regex.ts).
   if (features.has("regex")) lines.push('regex = "1"');
   if (tokio.length) lines.push(`tokio = { version = "1", features = ${JSON.stringify(tokio)} }`);
+  // float_roundtrip: doubles are read exactly, as JavaScript reads them.
   // Express keeps the key order of object literals in JSON replies.
   if (features.has("json") || http)
-    lines.push('serde = { version = "1", features = ["derive"] }', (http || features.has("orderedJson")) ? 'serde_json = { version = "1", features = ["preserve_order"] }' : 'serde_json = "1"');
+    lines.push('serde = { version = "1", features = ["derive"] }', (http || features.has("orderedJson")) ? 'serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }' : 'serde_json = { version = "1", features = ["float_roundtrip"] }');
   else if (features.has("serde")) lines.push('serde = { version = "1", features = ["derive"] }');
   // rust:derive_builder@0.20 (crateDerives.ts)
   for (const f of [...features].sort()) {
@@ -128,6 +129,8 @@ function managedManifest(current: string): boolean {
   if (tokio.includes('"sync"')) features.add("timers");
   const own = current.slice(current.indexOf("[dependencies]"), current.indexOf("[profile.", current.indexOf("[dependencies]")));
   for (const m of own.matchAll(/^([A-Za-z][\w-]*) = "([\d.]+)"$/gm)) if (!MANAGED_CRATES.has(m[1]!)) features.add(`crate:${m[1]}@${m[2]}`);
+  // Projects written before JSON.parse read every double exactly (float_roundtrip).
+  current = current.replace('serde_json = "1"\n', 'serde_json = { version = "1", features = ["float_roundtrip"] }\n').replace('features = ["preserve_order"]', 'features = ["float_roundtrip", "preserve_order"]');
   return manifestFor(features) === current || manifestFor(features, true) === current || manifestFor(features, false, true) === current;
 }
 
