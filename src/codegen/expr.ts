@@ -32,7 +32,8 @@ import { rawSig, emitRaw, pointerSig, emitPointer } from "./rawPointers.js";
 import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Array } from "./binaryData.js";
 import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { emitCallbackLoop, throwsOut } from "./fallibleCallbacks.js";
-import { callResult, catches, emitInstanceof, errorMemberType, fallibleGenerator, generatorStep, propagate } from "./errors.js";
+import { callResult, catches, emitInstanceof, errorMemberType, fallible, fallibleGenerator, generatorStep, propagate } from "./errors.js";
+import { callbackFails, callbackOf } from "./callbackParams.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { unhandledErrors } from "./expressErrors.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
@@ -55,7 +56,7 @@ import { sameProjection } from "./projections.js";
 import { appendBeforeWrite, blockCalls, orderArguments, readBeforeWrite } from "./argumentOrder.js";
 import { assignIndicesFirst, callIndicesFirst } from "./indexOrder.js";
 import { outerTarget } from "./loopNarrowing.js";
-import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, fail, forEachExpr, rustName } from "./context.js";
+import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, type ParamInfo, fail, forEachExpr, rustName } from "./context.js";
 import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optional.js";
 import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest.js";
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
@@ -1505,19 +1506,26 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
           fail("incompatible C callback signature", a.pos);
         return ctx.functionPath(a.name);
       }
-      if (a.kind === "ArrowExpr") return emitClosure(a, ctx, p.ty, p.genericFn);
+      const fails = callbackFails(p, ctx.errors);
+      if (a.kind === "ArrowExpr") return emitClosure(a, ctx, p.ty, p.genericFn, undefined, fails);
       const actual = inferType(a, ctx);
       const plain = (t: Ty): string => renderType({ ...t, stored: false, args: t.args.map(x => x.lentArg ? { ...x, lentArg: false } : x) });
       if (plain(actual) !== plain(p.ty)) fail("incompatible callback signature", a.pos);
       const lends = (t: Ty, declared: Ty | undefined, i: number): boolean => !!t.args[i]!.lentArg ||
         (!!declared && (isCopy(declared.args[i]!) !== isCopy(t.args[i]!) || isString(declared.args[i]!) !== isString(t.args[i]!) || isBoxed(declared.args[i]!) !== isBoxed(t.args[i]!)));
       // A function that takes an i32, where the callback receives a `&A`.
-      if (p.ty.args.slice(0, -1).some((_, i) => lends(p.ty, p.genericFn, i) !== lends(actual, undefined, i))) {
+      // Both return their errors, or neither does; otherwise the closure adds or ends them.
+      const returns = givenFails(a, ctx);
+      if (returns !== fails && a.kind !== "Identifier" && a.kind !== "MemberExpr") fail("the errors of this callback reach a try/catch: keep it in a const first", a.pos);
+      if (returns !== fails || p.ty.args.slice(0, -1).some((_, i) => lends(p.ty, p.genericFn, i) !== lends(actual, undefined, i))) {
         const params = p.ty.args.slice(0, -1).map((_, i) => ({ name: "arg" + i, type: undefined, pos: a.pos }));
         const args = params.map(({ name, pos }): Expr => ({ kind: "Identifier", name, pos }));
-        return emitClosure({ kind: "ArrowExpr", pos: a.pos, params, returnType: undefined, body: { kind: "CallExpr", callee: a, args, pos: a.pos } }, ctx, p.ty, p.genericFn);
+        const call: Expr = { kind: "CallExpr", callee: a, args, pos: a.pos };
+        const site = ctx.errors.byNode.get(a);
+        if (site?.kind === "given") ctx.errors.byNode.set(call, { ...site, kind: "call" });
+        return emitClosure({ kind: "ArrowExpr", pos: a.pos, params, returnType: undefined, body: call }, ctx, p.ty, p.genericFn, undefined, fails);
       }
-      return "&" + emitExpr(a, ctx);
+      return "&" + (returns && a.kind === "Identifier" ? ctx.lookup(a.name)?.rustName ?? ctx.functionPath(a.name) : emitExpr(a, ctx));
     }
     const root = rootVar(a, ctx);
     if (p.genericRef !== undefined) checkFieldValue(a, p.ty, p.name, ctx);
@@ -1866,7 +1874,9 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     return orderArguments(e, undefined, instance.sig, ctx, values => {
       const call = `${path}(${emitArgs(values, instance.sig, label, e.pos, ctx)})` +
         (e.awaited ? ".await" : "");
-      return target.symbol.kind === "local" ? call : callResult(call, e, declared, ctx);
+      if (target.symbol.kind !== "local") return callResult(call, e, declared, ctx);
+      const callback = c.kind === "Identifier" && callbackOf(ctx.lookup(c.name)?.decl as ParamInfo | undefined);
+      return callback ? callResult(call, e, callback, ctx) : call;
     });
   }
 
@@ -2223,8 +2233,17 @@ export function closureSig(t: Ty): FnSig | undefined {
     ({ name: "arg" + i, ty, mode: isCopy(ty) && !ty.lentArg ? undefined : "ref", ...(ty.lentArg && { genericRef: true }), ...(ty.closed && { exact: true }) })) };
 }
 
-/** `declared`: the callback type of a generic function, before its type parameters are known. */
-export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?: Ty, futureCaptures?: string[]): string {
+/** `apply(check)`: the function given returns its errors. */
+function givenFails(a: Expr, ctx: Ctx): boolean {
+  if (a.kind !== "Identifier") return false;
+  const local = ctx.lookup(a.name);
+  if (local) return callbackFails(local.decl as ParamInfo | undefined, ctx.errors);
+  const sig = ctx.fns.get(a.name);
+  return !!sig && fallible(sig, ctx);
+}
+
+/** `declared`: the callback type of a generic function, before its type parameters are known. `fails`: it returns its errors. */
+export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?: Ty, futureCaptures?: string[], fails = false): string {
   if (arrow.async && !futureCaptures) fail("async callbacks are not supported yet", arrow.pos, "use an async function stored in a typed field or list");
   const sig = expected && closureSig(expected);
   const types = sig ? sig.params.map(p => p.ty) : arrow.params.map(p =>
@@ -2249,18 +2268,32 @@ export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?
     }
     return name + ": " + (isCopy(t) ? renderType(t) : isString(t) ? "&str" : lentValue(t, ctx.uses));
   });
-  const body = callbackScope(arrow, types, ctx, () => {
+  const body = returningErrors(fails, ctx, () => callbackScope(arrow, types, ctx, () => {
     if (futureCaptures) arrow.params.forEach(p => { ctx.lookup(p.name)!.mode = undefined; });
     declareBoxes(boxes, ctx);
-    return arrow.body.kind === "Block" ? "{\n" + indent(ctx.emitArmBlock!(arrow.body, result).join("\n")) + "\n}"
-      : arrow.body.kind === "AssignExpr" ? emitAssign(arrow.body, ctx) : emitOwned(arrow.body, ctx, result);
-  });
+    if (arrow.body.kind === "Block") return "{\n" + indent(ctx.emitArmBlock!(arrow.body, result, fails).join("\n")) + "\n}";
+    const value = arrow.body.kind === "AssignExpr" ? emitAssign(arrow.body, ctx) : emitOwned(arrow.body, ctx, result);
+    return !fails ? value : result.name === "()" ? `{\n${indent(value)};\n    Ok(())\n}` : `Ok(${value})`;
+  }));
   if (futureCaptures) {
     const future = `Box::pin(async move { ${body} })`;
     return `|${params.join(", ")}| {\n${indent([...futureCaptures, future].join("\n"))}\n}`;
   }
   if (views.length) return `|${params.join(", ")}| {\n${indent([...views, body].join("\n"))}\n}`;
   return "|" + params.join(", ") + "| " + body;
+}
+
+/** The body of a closure that returns its errors: the loops and the function around it are not its own. */
+function returningErrors<T>(fails: boolean, ctx: Ctx, body: () => T): T {
+  if (!fails) return body();
+  const loops = ctx.loops.splice(0), mode = ctx.resultMode;
+  ctx.resultMode = true;
+  try {
+    return body();
+  } finally {
+    ctx.resultMode = mode;
+    ctx.loops.push(...loops);
+  }
 }
 
 export function callbackScope<T>(arrow: ArrowExpr, types: Ty[], ctx: Ctx, fn: () => T): T {

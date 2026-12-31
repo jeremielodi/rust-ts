@@ -67,8 +67,8 @@ export function emitCallbackLoop(e: CallExpr, loop: CallbackLoop, ctx: Ctx): str
   if (method === "forEach") return `for ${pair} in ${over} {\n${pad(body)}\n}`;
   blockCalls.add(e);
   const test = alone ?? `{\n${pad(body)}\n}`;
-  const wrap = (setup: string[], header: string, inside: string[], result: string, suffix = ""): string =>
-    `{\n${pad([...setup, `for ${header} in ${over} {`, ...inside.map(pad), "}", result].join("\n"))}\n}${suffix}`;
+  const wrap = (setup: string[], header: string, inside: string[], result: string, suffix = "", source = over): string =>
+    `{\n${pad([...setup, `for ${header} in ${source} {`, ...inside.map(pad), "}", result].join("\n"))}\n}${suffix}`;
   switch (method) {
     case "map": {
       const out = ctx.freshName("mapped");
@@ -98,9 +98,11 @@ export function emitCallbackLoop(e: CallExpr, loop: CallbackLoop, ctx: Ctx): str
       }
       const out = ctx.freshName("found");
       const position = method === "findIndex";
-      return wrap([`let mut ${out} = ${position ? "-1" : "None"};`], entry,
-        [...bind, `if ${test} {`, `    ${out} = ${position ? entry + ".0 as i32" : `Some(${whole})`};`, "    break;", "}"], out,
-        position || loop.lent ? "" : copy ? ".copied()" : ".cloned()");
+      // [1, 2].find(...): the found element is borrowed after the loop, so the array needs a name.
+      const values = position || loop.lent || /^[\w.[\]]+$/.test(loop.recv) ? undefined : ctx.freshName("values");
+      return wrap([...(values ? [`let ${values} = &${loop.recv};`] : []), `let mut ${out} = ${position ? "-1" : "None"};`], entry,
+        [...bind, `if ${test} {`, `    ${out} = ${position ? entry + ".0 as i32" : `Some(${whole})`};`, "    break;", "}"], values ? out + (copy ? ".copied()" : ".cloned()") : out,
+        values ? "" : position || loop.lent ? "" : copy ? ".copied()" : ".cloned()", values && values + loop.steps);
     }
   }
 }

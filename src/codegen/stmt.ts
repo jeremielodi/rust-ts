@@ -29,6 +29,7 @@ import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
 import { tailValue } from "./fallibleCallbacks.js";
+import { callbackTy } from "./callbackParams.js";
 import { checkFallible, computesFields } from "./methodErrors.js";
 import { lendBlankets, lentMethod } from "./lentReturns.js";
 import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn, inferBorrows, type BorrowedReturn } from "./borrows.js";
@@ -129,7 +130,7 @@ export interface GenerateOptions {
 }
 
 export function prepare(program: Program, ctx = new Ctx()): Ctx {
-  ctx.emitArmBlock = (block, resultTy) => emitArmBlock(block, resultTy, ctx);
+  ctx.emitArmBlock = (block, resultTy, fails) => emitArmBlock(block, resultTy, ctx, fails);
   ctx.tagUnion = e => tagAccess(e, ctx)?.union;
   setOrderedCollections(new Set());
   liftGeneratorExpressions(program);
@@ -611,7 +612,7 @@ export function declareParam(name: string, param: ParamInfo, ctx: Ctx, borrow?: 
     const mut = !param.defaultValue && ctx.mutated.has(param) ? "mut " : "";
     return `${mut}${rn}: Option<${renderType(param.input, ctx.uses)}>`;
   }
-  const type = t.trait && mode !== "owned" ? (t.closed || implArg(param) ? "impl " : "dyn ") + traitPath(t, ctx.uses) : renderType(t, ctx.uses);
+  const type = t.trait && mode !== "owned" ? (t.closed || implArg(param) ? "impl " : "dyn ") + traitPath(t, ctx.uses) : renderType(callbackTy(t, param, ctx.errors), ctx.uses);
   if (borrow) return borrowedParam(rn, t, type, borrow, ctx, lifetime);
   if (t === DATA_VIEW) return viewParam(name, param, ctx);
   if (lentSlice(param)) {
@@ -1411,7 +1412,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
  * Block of a match arm `(x) => { ...; return v; }`. As in TypeScript, the final `return`
  * gives the arm's value (a Rust tail expression). No `resultTy`: the match is a statement.
  */
-function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx): string[] {
+function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx, fails = false): string[] {
   const out = new Out();
   const stmts = block.body;
   const last = stmts[stmts.length - 1];
@@ -1431,7 +1432,8 @@ function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx): string[
     const body = tail ? stmts.slice(0, -1) : stmts;
     for (const s of body) emitStmt(s, ctx.currentRet ?? UNIT, out, ctx);
     if (tail) out.comments(tail.comments);
-    if (tail?.value) out.line(tailValue(emitOwned(tail.value, ctx, resultTy)));
+    if (tail?.value) out.line(fails ? `Ok(${emitOwned(tail.value, ctx, resultTy)})` : tailValue(emitOwned(tail.value, ctx, resultTy)));
+    else if (fails && !producesValue && !alwaysReturns(body, ctx)) out.line("Ok(())");
     if (tail) out.comments(tail.after);
     out.comments(block.endComments, { blankLines: false });
   } finally {

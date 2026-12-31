@@ -21,6 +21,8 @@ export interface ParamInfo {
   fixed?: boolean;
   /** A callback takes a `&AnyStore`, and nothing else that implements Store (closedTraits.ts). */
   exact?: boolean;
+  /** `f: (n: int) => int`: the callbacks it receives, as one function that owns their errors (callbackParams.ts). */
+  calls?: FnSig;
 }
 
 export interface FnSig {
@@ -168,7 +170,8 @@ export function switchCovers(s: SwitchStmt, ctx: Ctx): boolean {
  */
 export interface ErrorSite {
   node: object;
-  kind: "throw" | "rethrow" | "builtin" | "call" | "method" | "value" | "finally" | "implicit" | "arrow";
+  kind: "throw" | "rethrow" | "builtin" | "call" | "method" | "value" | "finally" | "implicit" | "arrow" | "given" | "kept";
+  /** `given`: the name of a function given to a callback parameter; `kept`: a callback parameter used as a value. */
   /** The function called (`call`, `method`, `arrow`: an arrow function kept in a variable, `implicit`: next() of a loop, toString() of a text) or used as a value (`value`). */
   callee?: FnSig;
   /** The function containing the site; undefined at the top level. */
@@ -190,12 +193,14 @@ export interface ErrorFlow {
   throwing: Set<FnSig>;
   /** Functions that return Result<T, RustTsError>: their errors can reach a try. */
   results: Set<FnSig>;
+  /** Callback parameters that are kept, or run later (callbackParams.ts). */
+  escaping: Set<FnSig>;
   /** Try blocks where an error can happen. */
   fallibleTries: WeakSet<TryStmt>;
 }
 
 export const newErrorFlow = (): ErrorFlow =>
-  ({ sites: [], byNode: new WeakMap(), throwing: new Set(), results: new Set(), fallibleTries: new WeakSet() });
+  ({ sites: [], byNode: new WeakMap(), throwing: new Set(), results: new Set(), escaping: new Set(), fallibleTries: new WeakSet() });
 
 /** A shared variable of an async route handler, locked between awaits. */
 export interface HandlerGuard {
@@ -414,7 +419,7 @@ export class Ctx {
    * Emits a match arm block (provided by stmt.ts, to avoid a circular
    * dependency expr.ts ↔ stmt.ts). Returns unindented lines.
    */
-  emitArmBlock: ((block: Block, resultTy: Ty | undefined) => string[]) | undefined;
+  emitArmBlock: ((block: Block, resultTy: Ty | undefined, fails?: boolean) => string[]) | undefined;
 
 
   pushScope(): void {

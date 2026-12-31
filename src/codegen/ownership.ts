@@ -11,7 +11,7 @@ import { wrapperConsumes } from "./wrapperMethods.js";
 import { isSyncType, syncConsumes } from "./sync.js";
 import { isSharedType, refuseSharedChange } from "./shared.js";
 import { forEachExpr, consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
-import { analyzeErrors } from "./errors.js";
+import { analyzeErrors, declared } from "./errors.js";
 import { loopCallback, runsNow } from "./fallibleCallbacks.js";
 import { fieldErrors, keepMethods } from "./methodErrors.js";
 import { declareConstants } from "./moduleConstants.js";
@@ -27,6 +27,7 @@ import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { noteImplArgs } from "./implArgs.js";
+import { callbackOf, giveArrow, giveOptional, givenOptional, givenTo, isCallback, nameCallbacks } from "./callbackParams.js";
 import { noteSelfArgs } from "./selfViews.js";
 import { lendSlices, usedAsValue } from "./lentSlices.js";
 import { isNonNull } from "./nonNull.js";
@@ -76,6 +77,7 @@ function analyzeAgain(program: Program, ctx: Ctx): void {
 export function analyzeOwnership(program: Program, ctx: Ctx): void {
   recordDeclarations(program, ctx);
   recordMethods(program, ctx);
+  nameCallbacks(program, ctx);
   for (const item of program.body) if (item.kind === "FnDecl") ownGeneratorParams(item, ctx.fns.get(item.name));
   let changed = true;
   let flows: (() => void)[] = [];
@@ -245,7 +247,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     /** The callbacks around the code that their errors cannot leave (fallibleCallbacks.ts), and those that run later. */
     let closed = 0, later = 0;
     /** The arrow functions kept in variables around the code. */
-    const named: { sig: FnSig; later: number }[] = [];
+    const named: { sig: FnSig; later: number; closed?: number }[] = [];
+    /** `apply(check)`: the function given to a callback parameter (callbackParams.ts). */
+    /** `const g = check;`: the function given another name. */
+    let renamed: Expr | undefined;
+    let giving: { arg: Expr; to: FnSig } | undefined;
     /** `xs.map(check)`: the name of a function that the method calls. */
     let called: Expr | undefined;
     const spawnStack: { depth: number; crossing: Set<string> }[] = [];
@@ -257,8 +263,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     const tries: { node: TryStmt; depth: number; closed: number; entry: Set<object>; finally: boolean }[] = [];
     function site(node: object, kind: ErrorSite["kind"], pos: number, callee?: FnSig): void {
       const inner = tries.at(-1);
-      const target = inner && inner.closed === closed ? "try" : closed ? "callback" : "fn";
-      const s: ErrorSite = { node, kind, callee, owner: target === "callback" && named.at(-1)?.later === later ? named.at(-1)!.sig : sig, target, tryNode: target === "try" ? inner!.node : undefined,
+      // Inside a callback given to a function of the program: its errors go to the parameter.
+      const given = named.at(-1)?.closed === closed ? named.at(-1) : undefined;
+      const target = inner && inner.closed === closed ? "try" : given ? "fn" : closed ? "callback" : "fn";
+      const s: ErrorSite = { node, kind, callee, owner: given && target === "fn" ? given.sig : target === "callback" && named.at(-1)?.later === later ? named.at(-1)!.sig : sig, target, tryNode: target === "try" ? inner!.node : undefined,
         lexicalTry: tries.length > 0, ...(target === "callback" && (named.at(-1)?.later ?? 0) === later && { runsNow: true }), pos };
       ctx.errors.sites.push(s);
       ctx.errors.byNode.set(node, s);
@@ -267,6 +275,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         const entry = inner!.entry;
         uses.push(live => { for (const b of entry) live.add(b); });
       }
+    }
+    /** `apply(check)`: the errors of check are those of the parameter. */
+    function give(node: object, kind: ErrorSite["kind"], pos: number, callee: FnSig): void {
+      const s: ErrorSite = { node, kind, callee, owner: giving!.to, target: "fn", lexicalTry: tries.length > 0, pos };
+      ctx.errors.sites.push(s);
+      ctx.errors.byNode.set(node, s);
     }
     const viewSources = new Map<object, { decl: object; param?: ParamInfo }>();
     function bind(name: string, ty: Ty, decl: object, param?: ParamInfo) {
@@ -335,11 +349,14 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           // A function used as a value: its errors would come from a callback.
           if (v && ctx.fns.has(e.name)) ctx.shadowedFunctions.add(e);
           if (!v && ctx.fns.has(e.name)) usedAsValue(ctx.fns.get(e.name));
-          if (!v && ctx.fns.has(e.name) && !ctx.isForeign(e.name)) site(e, called === e ? "call" : "value", e.pos, ctx.fns.get(e.name));
+          const gives = giving?.arg === e;
+          if (!v && ctx.fns.has(e.name) && !ctx.isForeign(e.name)) if (gives) give(e, "given", e.pos, ctx.fns.get(e.name)!); else site(e, called === e ? "call" : renamed === e || givenOptional(e) ? "kept" : "value", e.pos, ctx.fns.get(e.name));
           const b = v && bindings.get(v);
           if (!b) return;
           const kept = (b.decl as Partial<LetDecl>).kind === "LetDecl" ? (b.decl as LetDecl).init : undefined;
-          if (kept?.kind === "ArrowExpr") site(e, "value", e.pos, arrowSig(kept));
+          if (kept?.kind === "ArrowExpr") if (gives) give(e, "arrow", e.pos, arrowSig(kept)); else site(e, "value", e.pos, arrowSig(kept));
+          const callback = callbackOf(b.param);
+          if (callback) if (gives) give(e, "given", e.pos, callback); else site(e, called === e ? "call" : "kept", e.pos, callback);
           markRead(b.decl, false);
           if (mode === "mut" && !assigning) inPlace.add(b.decl);
           noteUse(b, e.name, path, e.pos);
@@ -431,8 +448,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           closures.push({ arrow: e, depth });
           callbackDepth++;
           closed++;
-          later++;
-          if (storedArrows.has(e)) named.push({ sig: arrowSig(e), later });
+          const takes = givenTo(e), waits = takes || givenOptional(e) ? 0 : 1;
+          later += waits;
+          if (takes) named.push({ sig: takes, later, closed });
+          else if (storedArrows.has(e)) named.push({ sig: arrowSig(e), later });
           armDepth++;
           e.params.forEach((p, i) => bind(p.name, p.type ? resolveType(p.type, ctx.types) : arrowTypes.get(e)?.[i] ?? UNKNOWN, p));
           flow.arrow(() => {
@@ -443,8 +462,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             uses.push(live => ctx.keptArrows.set(e, new Set([...live].map(b => (b as { name: string }).name).concat([...outer.get(e) ?? []]))));
           closures.pop();
           armDepth--;
-          if (storedArrows.has(e)) named.pop();
-          later--;
+          if (takes || storedArrows.has(e)) named.pop();
+          later -= waits;
           closed--;
           callbackDepth--;
           depth--;
@@ -562,7 +581,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             else if (ctx.fns.has(name) && !ctx.isForeign(name) && !ctx.fns.get(name)!.ret.generatorName) failing = ["call", ctx.fns.get(name)];
           }
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier") {
-            const decl = bindings.get(ctx.lookup(e.callee.name)!)?.decl as Partial<LetDecl> | undefined;
+            const bound = bindings.get(ctx.lookup(e.callee.name)!);
+            const decl = bound?.decl as Partial<LetDecl> | undefined;
+            if (callbackOf(bound?.param)) failing = ["call", callbackOf(bound?.param)];
             if (decl?.kind === "LetDecl" && decl.init?.kind === "ArrowExpr") failing = ["arrow", arrowSig(decl.init)];
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
@@ -627,6 +648,15 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             // button.onClick(f), list.push(f): the function is stored (storedFunctions.ts).
             const kept = a.kind === "ArrowExpr" ? keptParam(e, i, consumesArg, fn, ctx) : undefined;
             if (kept) arrowTypes.set(a, kept.args);
+            // apply(n => check(n)): the errors of the arrow function are those of the parameter (callbackParams.ts).
+            const target = failing && (failing[0] === "call" || failing[0] === "method") ? declared(failing[1]!) : undefined;
+            const takes = callbackOf(target?.params[i]);
+            const takenTypes = takes && (e.kind === "CallExpr" || !ctx.types.get(e.className)?.typeParams?.length) ? fn?.params[i]?.ty.args.slice(0, -1) : undefined;
+            giveOptional(a, target?.params[i]);
+            if (a.kind === "ArrowExpr") {
+              giveArrow(a, takes);
+              if (takenTypes) arrowTypes.set(a, takenTypes);
+            }
             if (a.kind === "ArrowExpr" && !kept && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && !isWs(inferType(e.callee.object, ctx))) {
               const item = inferType(e.callee.object, ctx).args[0] ?? UNKNOWN;
               ctx.pushScope();
@@ -635,17 +665,20 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               armDepth++;
               const method = e.callee.property;
               const list = inferType(e.callee.object, ctx);
-              const closes = loopCallback(method, list, a) ? 0 : 1, waits = runsNow(list) ? 0 : 1;
+              const given = givenTo(a);
+              const closes = !given && loopCallback(method, list, a) ? 0 : 1, waits = given || givenOptional(a) || runsNow(list) ? 0 : 1;
               closed += closes;
               later += waits;
-              const types = method === "reduce" || method === "reduceRight" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
+              if (given) named.push({ sig: given, later, closed });
+              const types = given ? takenTypes ?? [] : method === "reduce" || method === "reduceRight" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
                 : method === "sort" || method === "toSorted" ? [item, item] : regexCallbackTypes(e, ctx) ?? textCallbackTypes(e, ctx) ?? [item, I32];
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
               const element = a.params[method === "reduce" || method === "reduceRight" ? 1 : 0];
-              if (element) flow.rename(element.name, e.callee.object, true);
+              if (element && !given) flow.rename(element.name, e.callee.object, true);
               if (a.body.kind === "Block") stmt(a.body);
               else visit(a.body, "owned");
               armDepth--;
+              if (given) named.pop();
               later -= waits;
               closed -= closes;
               callbackDepth--;
@@ -660,10 +693,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               return;
             }
             storing = passing === "owned" && a.kind === "Identifier" && e.kind === "CallExpr" ? factoryRecord(e, ctx) : undefined;
-            if (a.kind === "Identifier" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && ctx.fns.has(a.name) && !ctx.lookup(a.name) &&
+            if (a.kind === "Identifier" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && (ctx.lookup(a.name) ? callbackOf(from) : ctx.fns.has(a.name)) &&
                 loopCallback(e.callee.property, inferType(e.callee.object, ctx), a)) called = a;
+            giving = takes && { arg: a, to: takes };
             visit(a, passing);
-            called = undefined;
+            called = giving = undefined;
             storing = undefined;
             // A shared reference remains live through evaluation of sibling arguments.
             if (passing === "ref" || (passing === "mut" && lentParts.size)) {
@@ -809,6 +843,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const alias: Alias | undefined = source && isAlias(s) ? { name: s.name, decl: s, path: source.path, loops: loopStack.length, inLoops: new Set() } : undefined;
           if (source) candidates.push({ decl: s, init: s.init!, local: source.root === s.init && s.init!.kind === "Identifier" && !bindings.get(ctx.lookup(s.init!.name)!)?.param });
           else if (s.init && s.mutable && !s.pattern && mayShare(s.init, ctx)) unsure.push(s);
+          renamed = s.init?.kind === "Identifier" ? s.init : undefined;
           if (s.init) visit(s.init, alias ? "mut" : place ? "ref" : "owned");
           if (alias) uses.push(live => { if (alias.binding) live.delete(alias.binding); });
           result = outer;

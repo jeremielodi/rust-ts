@@ -41,7 +41,6 @@ describe("errors of callbacks: refused programs", () => {
     ["sort in a function called in a try", "function f(): int { let xs = [2, 1]; xs.sort((a, b) => check(a) - b); return 1; }\ntry { console.log(f()); } catch { console.log(0); }", callback],
     ["an iterator chain", "const xs = [2, 1];\ntry { console.log(xs.values().map(x => check(x)).toArray().length); } catch { console.log(0); }", callback],
     ["a Map", "const m = new Map<string, int>([[\"a\", 1]]);\ntry { m.forEach(v => { check(v); }); } catch { console.log(0); }", callback],
-    ["a function of the program", "function apply(f: (n: int) => int): int { return f(-1); }\ntry { console.log(apply(n => check(n))); } catch { console.log(0); }", callback],
     ["a kept arrow", "const g = (n: int): int => check(n);\ntry { console.log(g(1)); } catch { console.log(0); }", kept],
     ["a kept arrow in a function called in a try", "function f(k: int): int { const g = (n: int): int => check(n + k); return g(1); }\ntry { console.log(f(1)); } catch { console.log(0); }", kept],
   ])("%s", (_, source, message) => {

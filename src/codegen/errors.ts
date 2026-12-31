@@ -5,6 +5,7 @@
 // (a panic for `throw`, a message and exit status 1 for JSON.parse, fetch, readFile, pg).
 
 import type { Expr, ThrowStmt, TryStmt } from "../ast.js";
+import { escapingCallbacks, givenTo, isCallback, linkedCallbacks } from "./callbackParams.js";
 import { fail, type Ctx, type ErrorFlow, type ErrorSite, type FnSig } from "./context.js";
 import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./expr.js";
 import { forEachNode } from "./lending.js";
@@ -25,7 +26,7 @@ export function analyzeErrors(ctx: Ctx): void {
 function siteFails(s: ErrorSite, flow: ErrorFlow): boolean {
   switch (s.kind) {
     case "throw": case "rethrow": case "builtin": return true;
-    case "call": case "method": case "implicit": case "arrow": return flow.throwing.has(declared(s.callee!));
+    case "call": case "method": case "implicit": case "arrow": case "given": case "kept": return flow.throwing.has(declared(s.callee!));
     case "finally": return flow.sites.some(x => x.target === "try" && x.tryNode === s.node && x.kind !== "value" && siteFails(x, flow));
     // A function used as a value does not throw where it is written.
     case "value": return false;
@@ -55,6 +56,13 @@ export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
   const throwing = new Set<FnSig>(), results = new Set<FnSig>();
   for (const ctx of ctxs) Object.assign(ctx.errors, { throwing, results });
   const links = sameSignature(ctxs);
+  // A callback given to the interface method reaches the method of the class: the other way round.
+  const callbacks = links.flatMap(({ spec, impl }) => linkedCallbacks(spec, impl));
+  const escaping = escapingCallbacks(ctxs.flatMap(ctx => ctx.errors.sites), callbacks);
+  for (const ctx of ctxs) ctx.errors.escaping = escaping;
+  links.push(...callbacks.map(({ spec, impl }) => ({ spec: impl, impl: spec })));
+  // Other programs may give a callback that throws to what they call.
+  for (const f of open ?? []) for (const p of f.params) if (p.calls && !p.ty.stored && !escaping.has(p.calls)) throwing.add(p.calls);
   let changed = true;
   const add = (set: Set<FnSig>, f: FnSig) => {
     if (!set.has(f)) { set.add(f); changed = true; }
@@ -67,7 +75,7 @@ export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
     for (const { spec, impl } of links) if (throwing.has(impl)) add(throwing, spec);
   }
   // Calls inside a try, then the calls their functions make outside any try.
-  const calls = ctxs.flatMap(({ errors: flow }) => flow.sites.filter(s => (s.kind === "call" || s.kind === "method") && siteFails(s, flow)));
+  const calls = ctxs.flatMap(({ errors: flow }) => flow.sites.filter(s => (s.kind === "call" || s.kind === "method" || s.kind === "given") && siteFails(s, flow)));
   for (const s of calls) if (s.target === "try") add(results, declared(s.callee!));
   for (const f of open ?? []) if (throwing.has(f)) add(results, f);
   changed = true;
@@ -90,6 +98,10 @@ export function checkErrors(ctx: Ctx): void {
     const reachesTry = s.lexicalTry || (!!s.owner && flow.results.has(s.owner));
     const thrown = s.kind === "value" ? flow.throwing.has(declared(s.callee!)) : siteFails(s, flow);
     if (!thrown || !reachesTry) continue;
+    if (s.kind === "kept")
+      fail("the errors of a function kept in a variable, or given to a method that cannot stop, cannot be caught yet", s.pos, "call the function directly");
+    if (s.target === "fn" && isCallback(s.owner) && flow.escaping.has(s.owner!))
+      fail("an error thrown in a callback cannot be caught yet", s.pos, "the function keeps the callback, or calls it later: catch the error inside the callback");
     if (s.kind === "implicit")
       fail("errors thrown by the next() of an iterator, or by the toString() of a value put in a text, cannot be caught yet", s.pos, "catch the error inside that method");
     if (s.kind === "arrow")
@@ -102,8 +114,10 @@ export function checkErrors(ctx: Ctx): void {
 /** Where the error of a site goes: to the try block around it, to the caller through `?`, or nowhere. */
 function destination(node: object, ctx: Ctx): "try" | "return" | undefined {
   const site = ctx.errors.byNode.get(node);
-  if (!site || site.target === "callback" || site.kind === "value" || site.kind === "implicit" || site.kind === "arrow") return undefined;
+  if (!site || site.target === "callback" || site.kind === "value" || site.kind === "implicit" || site.kind === "arrow" || site.kind === "given" || site.kind === "kept") return undefined;
   if (site.target === "try") return ctx.errors.fallibleTries.has(site.tryNode!) ? "try" : undefined;
+  // Inside a callback given to a function: `?` belongs to the closure.
+  if (isCallback(site.owner)) return ctx.errors.results.has(site.owner!) ? "return" : undefined;
   return ctx.resultMode ? "return" : undefined;
 }
 
@@ -123,6 +137,8 @@ export function catches(node: object, ctx: Ctx): boolean {
 export function leaves(e: Expr, ctx: Ctx): boolean {
   let found = false;
   forEachNode(e, n => {
+    // The errors of a callback go to the function that calls it.
+    if (n !== e && givenTo(n)) return false;
     if (catches(n, ctx)) found = true;
     return !found;
   });

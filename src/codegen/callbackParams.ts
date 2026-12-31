@@ -1,0 +1,93 @@
+// P8-9g: the errors of the callbacks given to the functions of the program reach a try/catch.
+//
+//   function twice(n: int, f: (n: int) => int): int { return f(f(n)); }
+//   try { twice(1, n => check(n)); } catch { ... }
+//     →  fn twice(n: i32, f: impl Fn(i32) -> Result<i32, crate::RustTsError>) -> Result<i32, crate::RustTsError> {
+//            Ok(f(f(n)?)?)
+//        }
+//        twice(1, |n| Ok(check(n)?))
+//
+// The parameter `f` has its own signature in the analysis (errors.ts), as a function has: the
+// errors of every callback given to it are its errors, and `f(n)` is a call to it. Only the
+// parameters whose errors can reach a try change, with all the callbacks they receive.
+//
+// A callback that is kept (a field, a list, a returned function) or that runs later is not
+// followed: its errors stay refused where a try could catch them.
+import type { ArrowExpr, Program } from "../ast.js";
+import type { Ctx, ErrorFlow, ErrorSite, FnSig, ParamInfo } from "./context.js";
+import { ERROR, ty, UNKNOWN, type Ty } from "./types.js";
+
+const signatures = new WeakSet<FnSig>();
+/** The arrow functions given to a parameter, with the signature of this parameter. */
+const given = new WeakMap<object, FnSig>();
+
+/** Gives a signature to each function-typed parameter of the program. */
+export function nameCallbacks(program: Program, ctx: Ctx): void {
+  const name = (sig: FnSig | undefined): void => sig?.params.forEach(p => {
+    if (p.calls || p.input || p.ty.name !== "Fn" || p.ty.asyncFn) return;
+    p.calls = { params: [], ret: UNKNOWN };
+    signatures.add(p.calls);
+  });
+  for (const s of program.body) {
+    // The body of a generator runs later, between the turns of a loop.
+    if (s.kind === "FnDecl" && !s.generator && !s.cAbi) name(ctx.fns.get(s.name));
+    if (s.kind !== "ClassDecl" && s.kind !== "InterfaceDecl") continue;
+    const info = ctx.types.get(s.name);
+    if (s.kind === "ClassDecl") name(info?.ctor);
+    for (const m of s.methods) name(info?.methods.get(m.name));
+  }
+}
+
+export const isCallback = (sig: FnSig | undefined): boolean => !!sig && signatures.has(sig);
+
+/** The signature of a parameter called during the call: a boxed one is kept. The declaration of a variable has none. */
+export const callbackOf = (p: ParamInfo | undefined): FnSig | undefined => p?.calls && p.ty.name === "Fn" && !p.ty.stored ? p.calls : undefined;
+
+/** Remembers which parameter receives the arrow function. */
+export function giveArrow(arrow: ArrowExpr, sig: FnSig | undefined): void {
+  if (sig && !arrow.async) given.set(arrow, sig);
+  else given.delete(arrow);
+}
+
+/** `f?: (n: int) => int`: called during the call too, but its errors are refused. */
+const optional = new WeakSet<object>();
+export function giveOptional(value: object, p: ParamInfo | undefined): void {
+  if (p?.input?.name === "Fn" && !p.input.stored && !p.input.asyncFn) optional.add(value);
+  else optional.delete(value);
+}
+export const givenOptional = (value: object): boolean => optional.has(value);
+
+export const givenTo = (arrow: object): FnSig | undefined => given.get(arrow);
+
+/** The parameters of an interface method and of its class: the callbacks of one reach the other. */
+export function linkedCallbacks(spec: FnSig, impl: FnSig): { spec: FnSig; impl: FnSig }[] {
+  return spec.params.flatMap((p, i) => {
+    const q = impl.params[i];
+    return p.calls && q?.calls && p.calls !== q.calls ? [{ spec: p.calls, impl: q.calls }] : [];
+  });
+}
+
+/** The parameters whose callbacks are kept or run later: their errors do not leave the call. */
+export function escapingCallbacks(sites: ErrorSite[], links: { spec: FnSig; impl: FnSig }[]): Set<FnSig> {
+  const escaping = new Set<FnSig>();
+  for (const s of sites)
+    if (isCallback(s.callee) && (s.kind === "kept" || (s.target === "callback" && !s.runsNow))) escaping.add(s.callee!);
+  let size = -1;
+  while (size !== escaping.size) {
+    size = escaping.size;
+    for (const { spec, impl } of links) if (escaping.has(impl)) escaping.add(spec);
+    // function outer(f) { apply(f); }
+    for (const s of sites) if (s.kind === "given" && isCallback(s.callee) && escaping.has(s.owner!)) escaping.add(s.callee!);
+  }
+  return escaping;
+}
+
+/** The callbacks of this parameter return `Result<T, RustTsError>`. */
+export const callbackFails = (p: ParamInfo | undefined, flow: ErrorFlow): boolean => {
+  const sig = callbackOf(p);
+  return !!sig && flow.results.has(sig);
+};
+
+/** The Rust type of the parameter: `(n: int) => int` returns a Result when its errors go on. */
+export const callbackTy = (t: Ty, p: ParamInfo, flow: ErrorFlow): Ty =>
+  callbackFails(p, flow) ? { ...t, args: [...t.args.slice(0, -1), ty("Result", t.args.at(-1)!, ERROR)] } : t;

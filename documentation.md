@@ -1708,7 +1708,8 @@ rejected: retries must not be negative
 - Only the functions and methods whose errors can reach a `try` return a `Result` in Rust. Elsewhere the code is unchanged.
 - Outside a `try`, `throw` stops the program with a panic.
 - An error thrown in the callback of `map`, `filter`, `forEach`, `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `reduce` or `reduceRight` reaches the `try` too. In Rust the method becomes a loop that stops at the first error. See [callbackErrors.ts](examples/callbackErrors.ts).
-- An error thrown in another callback (`sort`, an iterator chain, `Map.forEach`, a function of the program), or in an arrow function kept in a variable, cannot yet reach a `try` outside of it. The same limit applies to the methods that Rust calls itself: a declared operator, `next()`, `toString()`, `equals()` and `compareTo()`.
+- So does an error thrown in a callback given to your own functions, methods and constructors: `total(lines, line => check(line))` or `total(lines, check)`. The parameter then takes a function that returns a `Result`. See [functionCallbacks.ts](examples/functionCallbacks.ts).
+- An error thrown in another callback (`sort`, an iterator chain, `Map.forEach`), in an arrow function kept in a variable, or in a callback that your function keeps, returns, calls later or takes as optional (`f?: ...`), cannot yet reach a `try` outside of it. The same limit applies to the methods that Rust calls itself: a declared operator, `next()`, `toString()`, `equals()` and `compareTo()`.
 
 ## 9. Pattern matching
 
