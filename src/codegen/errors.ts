@@ -6,6 +6,7 @@
 
 import type { Expr, ThrowStmt, TryStmt } from "../ast.js";
 import { escapingCallbacks, givenTo, isCallback, linkedCallbacks, linkedReturns } from "./callbackParams.js";
+import { followStored, isShape, isStoredArrow, writtenAs } from "./storedErrors.js";
 import { fail, type Ctx, type ErrorFlow, type ErrorSite, type FnSig } from "./context.js";
 import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./expr.js";
 import { forEachNode } from "./lending.js";
@@ -62,20 +63,27 @@ export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
   for (const ctx of ctxs) ctx.errors.escaping = escaping;
   links.push(...links.flatMap(({ spec, impl }) => linkedReturns(spec, impl)), ...callbacks.map(({ spec, impl }) => ({ spec: impl, impl: spec })));
   // Other programs may give a callback that throws to what they call.
+  for (const f of open ?? []) if (isShape(f)) throwing.add(f);
   for (const f of open ?? []) for (const p of f.params) if (p.calls && !p.ty.stored && !escaping.has(p.calls)) throwing.add(p.calls);
+  // The functions kept in fields and collections, by shape.
+  const kept = followStored(ctxs);
+  for (const ctx of ctxs) ctx.errors.genericShapes = kept.generic;
+  links.push(...kept.links);
+  const flows: ErrorFlow[] = [...ctxs.map(ctx => ctx.errors), { ...ctxs[0]!.errors, sites: kept.sites }];
   let changed = true;
   const add = (set: Set<FnSig>, f: FnSig) => {
     if (!set.has(f)) { set.add(f); changed = true; }
   };
   while (changed) {
     changed = false;
-    for (const { errors: flow } of ctxs) for (const s of flow.sites)
+    for (const flow of flows) for (const s of flow.sites)
       if (s.owner && (s.target === "fn" || s.runsNow) && !throwing.has(s.owner) && siteFails(s, flow)) add(throwing, s.owner);
     // A call through the interface may reach any of its classes.
     for (const { spec, impl } of links) if (throwing.has(impl)) add(throwing, spec);
   }
+  for (const f of open ?? []) if (isShape(f)) add(results, f);
   // Calls inside a try, then the calls their functions make outside any try.
-  const calls = ctxs.flatMap(({ errors: flow }) => flow.sites.filter(s => (s.kind === "call" || s.kind === "method" || s.kind === "given") && siteFails(s, flow)));
+  const calls = flows.flatMap(flow => flow.sites.filter(s => (s.kind === "call" || s.kind === "method" || s.kind === "given") && siteFails(s, flow)));
   for (const s of calls) if (s.target === "try") add(results, declared(s.callee!));
   for (const f of open ?? []) for (const own of [f, f.returns]) if (own && throwing.has(own)) add(results, own);
   changed = true;
@@ -117,6 +125,9 @@ function destination(node: object, ctx: Ctx): "try" | "return" | undefined {
   if (!site || site.target === "callback" || site.kind === "value" || site.kind === "implicit" || site.kind === "arrow" || site.kind === "given" || site.kind === "kept") return undefined;
   if (site.target === "try") return ctx.errors.fallibleTries.has(site.tryNode!) ? "try" : undefined;
   // Inside a callback given to a function: `?` belongs to the closure.
+  const shape = site.owner && writtenAs(site.owner);
+  if (shape) return ctx.errors.results.has(shape) ? "return" : undefined;
+  if (isStoredArrow(site.owner)) return undefined;
   if (isCallback(site.owner)) return ctx.errors.results.has(site.owner!) ? "return" : undefined;
   return ctx.resultMode ? "return" : undefined;
 }

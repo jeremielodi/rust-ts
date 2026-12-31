@@ -95,6 +95,11 @@ export function giveOptional(value: object, p: ParamInfo | undefined): void {
 }
 export const givenOptional = (value: object): boolean => optional.has(value);
 
+/** list.push(n => ...), async or not (storedErrors.ts). */
+export function keepArrow(arrow: ArrowExpr, sig: FnSig): void {
+  given.set(arrow, sig);
+}
+
 export const givenTo = (arrow: object): FnSig | undefined => given.get(arrow);
 
 /** An interface method and its class return functions with one Rust type. */

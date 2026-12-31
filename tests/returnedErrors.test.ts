@@ -45,7 +45,6 @@ describe("errors of returned functions: refused programs", () => {
   const callback = "an error thrown in a callback cannot be caught yet";
   const value = "the errors of a function kept in a variable, or given to a method that cannot stop, cannot be caught yet";
   it.each([
-    ["stored in a list", "try { let l: ((n: int) => int)[] = []; l.push(make(1)); console.log(l[0](-3)); } catch { console.log(0); }", callback],
     ["another name", "function k(): int { const h = make(1); const g = h; return g(-3); }" + caught, value],
     ["called by sort", "function k(): int { let xs = [2, 1]; const h = make(1); xs.sort((a, b) => h(a) - b); return xs[0]; }" + caught, callback],
     ["an optional callback", "function maybe(f?: (n: int) => int): int { return f?.(-1) ?? 0; }\nfunction k(): int { return maybe(make(-1)); }" + caught, value],

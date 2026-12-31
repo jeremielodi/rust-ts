@@ -33,6 +33,7 @@ import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Arra
 import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { emitCallbackLoop, throwsOut } from "./fallibleCallbacks.js";
 import { callResult, catches, emitInstanceof, errorMemberType, fallible, fallibleGenerator, generatorStep, propagate } from "./errors.js";
+import { boxedShape, shapeOf, storedFails } from "./storedErrors.js";
 import { adaptMade, madeBy, movesFunction } from "./returnedFunctions.js";
 import { callbackFails, givenTo, heldFails, heldFunction } from "./callbackParams.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
@@ -106,7 +107,7 @@ import { textMethodSig } from "./textMethods.js";
 import { openFields, presentFirst, splitTernary } from "./narrowing.js";
 import { emitSqlValue } from "./sqlValues.js";
 import { arraySpreadType, emitArraySpread, emitConcat, emitPush, emitRestSlice, hasSpread, restArgs, spreadError } from "./arraySpread.js";
-import { checkStored, emitSearchRef, storedSearch, lendFilter, emitStored, emitStoredCall, refuseFunctionCopy, refuseStateCopy, spreadCopy, storedCallSig } from "./storedFunctions.js";
+import { checkStored, emitSearchRef, storedSearch, lendFilter, emitStored, emitStoredCall, refuseFunctionCopy, refuseStateCopy, spreadCopy, storedCallee, storedCallSig } from "./storedFunctions.js";
 // By this module: importing it directly from the spread modules changes the load order.
 export { spreadCopy };
 import { bigIntBinaryType, bigIntSig, emitBigIntAssign, emitBigIntBinary, emitBigIntCall, emitBigIntLiteral, emitBigIntUnary } from "./bigInts.js";
@@ -1879,7 +1880,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
       const call = `${path}(${emitArgs(values, instance.sig, label, e.pos, ctx)})` +
         (e.awaited ? ".await" : "");
       if (target.symbol.kind !== "local") return callResult(call, e, declared, ctx);
-      const callback = c.kind === "Identifier" && heldFunction(ctx.lookup(c.name)?.decl);
+      const local = c.kind === "Identifier" ? ctx.lookup(c.name) : undefined;
+      const callback = boxedShape(local?.ty) ?? heldFunction(local?.decl);
       return callback ? callResult(call, e, callback, ctx) : call;
     });
   }
@@ -1964,7 +1966,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   }
 
   const stored = emitStoredCall(e, ctx, sig => emitArgs(e.args, sig, "this function", e.pos, ctx));
-  if (stored) return stored;
+  if (stored) return callResult(stored, e, shapeOf(storedCallee(e, ctx)) ?? { params: [], ret: UNKNOWN }, ctx);
   if (c.kind !== "MemberExpr") return fail("this call is not supported", e.pos);
 
   // console.log(a, b) → println!("{} {}", a, b)
@@ -2241,6 +2243,8 @@ export function closureSig(t: Ty): FnSig | undefined {
 function givenFails(a: Expr, ctx: Ctx): boolean {
   const made = madeBy(a, ctx);
   if (made) return ctx.errors.results.has(made);
+  const t = a.kind === "Identifier" || a.kind === "MemberExpr" || a.kind === "IndexExpr" ? inferType(a, ctx) : undefined;
+  if (t?.name === "Fn" && t.stored) return storedFails(t);
   if (a.kind !== "Identifier") return false;
   const local = ctx.lookup(a.name);
   if (local) return heldFails(local.decl, ctx.errors);

@@ -6,6 +6,7 @@ import { checkTypeBounds } from "./boundArgs.js";
 import { isKindTy, renderApply, resolveKind } from "./kinds.js";
 import { resolveFixed, resolveSize } from "./constGenerics.js";
 import { resolveReturnType } from "./projections.js";
+import { storedFails } from "./storedErrors.js";
 import { closedName } from "./closedNames.js";
 import { satisfies } from "./closedTraits.js";
 import { lentType } from "./lending.js";
@@ -426,7 +427,7 @@ export function renderType(t: Ty, uses?: Set<string>): string {
     }
     const args = t.args.slice(0, -1).map(a => a.lentArg ? "&" + renderType(a, uses) : isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : lentValue(a, uses));
     const ret = t.args.at(-1)!;
-    if (t.stored) return `Box<dyn Fn(${args.join(", ")})${ret.name === "()" ? "" : " -> " + renderType(ret, uses)}${t.send ? " + Send" : ""}>`;
+    if (t.stored) return `Box<dyn Fn(${args.join(", ")})${storedFails(t) ? ` -> Result<${renderType(ret, uses)}, crate::RustTsError>` : ret.name === "()" ? "" : " -> " + renderType(ret, uses)}${t.send ? " + Send" : ""}>`;
     return "impl Fn(" + args.join(", ") + ") -> " + renderType(ret, uses);
   }
   const applied = renderApply(t, uses);

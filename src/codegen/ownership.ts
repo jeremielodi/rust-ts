@@ -5,7 +5,7 @@ import { textCallbackTypes } from "./textMethods.js";
 import { convertsForCallback } from "./closedTraits.js";
 import { unifyTraits } from "./traits.js";
 import { ownGeneratorParams } from "./asyncStreams.js";
-import { enterGenerics, leaveGenerics } from "./generics.js";
+import { fieldType, enterGenerics, leaveGenerics } from "./generics.js";
 import type { AssignExpr, LetDecl, CallExpr, Expr, Program, Stmt, TryStmt } from "../ast.js";
 import { wrapperConsumes } from "./wrapperMethods.js";
 import { isSyncType, syncConsumes } from "./sync.js";
@@ -27,7 +27,8 @@ import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { noteImplArgs } from "./implArgs.js";
-import { callbackOf, giveArrow, giveOptional, holdFunction, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
+import { callbackOf, giveArrow, keepArrow, giveOptional, holdFunction, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
+import { boxedShape, expectFunctions, isStoredArrow, shapeOf, storedArrowSig } from "./storedErrors.js";
 import { giveReturned, leaves, madeBy, markLeaving, returnedParts } from "./returnedFunctions.js";
 import { noteSelfArgs } from "./selfViews.js";
 import { lendSlices, usedAsValue } from "./lentSlices.js";
@@ -289,6 +290,21 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       ctx.errors.sites.push(s);
       ctx.errors.byNode.set(node, s);
     }
+    // Functions kept in fields and collections (storedErrors.ts).
+    const wanted = new Map<object, Ty>();
+    /** Given to a generator, or to an optional parameter: used by the function, but not stored in a box. */
+    const lentOut = new WeakSet<object>();
+    function expects(e: Expr, t: Ty | undefined): void {
+      expectFunctions(e, t, (record, name) => ctx.types.get(record.name)?.fields.has(name) ? fieldType(record, name, ctx) : UNKNOWN, (value, type) => {
+        wanted.set(value, type);
+        if (value.kind === "ArrowExpr" && !arrowTypes.has(value)) arrowTypes.set(value, type.args);
+      });
+    }
+    function keep(e: Expr, sig: FnSig, arrow: boolean, value?: Ty): void {
+      const to = wanted.get(e);
+      ctx.errors.stored.push({ sig, arrow, async: e.kind === "ArrowExpr" ? !!e.async : !!sig.async, pos: e.pos, params: e.kind === "ArrowExpr" ? e.params.length : value ? value.args.length - 1 : 0,
+        ...(to && { wanted: to }), ...(value?.name === "Fn" && { value }) });
+    }
     const viewSources = new Map<object, { decl: object; param?: ParamInfo }>();
     function bind(name: string, ty: Ty, decl: object, param?: ParamInfo) {
       const v = { rustName: name, ty, mutable: true };
@@ -357,7 +373,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (v && ctx.fns.has(e.name)) ctx.shadowedFunctions.add(e);
           if (!v && ctx.fns.has(e.name)) usedAsValue(ctx.fns.get(e.name));
           const gives = giving?.arg === e;
-          if (!v && ctx.fns.has(e.name) && !ctx.isForeign(e.name)) if (gives) give(e, "given", e.pos, ctx.fns.get(e.name)!); else site(e, called === e ? "call" : renamed === e || givenOptional(e) ? "kept" : "value", e.pos, ctx.fns.get(e.name));
+          if (!v && ctx.fns.has(e.name) && !ctx.isForeign(e.name)) if (gives) give(e, "given", e.pos, ctx.fns.get(e.name)!);
+            else if (mode === "owned" && called !== e && renamed !== e && !givenOptional(e) && !lentOut.has(e)) keep(e, ctx.fns.get(e.name)!, false, inferType(e, ctx));
+            else site(e, called === e ? "call" : renamed === e || givenOptional(e) ? "kept" : "value", e.pos, ctx.fns.get(e.name));
           const b = v && bindings.get(v);
           if (!b) return;
           const kept = (b.decl as Partial<LetDecl>).kind === "LetDecl" ? (b.decl as LetDecl).init : undefined;
@@ -365,8 +383,15 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           leaving(b);
           if (own && !callbackOf(b.param)) {
             if (gives) give(e, "given", e.pos, own);
-            else if (!assigning) site(e, called === e ? "call" : renamed === e || givenOptional(e) ? "kept" : "value", e.pos, own);
+            else if (mode === "owned" && kept?.kind === "ArrowExpr" && called !== e && renamed !== e && !givenOptional(e) && !lentOut.has(e)) {
+              const t = (b.decl as LetDecl).type;
+              keep(e, own, true);
+              if (!wanted.has(e)) ctx.errors.stored.at(-1)!.wanted = t ? resolveType(t, ctx.types) : inferType(kept, ctx);
+            } else if (!assigning) site(e, called === e ? "call" : renamed === e || givenOptional(e) ? "kept" : "value", e.pos, own);
           } else if (kept?.kind === "ArrowExpr") if (gives) give(e, "arrow", e.pos, arrowSig(kept)); else site(e, "value", e.pos, arrowSig(kept));
+          const boxed = own ? undefined : boxedShape(v.ty);
+          if (boxed && gives) give(e, "given", e.pos, boxed);
+          else if (boxed && called === e) site(e, "call", e.pos, boxed);
           const callback = callbackOf(b.param);
           if (callback) if (gives) give(e, "given", e.pos, callback); else site(e, called === e ? "call" : "kept", e.pos, callback);
           markRead(b.decl, false);
@@ -455,6 +480,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         case "ArrowExpr": {
           if (mode === "owned" && !returnedArrows.has(e) && !storedArrows.has(e)) keptArrows.add(e);
+          // list.push(n => check(n)): the errors are those of the functions kept there.
+          if (keptArrows.has(e) && !lentOut.has(e) && (!givenTo(e) || isStoredArrow(givenTo(e)))) {
+            keepArrow(e, storedArrowSig(e));
+            keep(e, storedArrowSig(e), true);
+          }
           ctx.pushScope();
           depth++;
           closures.push({ arrow: e, depth });
@@ -507,6 +537,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           // h = above(4): Rust accepts only the same function, whose errors h already has.
           const holder = e.target.kind === "Identifier" ? heldFunction(bindings.get(ctx.lookup(e.target.name)!)?.decl) : undefined;
           if (holder) making.add(e.value);
+          else if (e.op === "=") expects(e.value, inferType(e.target, ctx));
           visit(e.value, e.op === "=" ? "owned" : "ref");
           if (holder && madeBy(e.value, ctx) && madeBy(e.value, ctx) !== holder) site({}, "value", e.pos, madeBy(e.value, ctx));
           flow.assign(e.target, e.value, e.op, e.pos);
@@ -602,6 +633,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (callbackOf(bound?.param)) failing = ["call", callbackOf(bound?.param)];
             if (decl?.kind === "LetDecl" && decl.init?.kind === "ArrowExpr") failing = givenTo(decl.init) ? ["call", givenTo(decl.init)] : ["arrow", arrowSig(decl.init)];
             else if (heldFunction(decl)) failing = ["call", heldFunction(decl)];
+            const held = ctx.lookup(e.callee.name)?.ty;
+            if (!failing && held?.name === "Fn" && (held.stored || (decl?.kind === "LetDecl" && !held.asyncFn))) failing = [held.stored && !held.asyncFn ? "call" : "arrow", shapeOf(held)];
             if (bound) leaving(bound);
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
@@ -638,6 +671,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             writesReceiver = !!mut;
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
+          // button.onClick(3), handlers[0](x): the function that the place holds (storedErrors.ts).
+          const holds = !failing && e.kind === "CallExpr" ? shapeOf(storedCallee(e, ctx)) : undefined;
+          if (holds) failing = [boxedShape(storedCallee(e as CallExpr, ctx)) ? "call" : "arrow", holds];
           if (e.kind === "CallExpr" && e.callee.kind !== "Identifier" && e.callee.kind !== "MemberExpr" && storedCallee(e, ctx)) {
             if (isNonNull(e.callee)) ctx.readInPlace.add(e.callee);
             visit(e.callee, "ref");
@@ -666,6 +702,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             // button.onClick(f), list.push(f): the function is stored (storedFunctions.ts).
             const kept = a.kind === "ArrowExpr" ? keptParam(e, i, consumesArg, fn, ctx) : undefined;
             if (kept) arrowTypes.set(a, kept.args);
+            const place = fn?.params[i], placed = place && (place.input ?? place.ty);
+            if (placed?.name === "Fn" && !placed.stored) lentOut.add(a);
+            const list = consumesArg && !place && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" ? inferType(e.callee.object, ctx) : undefined;
+            expects(a, place ? (callbackOf(place) || lentOut.has(a) ? undefined : placed) : list?.args.at(-1));
             // apply(n => check(n)): the errors of the arrow function are those of the parameter (callbackParams.ts).
             const target = failing && (failing[0] === "call" || failing[0] === "method") ? declared(failing[1]!) : undefined;
             const takes = callbackOf(target?.params[i]);
@@ -721,9 +761,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (makes) making.add(a);
             visit(a, passing);
             called = giving = renamed = undefined;
-            const made = makes && madeBy(a, ctx);
+            const boxed = takes && a.kind !== "Identifier" && a.kind !== "ArrowExpr" ? boxedShape(inferType(a, ctx)) : undefined;
+            const made = takes && (boxed ?? (makes && madeBy(a, ctx)));
             if (made) {
-              giving = { arg: a, to: makes! };
+              giving = { arg: a, to: takes };
               give({}, "given", a.pos, made);
               giving = undefined;
             }
@@ -761,7 +802,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (failing) site(e, failing[0], e.pos, failing[1]);
           // list.push(make()): the function made by the call is kept.
           const made = e.kind === "CallExpr" ? madeBy(e, ctx) : undefined;
-          if (made && !making.has(e)) site({}, givenOptional(e) ? "kept" : "value", e.pos, made);
+          if (made && !making.has(e) && mode === "owned" && !givenOptional(e) && !lentOut.has(e)) keep(e, made, false, inferType(e, ctx));
+          else if (made && !making.has(e)) site({}, givenOptional(e) ? "kept" : "value", e.pos, made);
           break;
         }
         case "MatchExpr": {
@@ -879,6 +921,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (source) candidates.push({ decl: s, init: s.init!, local: source.root === s.init && s.init!.kind === "Identifier" && !bindings.get(ctx.lookup(s.init!.name)!)?.param });
           else if (s.init && s.mutable && !s.pattern && mayShare(s.init, ctx)) unsure.push(s);
           renamed = s.init?.kind === "Identifier" ? s.init : undefined;
+          if (s.init && s.type && (s.init.kind !== "NewExpr" || s.init.className === "Map") && s.init.kind !== "ArrowExpr") expects(s.init, resolveType(s.type, ctx.types));
+          else if (s.init?.kind === "NewExpr" && s.init.className === "Map") expects(s.init, inferType(s.init, ctx));
           if (s.init) visit(s.init, alias ? "mut" : place ? "ref" : "owned");
           if (alias) uses.push(live => { if (alias.binding) live.delete(alias.binding); });
           if (!s.pattern) holdFunction(s, madeBy(s.init, ctx));
@@ -926,7 +970,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               give({}, "given", s.value.pos, made);
             }
             giving = undefined;
-          } else if (s.value) visit(s.value, lentForWriting(s.value) ? "mut" : "owned");
+          } else if (s.value) {
+            if (!closures.length && sig) expects(s.value, sig.ret);
+            visit(s.value, lentForWriting(s.value) ? "mut" : "owned");
+          }
           // A throw caught here goes on in the catch block.
           if (!armDepth && s.kind === "ReturnStmt" && s.value) flow.result(s.value);
           else if (closures.length && s.kind === "ReturnStmt" && s.value) flow.arrowResult(s.value);

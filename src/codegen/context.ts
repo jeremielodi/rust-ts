@@ -197,12 +197,16 @@ export interface ErrorFlow {
   results: Set<FnSig>;
   /** Callback parameters that are kept, or run later (callbackParams.ts). */
   escaping: Set<FnSig>;
+  /** The functions put in a field or a collection (storedErrors.ts): the type of the place when it is known, and their own. */
+  stored: { sig: FnSig; wanted?: Ty; value?: Ty; params: number; arrow: boolean; async?: boolean; pos: number }[];
+  /** A generic class keeps functions: `(x: T) => T` and `(x: int) => int` are one Rust type. */
+  genericShapes?: boolean;
   /** Try blocks where an error can happen. */
   fallibleTries: WeakSet<TryStmt>;
 }
 
 export const newErrorFlow = (): ErrorFlow =>
-  ({ sites: [], byNode: new WeakMap(), throwing: new Set(), results: new Set(), escaping: new Set(), fallibleTries: new WeakSet() });
+  ({ sites: [], byNode: new WeakMap(), throwing: new Set(), results: new Set(), escaping: new Set(), stored: [], fallibleTries: new WeakSet() });
 
 /** A shared variable of an async route handler, locked between awaits. */
 export interface HandlerGuard {

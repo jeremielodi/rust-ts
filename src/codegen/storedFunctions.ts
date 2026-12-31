@@ -12,7 +12,9 @@ import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { ATOM, callbackType, closureSig, emitClosure, emitExpr, inferType, wrap } from "./expr.js";
 import { fieldType, requireBound } from "./generics.js";
 import { checkKept, path } from "./lending.js";
-import { arrowFails } from "./returnedFunctions.js";
+import { givenTo, giveArrow, heldFails } from "./callbackParams.js";
+import { adaptMade, arrowFails, madeBy } from "./returnedFunctions.js";
+import { storedArrowSig, storedFails, writeAs } from "./storedErrors.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { isThreadLocal } from "./sharedTypes.js";
 import { sharedValue } from "./mutableReturns.js";
@@ -192,6 +194,9 @@ export function emitStored(e: Expr, expected: Ty, ctx: Ctx): string | undefined 
   // pick(true): a function returned by another one, `impl Fn`.
   if (e.kind === "CallExpr") {
     const made = inferType(e, ctx);
+    const from = madeBy(e, ctx);
+    if (made.name === "Fn" && !made.stored && !made.asyncFn && (!!from && ctx.errors.results.has(from)) !== storedFails(expected))
+      return adaptMade(e, from, ctx, callee => boxArrow(callsFunction(callee, expected.args.length - 1, e.pos, ctx), expected, ctx));
     return made.name === "Fn" && !made.stored ? `Box::new(${emitExpr(e, ctx)})` : undefined;
   }
   if (e.kind !== "Identifier") return undefined;
@@ -200,6 +205,7 @@ export function emitStored(e: Expr, expected: Ty, ctx: Ctx): string | undefined 
     if (!!sig.async !== !!expected.asyncFn || sig.typeParams?.length) fail(`\`${e.name}\` cannot be stored as it is`, e.pos, "call it from an arrow function: x => f(x)");
     const plain = sig.params.length === expected.args.length - 1 && sig.params.every(p => !p.input && (isCopy(p.ty) || p.mode === "ref") && p.ty.name !== "Fn") &&
       renderType(sig.ret) === renderType(expected.args.at(-1)!);
+    if (!sig.async && ctx.errors.results.has(sig) !== storedFails(expected)) return boxArrow(callsFunction(e, sig.params.length, e.pos, ctx), expected, ctx);
     if (plain && !sig.async) return `Box::new(${ctx.functionPath(e.name)})`;
     const params = sig.params.map((_, i) => ({ name: "arg" + i, type: undefined, pos: e.pos }));
     return boxArrow({ kind: "ArrowExpr", async: sig.async, pos: e.pos, params, returnType: undefined, body: { kind: "CallExpr", awaited: sig.async, callee: e, pos: e.pos,
@@ -209,6 +215,19 @@ export function emitStored(e: Expr, expected: Ty, ctx: Ctx): string | undefined 
   if (v && v.ty.name === "Fn" && !v.ty.stored)
     fail(`\`${e.name}\` cannot be stored here`, e.pos, `write the arrow function in place: (...) => ${e.name}(...)`);
   return undefined;
+}
+
+/** `(arg0) => check(arg0)`: its errors are those of the function that keeps it. */
+function callsFunction(callee: Expr, count: number, pos: number, ctx: Ctx): ArrowExpr {
+  const params = Array.from({ length: count }, (_, i) => ({ name: "arg" + i, type: undefined, pos }));
+  const body: Expr = { kind: "CallExpr", callee, pos, args: params.map((p): Expr => ({ kind: "Identifier", name: p.name, pos })) };
+  const arrow = { kind: "ArrowExpr", pos, params, returnType: undefined, body } as ArrowExpr;
+  const owner = storedArrowSig(arrow);
+  giveArrow(arrow, owner);
+  // It owns the function that it calls.
+  ctx.keptArrows.set(arrow, new Set());
+  ctx.errors.byNode.set(body, { node: body, kind: "call", owner, target: "fn", lexicalTry: false, pos });
+  return arrow;
 }
 
 /** Only owned data can move into a repeatable closure. Stop at recursive records. */
@@ -257,6 +276,8 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): s
   if (!!arrow.async !== !!expected.asyncFn)
     fail("stored async functions require a matching Promise<T> callback type", arrow.pos);
   if (arrow.async && ctx.mutated.has(arrow)) fail("an async stored function cannot modify captures", arrow.pos);
+  if (!returned && !arrow.async) writeAs(givenTo(arrow), expected);
+  const fails = returned ? arrowFails(arrow, ctx) : storedFails(expected);
   let usesThis = false;
   const results = new Set<string>();
   const result = (value: Expr | undefined): void => {
@@ -329,7 +350,7 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): s
     try {
       if (arrow.async) ctx.inAsync = true;
       ctx.callbackState = read.some(([, v]) => !!v.decl && !!writes?.has(v.decl) && sharedValue(v.ty, ctx));
-      closure = (read.length ? "move " : "") + emitClosure(quiet(arrow, expected, ctx), ctx, expected, declared, futureCaptures, arrowFails(arrow, ctx), true);
+      closure = (read.length ? "move " : "") + emitClosure(quiet(arrow, expected, ctx), ctx, expected, declared, futureCaptures, fails, true);
     } finally {
       ctx.inAsync = before;
       ctx.callbackState = state;

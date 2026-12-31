@@ -29,6 +29,7 @@ import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
 import { tailValue } from "./fallibleCallbacks.js";
+import { writeStored } from "./storedErrors.js";
 import { callbackTy } from "./callbackParams.js";
 import { emitReturnedFunction, leavingArrow, returnedTy } from "./returnedFunctions.js";
 import { checkFallible, computesFields } from "./methodErrors.js";
@@ -134,6 +135,7 @@ export function prepare(program: Program, ctx = new Ctx()): Ctx {
   ctx.emitArmBlock = (block, resultTy, fails) => emitArmBlock(block, resultTy, ctx, fails);
   ctx.tagUnion = e => tagAccess(e, ctx)?.union;
   setOrderedCollections(new Set());
+  writeStored(undefined);
   liftGeneratorExpressions(program);
   liftArrows(program, ctx);
   collectDeclarations(program, ctx);
@@ -144,6 +146,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   // Iterated Map/Set keep the JavaScript insertion order (found by the ownership pass).
   const ordered = options.ordered ?? ctx.iterated;
   setOrderedCollections(ordered);
+  writeStored(ctx.errors);
   declareRestStructs(program, ctx);
   prepareDerives(program, ctx);
   dropUnread(program, ctx);
