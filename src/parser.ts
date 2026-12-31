@@ -17,6 +17,8 @@ import { expandPromises } from "./promiseExecutors.js";
 import { lowerBoolean } from "./booleanCalls.js";
 import { stringifyArguments } from "./jsonCalls.js";
 import { computedObject, isExchange, keysOf, lowerExchange } from "./objectForms.js";
+import { lowerDiscarded } from "./expressionStatements.js";
+import { lowerArrayLength } from "./arrayLengths.js";
 import { Labels } from "./labels.js";
 import { plainConstructor } from "./parameterProperties.js";
 import { isAssignedDefault, lowerAssignedDefault } from "./assignedDefaults.js";
@@ -692,7 +694,7 @@ class Lowering {
         if (s.expression.type === "YieldExpression") return yieldStatement(s.expression, e => this.expr(e));
         // if (test) x = yield v: two statements (sentValues.ts).
         if (splitYield(s).length > 1) return this.block({ type: "BlockStatement", body: [s], start: s.start, end: s.end } as unknown as O.FunctionBody);
-        return { kind: "ExprStmt", expr: this.expr(s.expression), pos };
+        return { kind: "ExprStmt", expr: lowerDiscarded(s.expression, e => this.expr(e)), pos };
       case "IfStatement": return { kind: "IfStmt", test: this.expr(s.test), then: this.statement(s.consequent),
         else: s.alternate ? this.statement(s.alternate) : undefined, pos };
       case "DoWhileStatement": return doWhile(this.statement(s.body), this.expr(s.test), pos);
@@ -708,9 +710,9 @@ class Lowering {
           return { kind: "Block", body: [...outer, loop], pos };
         }
         const init = !s.init ? undefined : s.init.type === "VariableDeclaration" ? this.variable(s.init)
-          : { kind: "ExprStmt" as const, expr: this.expr(s.init), pos: s.init.start };
+          : { kind: "ExprStmt" as const, expr: lowerDiscarded(s.init, e => this.expr(e)), pos: s.init.start };
         return { kind: "LoopStmt", init, test: s.test ? this.expr(s.test) : undefined,
-          update: s.update ? this.expr(s.update) : undefined, body: this.statement(s.body), pos };
+          update: s.update ? lowerDiscarded(s.update, e => this.expr(e)) : undefined, body: this.statement(s.body), pos };
       }
       // for (const key in record) (objectForms.ts)
       case "ForInStatement": {
@@ -1301,7 +1303,7 @@ class Lowering {
         // Promise.all([f(), g()]): the calls are awaited together (promises.ts).
         const call = lowerPromiseAll({ kind: "CallExpr", callee, args, pos,
           ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }), ...(n.optional && { optional: true }) });
-        return call.kind === "CallExpr" ? lowerBoolean(lowerEntries(call), property, this.source) : call;
+        return call.kind === "CallExpr" ? lowerBoolean(lowerEntries(property === "from" || property === "keys" ? lowerArrayLength(call, this.source) : call), property, this.source) : call;
       }
       // u?.address?.city: the value of each `?.` is tested once (optionalChain.ts).
       case "ChainExpression": return lowerOptionalChain(this.expr(n.expression));

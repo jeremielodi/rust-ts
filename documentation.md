@@ -416,7 +416,7 @@ Output:
 
 *Node.js: same output.*
 
-- Loops: `while`, `do...while`, `for`, `for...of`, `for...in`, `break`, `continue`, with a label too (`continue outer;`, see [labels.ts](examples/labels.ts)). `i++` and `i--` are statements.
+- Loops: `while`, `do...while`, `for`, `for...of`, `for...in`, `break`, `continue`, with a label too (`continue outer;`, see [labels.ts](examples/labels.ts)). `i++` and `i--` are statements; so are `++i`, `a = 1, b = 2` and `new Server(8080)`, and the header of a `for` takes `i++, j--` (see [commonForms.ts](examples/commonForms.ts)).
 - `switch` becomes a `match`. Consecutive cases share a branch; falling through after statements is refused.
 - Parameters may be optional, have a default value, be destructured, or collect the rest (`...values: int[]`).
 - A condition follows JavaScript: `""`, `0`, `0n`, NaN and `undefined` are false. `if (!name)`, `while (list.length)`, `!!n`, `Boolean(x)` and `xs.filter(Boolean)` work on ordinary values too. An array or an object that is not optional is always true, so `if (list)` is refused: write `if (list.length)`. See [plainConditions.ts](examples/plainConditions.ts).
@@ -818,7 +818,7 @@ a bxy
 | Transform | `map`, `filter`, `reduce`, `slice`, `concat`, `join`, `toReversed`, `[...a, ...b]` |
 | Search | `find`, `findIndex`, `some`, `every`, `includes`, `indexOf`, `lastIndexOf`, `at`, `findLast`, `findLastIndex` |
 | Change in place | `push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`, `fill`, `length = n` |
-| Create | `[...]`, `Array.from(x)`, `new Array<int>(n).fill(0)`, `flat`, `flatMap`, `toSorted`, `toSpliced`, `with`, `toReversed` |
+| Create | `[...]`, `Array.from(x)`, `Array.from(x, f)`, `Array.from({ length: n }, (_, i) => i * 2)`, `[...Array(n).keys()]`, `[...text]`, `structuredClone(xs)`, `new Array<int>(n).fill(0)`, `flat`, `flatMap`, `toSorted`, `toSpliced`, `with`, `toReversed` |
 | Loop | `for (const [i, x] of xs.entries())`, `for (const i of xs.keys())`, `reduceRight` |
 
 - **An index out of range stops the program.** Use `at(i)`, `xs[i]?.field` or a default in a pattern (`const [a = 0] = xs`) when the element may be missing.

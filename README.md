@@ -1410,7 +1410,7 @@ async fn get_document_pdf() -> ExpressResponse {
 - `res.send(texte)` et `res.json(valeur)` gardent le type déjà posé et y mettent `charset=utf-8`, comme Express (`application/vnd.api+json; charset=utf-8`). `res.send(buffer)` envoie des octets, en `application/octet-stream` par défaut.
 - `res.end()`, `res.end(buffer)` et `res.end(texte)` envoient le corps sans toucher aux en-têtes. Une réponse 204 ou 304 n’a pas de corps.
 - Une valeur d’en-tête qui contient un caractère hors Latin-1 ou de contrôle donne une erreur 500, comme Node.js (`ERR_INVALID_CHAR`). Un en-tête posé après le corps est ignoré et signalé sur la sortie d’erreur (`ERR_HTTP_HEADERS_SENT`), et la première réponse part.
-- `encodeURIComponent(texte)` encode comme JavaScript.
+- `encodeURIComponent(texte)` et `encodeURI(texte)` encodent comme JavaScript. `decodeURIComponent(texte)` et `decodeURI(texte)` décodent ; un texte incorrect donne `URIError: URI malformed`, qu'un `try` attrape.
 - Différences connues : à une requête `HEAD` sur une route qui répond par `res.end(...)`, ou qui reçoit un 304, Node.js n’envoie pas de `Content-Length`, le serveur natif l’envoie. Express ajoute aux réponses de `res.json` et `res.send` un `ETag` calculé sur le corps (et répond 304 quand il n’a pas changé) : le serveur natif ne le fait pas encore.
 - `res.redirect`, `res.cookie`, `res.type`, `res.sendStatus` et `res.download` ne sont pas encore pris en charge.
 
@@ -3969,6 +3969,10 @@ const copy = new Set(words);                                             // auss
 - `Object.fromEntries` accepte des clés de type texte ou entier (une clé entière devient un texte), et aussi une `Map`.
 - `for (const nom in record)` parcourt les clés, `{ ...autres, [cle]: valeur }` construit un `Record` avec une clé calculée, et `[a, b] = [b, a];` échange deux variables, deux champs ou deux éléments ([objectForms.ts](examples/objectForms.ts)).
 - Une étiquette nomme une boucle : `suivant: for (...) { for (...) { continue suivant; } }`. `break` et `continue` quittent alors les boucles intérieures, et `break` peut finir la boucle depuis un `switch` ([labels.ts](examples/labels.ts)).
+- L'en-tête d'un `for` accepte plusieurs mises à jour : `for (let i = 0, j = n; i < j; i++, j--)`. `++i` seul sur une ligne, ou dans l'en-tête, vaut `i++` ([commonForms.ts](examples/commonForms.ts)).
+- `Array.from({ length: n }, (_, i) => i * 2)` crée un tableau à partir de sa longueur, et `[...Array(n).keys()]` donne `0, 1, ..., n - 1`. En Rust, c'est un intervalle : `(0..n).map(|i| i * 2)`. `Array.from(xs, f)` applique `f` à toute collection, et `[...texte]` donne les caractères d'un texte.
+- `structuredClone(x)` donne une copie complète. L'objet d'une classe est refusé, car il perdrait ses méthodes en JavaScript.
+- `new Server(8080);` seul sur une ligne est accepté : le constructeur fait le travail.
 - `forEach` d'une `Map` ou d'un `Set` suit l'ordre d'insertion. Son `return` passe à l'élément suivant, et ses erreurs atteignent le `try` qui l'entoure. La fonction ne reçoit pas la collection en dernier paramètre.
 - `Array.isArray(x)` est connu à la compilation, comme `typeof x` : `true` pour un tableau, un test de présence pour un tableau optionnel (`Array.isArray(u.tags) ? u.tags : []`), `false` pour les autres types. Il est refusé sur une union, dont le type n'est connu qu'à l'exécution.
 

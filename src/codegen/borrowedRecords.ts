@@ -9,6 +9,7 @@
 import type { CallExpr, Expr, FnDecl, LetDecl, Program, TypeRef } from "../ast.js";
 import type { Ctx } from "./context.js";
 import type { BorrowedReturn } from "./borrows.js";
+import { forEachNode } from "./lending.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { containsTrait, isString, renderType, type Ty } from "./types.js";
 
@@ -29,7 +30,20 @@ type Literal = Expr & { kind: "ObjectExpr" };
 const kept = (e: Expr | undefined, record: string, ctx: Ctx): boolean => !!e && ((e.kind === "Literal" && e.litKind === "string") ||
   (e.kind === "Identifier" && (ctx.lastCallInputs.has(e) || ctx.recordInputs.get(e) === record)));
 
+/** The variables whose value is given to another place, where it could be changed: let d = plan; [plan]; structuredClone(plan). */
+function givenAway(program: Program): Set<string> {
+  const found = new Set<string>();
+  forEachNode(program, (n, parent) => {
+    const p = parent as Expr | undefined;
+    if (n.kind !== "Identifier" || !p) return;
+    if (p.kind === "MemberExpr" || p.kind === "BinaryExpr" || (p.kind === "CallExpr" && !(p.callee.kind === "Identifier" && p.callee.name === "structuredClone"))) return;
+    found.add((n as Expr & { kind: "Identifier" }).name);
+  });
+  return found;
+}
+
 export function borrowRecords(program: Program, factories: FnDecl[], sites: RecordSites, ctx: Ctx): void {
+  const given = givenAway(program);
   for (const record of program.body) {
     if (record.kind !== "InterfaceDecl" || record.exported || record.typeParams?.length || record.methods.length || record.requestDefault) continue;
     const info = ctx.types.get(record.name);
@@ -47,13 +61,13 @@ export function borrowRecords(program: Program, factories: FnDecl[], sites: Reco
       if (fn.returnType?.kind === "TypeRef") allowed.add(fn.returnType);
       for (const call of sites.calls.get(fn.name) ?? []) {
         const local = sites.locals.get(call);
-        if (!local || ctx.mutated.has(local)) clear = false;
+        if (!local || ctx.mutated.has(local) || given.has(local.name)) clear = false;
         else if (local.type?.kind === "TypeRef") allowed.add(local.type);
       }
     }
     for (const [init, decl] of sites.locals) if (init.kind === "ObjectExpr" && decl.type?.kind === "TypeRef" && decl.type.name === record.name) {
       literals.push(init);
-      if (ctx.mutated.has(decl)) clear = false;
+      if (ctx.mutated.has(decl) || given.has(decl.name)) clear = false;
       allowed.add(decl.type);
     }
     if (!clear || (!makers.length && !literals.length) || sites.refs.get(record.name)?.some(ref => !allowed.has(ref))) continue;
@@ -72,8 +86,8 @@ export function borrowRecords(program: Program, factories: FnDecl[], sites: Reco
       });
     }).map(([name]) => name);
     // A borrow of literals alone brings nothing that a static text does not.
-    const given = [...literals, ...makers.map(fn => (fn.body.body[0] as { value: Literal }).value)];
-    if (!fields.some(name => given.some(value => value.fields.find(f => f.name === name)?.value.kind === "Identifier"))) continue;
+    const values = [...literals, ...makers.map(fn => (fn.body.body[0] as { value: Literal }).value)];
+    if (!fields.some(name => values.some(value => value.fields.find(f => f.name === name)?.value.kind === "Identifier"))) continue;
     const lifetimes = new Map(fields.map((name, i) => [name, i < 26 ? "'" + String.fromCharCode(97 + i) : "'field" + i]));
     ctx.borrowedFields.set(record.name, lifetimes);
     for (const fn of makers) {

@@ -205,7 +205,7 @@ export interface ThisExpr {
 
 export interface BinaryExpr {
   kind: "BinaryExpr";
-  op: string; // + - * / % == != === !== < > <= >= && || ?? instanceof (`e instanceof Error`)
+  op: string; // , (expressionStatements.ts) + - * / % == != === !== < > <= >= && || ?? instanceof (`e instanceof Error`)
   left: Expr;
   right: Expr;
   pos: number;
@@ -255,6 +255,8 @@ export interface NewExpr {
   kind: "NewExpr";
   pgIdleError?: ArrowExpr;
   className: string;
+  /** `Array.from({ length: n }, f)`: a negative length gives an empty array (arrayLengths.ts). */
+  anyLength?: boolean;
   /** `new Map<string, int>()` → [string, int] */
   typeArgs?: TypeNode[];
   args: Expr[];

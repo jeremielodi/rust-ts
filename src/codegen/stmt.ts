@@ -18,6 +18,7 @@ import { emitTypeofMatch } from "./primitiveUnions.js";
 import { beginBounds, enterGenerics, finishBounds, genericList, leaveGenerics, methodSig, requireBound } from "./generics.js";
 import { boundText } from "./boundArgs.js";
 import { emitFromImpl } from "./wrapperMethods.js";
+import { isSequence } from "../expressionStatements.js";
 import { lazyForOf } from "./lazyChains.js";
 import { emitAssignImpls } from "./assignOperators.js";
 import { closedBounds, holdsClosed } from "./closedTraits.js";
@@ -1865,7 +1866,7 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   const leaves = s.kind === "LoopStmt" && lastTest(s);
   // The test of a do...while that no iteration reaches is left out.
   const end = s.body.kind === "Block" ? s.body.body : [s.body];
-  if (update && !(leaves && !loop.needsLabel && (alwaysReturns(end, ctx) || end.at(-1)?.kind === "LoopControl"))) out.line("    " + update + (leaves ? "" : ";"));
+  if (update && !(leaves && !loop.needsLabel && (alwaysReturns(end, ctx) || end.at(-1)?.kind === "LoopControl"))) out.line("    " + update.replace(/\n/g, "\n    ") + (leaves ? "" : ";"));
   ctx.loops.pop();
   if (narrowing) ctx.popScope();
   out.line("}");
@@ -2237,6 +2238,10 @@ function emitOpenIf(s: Stmt & { kind: "IfStmt" }, ret: Ty, out: Out, ctx: Ctx, k
 
 export function emitExprStmt(e: Expr, ctx: Ctx): string {
   if (e.kind === "AssignExpr") return emitAssign(e, ctx);
+  // i++, j--; (expressionStatements.ts)
+  if (isSequence(e)) return emitExprStmt(e.left, ctx) + ";\n" + emitExprStmt(e.right, ctx);
+  // new Server(8080); the constructor does the work.
+  if (e.kind === "NewExpr" && ctx.types.get(e.className)?.isClass) return emitExpr(e, ctx);
   // cb?.(1); a call at the end of an optional chain (optionalChain.ts).
   if (e.kind === "CallExpr" || isOptionalCall(e)) {
     ctx.discarded = e;

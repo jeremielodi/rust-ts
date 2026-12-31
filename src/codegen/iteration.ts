@@ -9,6 +9,7 @@ import { fieldType } from "./generics.js";
 import { I32, isCopy, isKnown, renderType, ty, UNKNOWN, type Ty } from "./types.js";
 import { receiverSource } from "./sync.js";
 import { iteratorSource } from "./classIterators.js";
+import { isRange } from "./lazyChains.js";
 
 export interface IterSource {
   /** indices/indexed: keys() and entries() of an array. vec/set: the elements; keys/values: of a Map; entries: `[k, v]` pairs of a Map. */
@@ -26,6 +27,8 @@ export function iterSource(e: Expr, ctx: Ctx, delegate = false): IterSource | un
   if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && !e.args.length &&
       ["keys", "values", "entries"].includes(e.callee.property)) {
     const collection = e.callee.object;
+    // new Array(n).keys() (lazyChains.ts)
+    if (e.callee.property === "keys" && isRange(collection, ctx)) return { kind: "lazy", collection: e, type: ty("Iterator", I32), item: I32 };
     const t = inferType(collection, ctx);
     const [k = UNKNOWN, v = UNKNOWN] = t.args;
     const kind = e.callee.property as "keys" | "values" | "entries";

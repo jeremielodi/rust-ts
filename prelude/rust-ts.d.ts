@@ -11,6 +11,8 @@ interface Response {
   json(): Promise<any>;
 }
 declare function fetch(url: string): Promise<Response>;
+/** A deep copy of a value. The object of a class is refused: it would lose its methods. */
+declare function structuredClone<T>(value: T): T;
 /** Consume an owned local and release it immediately. */
 declare function drop<T>(value: T): void;
 

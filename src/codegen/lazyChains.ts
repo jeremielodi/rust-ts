@@ -14,12 +14,12 @@
 // An iterator is used where it is built: storing one in a variable is refused (see the follow-ups).
 
 import { isExchange } from "./sentValues.js";
-import type { ArrowExpr, Block, CallExpr, Expr, ForOfStmt, MemberExpr, Stmt } from "../ast.js";
+import type { ArrowExpr, Block, CallExpr, Expr, ForOfStmt, MemberExpr, NewExpr, Stmt } from "../ast.js";
 import { applyComments } from "./comments.js";
 import { isIterator, iteratorSource, readIterator } from "./classIterators.js";
 import { fail, rustName, type Ctx } from "./context.js";
 import { accumulatorType, typedStart } from "./accumulators.js";
-import { ATOM, arrayArrow, callbackScope, callbackType, emitAssign, emitExpr, emitOwned, inferType, usesName, wrap } from "./expr.js";
+import { ATOM, UNARY, arrayArrow, arrayFrom, callbackScope, callbackType, emitAssign, emitExpr, emitOwned, inferType, usesName, wrap } from "./expr.js";
 import { leaves } from "./errors.js";
 import { requireBound } from "./generics.js";
 import { writesTo } from "./unions.js";
@@ -41,9 +41,11 @@ const method = (e: CallExpr): string => (e.callee as MemberExpr).property;
 interface Chain {
   /** Starts with values() or keys(): the iterator helpers. Otherwise an array chain of map and filter. */
   lazy: boolean;
+  /** An array chain over Array.from(...). */
+  copied?: boolean;
   /** The collection that is iterated. */
   base: Expr;
-  source: "vec" | "keys" | "values" | "set" | "own";
+  source: "vec" | "keys" | "values" | "set" | "own" | "range";
   item: Ty;
   stages: CallExpr[];
 }
@@ -54,10 +56,35 @@ interface Element {
   owned: boolean;
 }
 
+/** `new Array(n)`: its keys are the range 0..n (arrayLengths.ts). */
+export const isRange = (e: Expr, ctx: Ctx): e is NewExpr => e.kind === "NewExpr" && e.className === "Array" && e.args.length === 1 && !ctx.types.has("Array");
+
+/** `new Array(n).keys()` → `(0..n)`. */
+function emitRange(made: NewExpr, ctx: Ctx): string {
+  const n = made.args[0]!, t = inferType(n, ctx);
+  if (!isInt(t)) fail("the length of an array must be an integer", n.pos);
+  if (n.kind === "Literal") return `(0..${n.raw})`;
+  const length = n.kind === "MemberExpr" && n.property === "length";
+  if (!made.anyLength && !length) return `(0..<u32 as std::convert::TryFrom<_>>::try_from(${emitExpr(n, ctx)}).expect("Invalid array length") as i32)`;
+  return `(0..${t.name === "i32" ? emitExpr(n, ctx) : wrap(n, ctx, UNARY) + " as i32"})`;
+}
+
+/** `Array.from(x)`, also written `[...x]`: a stage can read x itself, without the array. */
+function copiedSource(e: Expr, ctx: Ctx): Omit<Chain, "stages" | "lazy"> | undefined {
+  const from = e.kind === "CallExpr" ? arrayFrom(e, ctx) : undefined;
+  if (!from) return undefined;
+  const lazy = lazySource(from, ctx);
+  if (lazy) return lazy;
+  const t = inferType(from, ctx);
+  return t.name === "Vec" || t.name === "HashSet" ? { base: from, source: t.name === "Vec" ? "vec" : "set", item: inner(t) } : undefined;
+}
+
 /** `xs.values()`, `m.keys()`, `s.values()`: the lazy sources. */
 function lazySource(e: Expr, ctx: Ctx): Omit<Chain, "stages" | "lazy"> | undefined {
   if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || e.args.length || !["values", "keys"].includes(e.callee.property)) return undefined;
-  const base = e.callee.object, t = inferType(base, ctx), keys = e.callee.property === "keys";
+  const base = e.callee.object, keys = e.callee.property === "keys";
+  if (keys && isRange(base, ctx)) return { base, source: "range", item: I32 };
+  const t = inferType(base, ctx);
   if (t.name === "Vec" && !keys) return { base, source: "vec", item: inner(t) };
   if (t.name === "HashMap") return { base, source: keys ? "keys" : "values", item: inner(t, keys ? 0 : 1) };
   if (t.name === "HashSet") return { base, source: "set", item: inner(t) };
@@ -89,6 +116,8 @@ function chainOf(e: Expr, ctx: Ctx): Chain | undefined {
   if (own) return { ...own, lazy: true, stages };
   if (!stages.length || stages.some(s => !EAGER_STAGES.has(method(s)))) return undefined;
   if (leaves(e, ctx)) return undefined; // written as loops (fallibleCallbacks.ts)
+  const copied = copiedSource(cur, ctx);
+  if (copied) return { ...copied, lazy: false, copied: true, stages };
   const t = inferType(cur, ctx);
   return t.name === "Vec" && stages.length ? { lazy: false, base: cur, source: "vec", item: inner(t), stages } : undefined;
 }
@@ -100,7 +129,7 @@ export function lazyCallType(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx): 
   const source = lazySource(e, ctx);
   if (source) {
     // Iterating a Map or a Set gives the order of JavaScript: the insertion order.
-    if (source.source !== "vec") ctx.iterated.add(inferType(source.base, ctx).name);
+    if (source.source !== "vec" && source.source !== "range") ctx.iterated.add(inferType(source.base, ctx).name);
     return ty(ITERATOR, source.item);
   }
   if (isExchange(recvTy) && c.property === "return") return ty("()");
@@ -175,6 +204,7 @@ const statements = (body: Expr | Block): Stmt[] => (body.kind === "Block" ? body
 
 /** The callbacks of a chain write to the collection: Rust cannot iterate it meanwhile. */
 function writesBase(chain: Chain, bodies: Stmt[], ctx: Ctx): boolean {
+  if (chain.source === "range") return false; // its length was read before
   const callbacks = chain.stages.flatMap(s => s.args.flatMap(a => (a.kind === "ArrowExpr" ? statements(a.body) : [])));
   return writesTo(chain.base, [...callbacks, ...bodies], ctx);
 }
@@ -273,13 +303,13 @@ function owning(chain: string, el: Element, pos: number, ctx: Ctx): string {
 
 /** The source and the stages of a chain, as Rust code, with the element it gives. */
 function emitStages(chain: Chain, ctx: Ctx, expected?: Ty): { code: string; el: Element } {
-  const own = chain.source === "own";
+  const own = chain.source === "own" || chain.source === "range";
   const recv = own ? "" : wrap(chain.base, ctx, ATOM);
   const copy = isCopy(chain.item);
   // An array built here is given away: its elements are owned.
   const temporary = chain.source === "vec" && (chain.base.kind === "ArrayExpr" || chain.base.kind === "CallExpr");
   const iter = temporary ? "into_iter" : chain.source === "vec" || chain.source === "set" ? "iter" : chain.source;
-  let code = own ? readIterator(chain.base, ctx, true) : `${recv}.${iter}()${copy && !temporary ? ".copied()" : ""}`;
+  let code = chain.source === "range" ? emitRange(chain.base as NewExpr, ctx) : own ? readIterator(chain.base, ctx, true) : `${recv}.${iter}()${copy && !temporary ? ".copied()" : ""}`;
   let el: Element = { item: chain.item, owned: copy || temporary || own };
   chain.stages.forEach((s, n) => {
     const m = method(s), arg = s.args[0];
@@ -353,6 +383,8 @@ function emitTerminal(e: CallExpr, m: string, code: string, el: Element, ctx: Ct
   return `${iter}.${m === "some" ? "any" : "all"}(${f.code})`;
 }
 
+const isAsync = (s: CallExpr): boolean => s.args[0]?.kind === "ArrowExpr" && !!s.args[0].async;
+
 const terminalBodies = (e: CallExpr): Stmt[] => e.args.flatMap(a => (a.kind === "ArrowExpr" ? statements(a.body) : []));
 
 /**
@@ -368,7 +400,7 @@ export function emitLazyCall(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx, e
   }
   if (lazySource(e, ctx)) {
     // `m.values()` alone keeps the message of collections.ts.
-    if (inferType(c.object, ctx).name !== "Vec") return undefined;
+    if (!isRange(c.object, ctx) && inferType(c.object, ctx).name !== "Vec") return undefined;
     return fail("an iterator cannot be stored or passed around yet", e.pos, USE_HINT);
   }
   if (recvTy.name === ITERATOR || (m !== "next" && isIterator(recvTy, ctx) && readsIterator(recvTy, m, ctx))) {
@@ -391,7 +423,10 @@ export function emitLazyCall(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx, e
   // already fused by expr.ts (pureStage there): keep that code.
   if (EAGER_STAGES.has(m)) {
     const chain = chainOf(e, ctx);
-    if (!chain || chain.stages.length < 2 || isCopy(chain.item) || !fusable(chain, [], ctx)) return undefined;
+    if (!chain || chain.stages.some(isAsync)) return undefined;
+    // One stage over a range runs in order, whatever it does.
+    const alone = chain.source === "range" && chain.stages.length === 1;
+    if (!alone && (!chain.copied && (chain.stages.length < 2 || isCopy(chain.item)) || !fusable(chain, [], ctx))) return undefined;
     const { code, el } = emitStages(chain, ctx, expected);
     return owning(code, el, e.pos, ctx) + ".collect::<Vec<_>>()";
   }
@@ -422,7 +457,7 @@ export function emitLazyCollect(e: Expr, ctx: Ctx): string {
 export function lazyForOf(s: ForOfStmt, ctx: Ctx): string | undefined {
   const chain = chainOf(s.iterable, ctx);
   // `for (const v of m.values())` without stages stays a loop of stmt.ts (it may change the values in place).
-  if (!chain || (!chain.stages.length && (chain.source !== "vec"))) return undefined;
+  if (!chain || (!chain.stages.length && chain.source !== "vec" && chain.source !== "range")) return undefined;
   if (chain.lazy) {
     if (s.pattern) fail("a pattern over an iterator chain is not supported yet", s.pos, "for (const x of ...) { const [a, b] = x; ... }");
     checkLazy(chain, [s.body], ctx);
@@ -442,5 +477,6 @@ export function lazyForOf(s: ForOfStmt, ctx: Ctx): string | undefined {
   if (!el.owned && (isString(el.item) || isBoxed(el.item))) code += el.item.trait ? ".map(Box::as_ref)" : ".map(String::as_str)";
   ctx.declare(s.name, { rustName: rn, ty: el.item, mutable: s.mutable, mode: el.owned ? undefined : "ref" });
   const pattern = !used ? "_" : (mutated ? "mut " : "") + rn;
+  if (chain.source === "range" && !chain.stages.length) code = code.slice(1, -1); // for i in 0..n
   return `for ${pattern} in ${code}`;
 }

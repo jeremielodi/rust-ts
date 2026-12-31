@@ -131,6 +131,8 @@ import { resolveGetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
 import { emitJsonText, jsonTextSig } from "./jsonText.js";
 import { collectionLoopSig, emitCollectionLoop } from "./collectionLoops.js";
+import { emitUriText, uriTextSig } from "./uriText.js";
+import { emitStructuredClone, structuredCloneSig } from "./structuredClones.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -227,6 +229,8 @@ export function indexCode(e: Expr & { kind: "IndexExpr" }, ctx: Ctx): string {
 
 function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
   const source = iterSource(arg, ctx);
+  // [...text]: its code points, as for...of gives them.
+  if (!source && isString(inferType(arg, ctx))) return wrap(arg, ctx, ATOM) + ".chars().map(|c| c.to_string()).collect::<Vec<_>>()";
   if (!source) fail("`Array.from` expects an array, a Set, a Map or keys()/values()/entries()", pos);
   if (containsTrait(source.item)) fail("cannot copy a trait object", pos);
   if (source.kind === "vec") return spreadCopy(source.collection, ctx, () => emitOwned(source.collection, ctx));
@@ -1390,7 +1394,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const os = libcSig(e, ctx);
   if (os) return os;
   if (isCStrRead(e, ctx)) return { params: [{ name: "pointer", ty: ty("$Ptr", ty("i8")) }], ret: STRING };
-  const auth = builtinSig(e) ?? filesSig(e) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
+  const auth = builtinSig(e) ?? filesSig(e) ?? uriTextSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1435,7 +1439,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (math) return { params: [], ret: mathType(e, math, ctx) };
   if (bufferStatic(c, ctx)) return { params: [], ret: c.property === "byteLength" ? I32 : BYTES };
   const from = arrayFrom(e, ctx);
-  if (from) return { params: [], ret: ty("Vec", iterSource(from, ctx)?.item ?? UNKNOWN) };
+  if (from) return { params: [], ret: ty("Vec", iterSource(from, ctx)?.item ?? (isString(inferType(from, ctx)) ? STRING : UNKNOWN)) };
   const filledTy = filledType(e, ctx);
   if (filledTy) return { params: [], ret: filledTy };
   const recvTy = inferType(c.object, ctx);
@@ -1813,7 +1817,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         "only user-defined generic class methods accept type arguments");
     }
   }
-  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
+  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitUriText(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   const dropped = emitDrop(e, ctx);

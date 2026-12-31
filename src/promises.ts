@@ -27,8 +27,8 @@ export function promiseArrows(n: O.CallExpression, outer: Set<O.Node> | undefine
   if (isPromiseAll(n)) {
     const [arg] = n.arguments;
     if (arg?.type === "CallExpression" && arg.callee.type === "MemberExpression" && !arg.callee.computed &&
-        arg.callee.property.type === "Identifier" && arg.callee.property.name === "map") {
-      const [fn] = arg.arguments;
+        arg.callee.property.type === "Identifier" && ["map", "from"].includes(arg.callee.property.name)) {
+      const fn = arg.arguments[arg.callee.property.name === "map" ? 0 : 1]; // Array.from({ length: n }, async (_, i) => ...)
       if (fn?.type === "ArrowFunctionExpression") return new Set([arg, fn]);
     }
     return undefined;
