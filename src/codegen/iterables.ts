@@ -12,6 +12,8 @@ import type { Block, ClassDecl, Expr, FnDecl, MemberExpr, MethodDecl, Program, S
 import { fail, forEachExpr, type Ctx, type TypeInfo } from "./context.js";
 import { inferType } from "./expr.js";
 import type { Ty } from "./types.js";
+import { jumpsOut } from "../labels.js";
+import { forEachNode } from "./lending.js";
 
 export const ITERATOR = "[Symbol.iterator]";
 const HINT = "[Symbol.iterator]() { return this.items[Symbol.iterator](); }";
@@ -188,23 +190,30 @@ export function iteratedField(info: TypeInfo, field: string): boolean {
   return e.kind === "MemberExpr" && e.property === field;
 }
 
-/** break, return or throw: the loop may stop before the end of its iterator. */
-export function leavesEarly(body: Stmt): boolean {
+/** break, return or throw: the loop may stop before the end of its iterator. `jumpsOnly`: what comes after the loop may run. */
+export function leavesEarly(body: Stmt, jumpsOnly = false): boolean {
   let found = false;
-  const visit = (s: Stmt | undefined, own: boolean): void => {
+  const cases = new Set<object>();
+  const visit = (s: Stmt | undefined, depth: number): void => {
     if (!s || found) return;
+    // The break that ends a case stays in the loop.
+    if (jumpsOnly && s.kind === "LoopControl" && s.op === "break" && !s.label && cases.has(s)) return;
     switch (s.kind) {
-      case "ReturnStmt": case "ThrowStmt": found = true; break;
-      case "YieldStmt": if (s.closes) found = true; break;
-      case "LoopControl": if (s.op === "break" && own) found = true; break;
-      case "Block": s.body.forEach(x => visit(x, own)); break;
-      case "IfStmt": visit(s.then, own); visit(s.else, own); break;
-      case "LoopStmt": case "ForOfStmt": visit(s.body, false); break;
-      case "SwitchStmt": s.cases.forEach(c => c.body.forEach(x => visit(x, own))); break;
-      case "TryStmt": visit(s.block, own); visit(s.handler, own); visit(s.finalizer, own); break;
+      case "ReturnStmt": case "ThrowStmt": found = !jumpsOnly; break;
+      case "YieldStmt": if (s.closes && !jumpsOnly) found = true; break;
+      case "LoopControl": if (s.op === "break" ? jumpsOut(s, depth) : jumpsOut(s, depth + 1)) found = true; break;
+      case "Block": s.body.forEach(x => visit(x, depth)); break;
+      case "IfStmt": visit(s.then, depth); visit(s.else, depth); break;
+      case "LoopStmt": case "ForOfStmt": visit(s.body, depth + 1); break;
+      case "SwitchStmt": forEachNode(s.cases, n => {
+        if (n.kind === "LoopStmt" || n.kind === "ForOfStmt" || n.kind === "ArrowExpr") return false;
+        if (n.kind === "LoopControl") cases.add(n);
+        return undefined;
+      }); s.cases.forEach(c => c.body.forEach(x => visit(x, depth))); break;
+      case "TryStmt": visit(s.block, depth); visit(s.handler, depth); visit(s.finalizer, depth); break;
     }
   };
-  visit(body, true);
+  visit(body, 0);
   return found;
 }
 

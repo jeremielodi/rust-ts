@@ -1031,7 +1031,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             });
           }
           break;
-        case "LoopControl": if (!armDepth) flow.leave(s.op); break;
+        case "LoopControl": if (!armDepth) flow.leave(s.op, s.levels); break;
         case "ExprStmt": flow.unused(s.expr); ctx.readInPlace.add(s.expr); visit(s.expr); break;
         // A yielded value goes to the loop that reads the stream.
         case "YieldStmt": visit(s.value, "owned"); break;

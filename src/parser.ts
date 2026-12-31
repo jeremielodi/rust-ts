@@ -17,6 +17,7 @@ import { expandPromises } from "./promiseExecutors.js";
 import { lowerBoolean } from "./booleanCalls.js";
 import { stringifyArguments } from "./jsonCalls.js";
 import { computedObject, isExchange, keysOf, lowerExchange } from "./objectForms.js";
+import { Labels } from "./labels.js";
 import { plainConstructor } from "./parameterProperties.js";
 import { isAssignedDefault, lowerAssignedDefault } from "./assignedDefaults.js";
 import { doWhile } from "./doWhile.js";
@@ -313,6 +314,8 @@ function iteratorType(t: O.TSTypeAnnotation): boolean {
   return a.type === "TSTypeReference" && a.typeName.type === "Identifier" && ["Iterator", "IterableIterator", "Generator"].includes(a.typeName.name);
 }
 
+const LOOPS = new Set(["ForStatement", "ForOfStatement", "ForInStatement", "WhileStatement", "DoWhileStatement"]);
+
 function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsync = false,
   patterns?: (e: O.Expression) => Expr): { params: Param[]; returnType: TypeNode | undefined } {
   if (n.typeParameters && n.type === "ArrowFunctionExpression")
@@ -602,9 +605,21 @@ class Lowering {
     return decl;
   }
 
+  private readonly labels = new Labels();
+
   private lowerStatement(s: Statement): Stmt {
+    const loop = LOOPS.has(s.type) && !(s.type === "ForStatement" && s.init?.type === "VariableDeclaration" && s.init.declarations.length > 1);
+    return loop || s.type === "SwitchStatement" ? this.labels.inside(loop, () => this.lowerOne(s)) : this.lowerOne(s);
+  }
+
+  private lowerOne(s: Statement): Stmt {
     const pos = s.start;
     switch (s.type) {
+      // outer: for (...) (labels.ts)
+      case "LabeledStatement":
+        if (!LOOPS.has(s.body.type)) return fail(s, "a label names a loop", "outer: for (const x of xs) { ... }");
+        this.labels.name(s.label.name);
+        return this.lowerStatement(s.body as Statement);
       case "ExportNamedDeclaration": {
         if (!s.declaration) return unsupported(s);
         const decl = this.lowerStatement(s.declaration);
@@ -710,8 +725,7 @@ class Lowering {
           ...(s.await && { await: true }), pos };
       }
       case "BreakStatement": case "ContinueStatement":
-        if (s.label) return unsupported(s.label);
-        return { kind: "LoopControl", op: s.type === "BreakStatement" ? "break" : "continue", pos };
+        return this.labels.jump(s.type === "BreakStatement" ? "break" : "continue", s.label?.name, pos);
       case "TSEnumDeclaration": return this.enumeration(s);
       case "TSTypeAliasDeclaration": return this.union(s);
       case "SwitchStatement": return this.switchStatement(s);

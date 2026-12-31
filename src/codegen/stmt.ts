@@ -1,3 +1,4 @@
+import { jumpsOut } from "../labels.js";
 import { readGetters } from "./getters.js";
 import { layoutAttribute } from "../layout.js";
 import { checkContractPurity } from "./contractPurity.js";
@@ -23,7 +24,7 @@ import { closedBounds, holdsClosed } from "./closedTraits.js";
 import { lentSlice, sliceParam } from "./lentSlices.js";
 import { rowHeader } from "./iteration.js";
 import { readIteratorResults } from "../iteratorResults.js";
-import { generatorMethods, iteratedField, shareGeneratorFields } from "./iterables.js";
+import { generatorMethods, iteratedField, leavesEarly, shareGeneratorFields } from "./iterables.js";
 import { closeStreams, findClosable, hasInlineYield } from "./generatorClose.js";
 import { typeReceived } from "./sentValues.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
@@ -1272,6 +1273,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
     case "SwitchStmt":
       return emitSwitch(s, ret, out, ctx);
     case "LoopControl": {
+      if (s.label) return emitJump(s, out, ctx);
       if (s.op === "break" && ctx.switches.at(-1) === ctx.loops.length) {
         fail("`break` in the middle of a case is not supported", s.pos,
           "a case ends at its last `break`: restructure with if/else");
@@ -1284,7 +1286,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
       } else if ((s.op === "break" && loop.update) || ctx.tryLabels.length > loop.tries) {
         // Rust requires a label from inside the labeled block of a try.
         loop.hasBreak = true;
-        out.line(`${s.op} 'outer_${ctx.loops.length};`);
+        out.line(`${s.op} ${loop.label ?? "'outer_" + ctx.loops.length};`);
       } else out.line(s.op + ";");
       return;
     }
@@ -1518,18 +1520,18 @@ function emitBlockBody(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
 /** `return`, `break` or `continue` that leaves the statements (not those of their own loops). */
 /** `for (;;) { ... }` without a break: only an error or a return leaves it. */
 function neverEnds(last: Stmt | undefined): boolean {
-  return last?.kind === "LoopStmt" && !lastTest(last) && (!last.test || (last.test.kind === "Literal" && last.test.value === true)) && !exitOf([last.body], false);
+  return last?.kind === "LoopStmt" && !lastTest(last) && (!last.test || (last.test.kind === "Literal" && last.test.value === true)) && !leavesEarly(last.body, true);
 }
 
-function exitOf(stmts: Stmt[], returns: boolean, inLoop = false, inSwitch = false): Stmt | undefined {
+function exitOf(stmts: Stmt[], returns: boolean, depth = 0, inSwitch = false): Stmt | undefined {
   for (const s of stmts) {
     const found = s.kind === "ReturnStmt" || (s.kind === "YieldStmt" && s.closes) ? (returns ? s : undefined)
-      : s.kind === "LoopControl" ? (inLoop || (s.op === "break" && inSwitch) ? undefined : s)
-      : s.kind === "Block" ? exitOf(s.body, returns, inLoop, inSwitch)
-      : s.kind === "IfStmt" ? exitOf([s.then, ...(s.else ? [s.else] : [])], returns, inLoop, inSwitch)
-      : s.kind === "LoopStmt" || s.kind === "ForOfStmt" ? exitOf([s.body], returns, true, false)
-      : s.kind === "SwitchStmt" ? exitOf(s.cases.flatMap(c => c.body), returns, inLoop, true)
-      : s.kind === "TryStmt" ? exitOf([s.block, s.handler, s.finalizer].flatMap(b => b ? [b] : []), returns, inLoop, inSwitch)
+      : s.kind === "LoopControl" ? (!jumpsOut(s, depth) || (s.op === "break" && inSwitch && !s.label) ? undefined : s)
+      : s.kind === "Block" ? exitOf(s.body, returns, depth, inSwitch)
+      : s.kind === "IfStmt" ? exitOf([s.then, ...(s.else ? [s.else] : [])], returns, depth, inSwitch)
+      : s.kind === "LoopStmt" || s.kind === "ForOfStmt" ? exitOf([s.body], returns, depth + 1, false)
+      : s.kind === "SwitchStmt" ? exitOf(s.cases.flatMap(c => c.body), returns, depth, true)
+      : s.kind === "TryStmt" ? exitOf([s.block, s.handler, s.finalizer].flatMap(b => b ? [b] : []), returns, depth, inSwitch)
       : undefined;
     if (found) return found;
   }
@@ -1767,6 +1769,25 @@ function rangeHeader(s: import("../ast.js").LoopStmt, ctx: Ctx): string | Parall
   return `for ${used ? rn : "_"} in ${emitExpr(init.init, ctx)}..${stop}`;
 }
 
+/** `outer` → `'outer`; the names that Rust or rust-ts uses get a suffix. */
+function loopLabel(name: string): string {
+  const label = rustName(name).replace(/^r#/, "");
+  return "'" + (label !== rustName(name) || /^(static|events|_|(outer|step|try|callback)_\w+)$/.test(label) ? label + "_loop" : label);
+}
+
+/** `break outer`, `continue outer` (../labels.ts). */
+function emitJump(s: Stmt & { kind: "LoopControl" }, out: Out, ctx: Ctx): void {
+  const at = ctx.loops.length - 1 - (s.levels ?? 0), loop = ctx.loops[at];
+  if (!loop || loop.armDepth !== ctx.armDepth) return fail(s.op + " requires a loop", s.pos);
+  if (ctx.loops.slice(at + 1).some(l => l.stream)) fail(`\`${s.op} ${s.label}\` cannot leave a loop over a generator yet`, s.pos, "leave the inner loop with a plain break");
+  if (s.op === "continue" && loop.update) {
+    loop.needsLabel = true;
+    return out.line(`break 'step_${at + 1};`);
+  }
+  loop.hasBreak = true;
+  out.line(`${s.op} ${loop.label ?? "'outer_" + (at + 1)};`);
+}
+
 function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStmt, ret: Ty, out: Out, ctx: Ctx): void {
   ctx.pushScope();
   let header: string;
@@ -1824,11 +1845,12 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
       else if (s.update) update = withNarrowing(loopTag, ctx, () => emitExprStmt(s.update!, ctx));
     }
   }
-  const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false, tries: ctx.tryLabels.length, stream: closes };
+  const label = s.label ? loopLabel(s.label) : undefined;
+  const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false, tries: ctx.tryLabels.length, stream: closes, ...(label && { label }) };
   ctx.loops.push(loop);
   const body = new Out();
   withNarrowing(loopTag, ctx, () => emitBlockBody(s.body, ret, body, ctx));
-  out.line((loop.hasBreak ? "'outer_" + ctx.loops.length + ": " : "") + header + " {");
+  out.line((loop.hasBreak ? (label ?? "'outer_" + ctx.loops.length) + ": " : "") + header + " {");
   if (loopGuard) out.line(`    if !(${loopGuard}) { break; }`);
   const apart = s.kind === "LoopStmt" && !!lastTest(s) && hidesTested(s);
   if (loop.needsLabel || apart) {
@@ -2960,7 +2982,7 @@ function emitCaseArm(pattern: string, c: SwitchCase, ret: Ty, out: Out, ctx: Ctx
   let body = caseBody(c);
   const wrapper = c.body.length === 1 && c.body[0]?.kind === "Block" ? c.body[0] : undefined;
   const last = body.at(-1);
-  const dropped = last?.kind === "LoopControl" && last.op === "break" ? last : undefined;
+  const dropped = last?.kind === "LoopControl" && last.op === "break" && !last.label ? last : undefined;
   if (dropped) body = body.slice(0, -1);
   const value = tail && last?.kind === "ReturnStmt" ? last : undefined;
   if (value) body = body.slice(0, -1);

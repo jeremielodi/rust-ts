@@ -258,6 +258,8 @@ function writesName(node: unknown, name: string): boolean {
 
 function continues(node: unknown): boolean {
   let found = false;
+  // continue outer, in an inner loop (../labels.ts).
+  forEachNode(node, n => { if (n.kind === "LoopControl" && (n as { label?: string }).label) found = true; });
   forEachNode(node, n => {
     if (n.kind === "LoopStmt" || n.kind === "ForOfStmt" || n.kind === "ArrowExpr") return false;
     if (n.kind === "LoopControl" && (n as unknown as { op: string }).op === "continue") found = true;
@@ -424,7 +426,7 @@ export function lentLoop(body: Stmt, ctx: Ctx): string | undefined {
   const test = noneTest(guard.test);
   if (!test || test.present || test.subject.kind !== "Identifier" || test.subject.name !== read.name) return undefined;
   const leave = guard.then.kind === "Block" ? guard.then.body : [guard.then];
-  if (leave.length !== 1 || leave[0]!.kind !== "LoopControl" || leave[0]!.op !== "break" || leave[0]!.comments || leave[0]!.after) return undefined;
+  if (leave.length !== 1 || leave[0]!.kind !== "LoopControl" || leave[0]!.op !== "break" || leave[0]!.label || leave[0]!.comments || leave[0]!.after) return undefined;
   const lent = lentLet(read, ctx);
   if (!lent?.lends.optional) return undefined;
   const rn = rustName(read.name);

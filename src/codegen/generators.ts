@@ -68,7 +68,7 @@ function simple(fn: FnDecl, sig: FnSig, ctx: Ctx): boolean {
         if (s.expr.kind === "AssignExpr" && s.expr.target.kind === "Identifier" &&
             s.expr.op === "=" && isReceived(s.expr.value)) direct.add(s.expr.target);
         return true;
-      case "LoopControl": return true;
+      case "LoopControl": return !s.label;
       default: return false;
     }
   }

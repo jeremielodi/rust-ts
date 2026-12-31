@@ -30,7 +30,7 @@ interface Kill { kind: "kill"; key: object; path: string[]; holder?: TypeInfo; m
 /** Any element is replaced (`put`), or several elements hold one value (`twins`): see slotCopies.ts. */
 interface Put { kind: "put"; key: object; path: string[] }
 export type Node = Put | { kind: "twins"; twins: Twins } | Read | Change | Copy | Call | Kill | { kind: "either"; paths: Node[][] }
-  | { kind: "loop"; body: Node[] } | { kind: "return" | "break" | "continue" };
+  | { kind: "loop"; body: Node[] } | { kind: "return" } | { kind: "break" | "continue"; levels: number };
 
 /** What an arrow function does when it is called, and where its results go. */
 interface Body { params: (object | undefined)[]; nodes: Node[]; result: object }
@@ -361,7 +361,7 @@ export class CopyFlow {
   either(paths: unknown[], loop: boolean): void {
     this.nodes.push(loop ? { kind: "loop", body: paths[0] as Node[] } : { kind: "either", paths: paths as Node[][] });
   }
-  leave(kind: "return" | "break" | "continue"): void { this.nodes.push({ kind }); }
+  leave(kind: "return" | "break" | "continue", levels = 0): void { this.nodes.push(kind === "return" ? { kind } : { kind, levels }); }
 
   // ---------- the check ----------
 
@@ -569,7 +569,7 @@ export class CopyFlow {
         add(state, { ...s, read, change });
       }
     };
-    const walk = (list: Node[], after: State, onBreak: State, onContinue: State): State => {
+    const walk = (list: Node[], after: State, loops: { onBreak: State; onContinue: State }[]): State => {
       let state = new Map(after);
       for (const n of [...list].reverse()) {
         brought.get(n)?.forEach(c => passCopy(state, c));
@@ -583,23 +583,23 @@ export class CopyFlow {
             break;
           case "kill": if (!n.moved || probe) kill(state, n.key, n.path); break;
           case "copy": if (used(n)) passCopy(state, n); break;
-          case "either": state = n.paths.map(path => walk(path, state, onBreak, onContinue)).reduce(join, new Map()); break;
+          case "either": state = n.paths.map(path => walk(path, state, loops)).reduce(join, new Map()); break;
           case "loop": {
             const out = new Map(state);
             for (let size = -1; size !== state.size;) {
               size = state.size;
-              state = join(state, walk(n.body, state, out, state));
+              state = join(state, walk(n.body, state, [...loops, { onBreak: out, onContinue: state }]));
             }
             break;
           }
           case "return": state = new Map(atEnd); break;
-          case "break": state = new Map(onBreak); break;
-          case "continue": state = new Map(onContinue); break;
+          case "break": state = new Map(loops.at(-1 - n.levels)?.onBreak ?? atEnd); break;
+          case "continue": state = new Map(loops.at(-1 - n.levels)?.onContinue ?? atEnd); break;
         }
       }
       return state;
     };
-    walk(nodes, atEnd, atEnd, atEnd);
+    walk(nodes, atEnd, []);
   }
 }
 

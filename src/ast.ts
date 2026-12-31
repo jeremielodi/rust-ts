@@ -339,7 +339,9 @@ export type Stmt =
   | IfStmt
   | LoopStmt
   | ForOfStmt
-  | (Commented & { kind: "LoopControl"; op: "break" | "continue"; pos: number })
+  | (Commented & { kind: "LoopControl"; op: "break" | "continue"; pos: number;
+      /** `break outer`: the label, and the loops left before the one it names (labels.ts). */
+      label?: string; levels?: number })
   | Block
   | EnumDecl
   | UnionDecl
@@ -389,6 +391,8 @@ export interface LoopStmt extends Commented {
   test?: Expr;
   update?: Expr;
   body: Stmt;
+  /** `outer:` (labels.ts). */
+  label?: string;
   pos: number;
 }
 
@@ -407,6 +411,7 @@ export interface ForOfStmt extends Commented {
   delegate?: boolean;
   /** `for (using r of open())`: each value is disposed at the end of its iteration. */
   using?: boolean;
+  label?: string;
   pos: number;
 }
 

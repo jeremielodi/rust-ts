@@ -234,7 +234,7 @@ class FunctionVerifier {
     for (const c of cases) {
       let body = c.body.length === 1 && c.body[0]?.kind === "Block" ? c.body[0].body : c.body;
       const last = body.at(-1);
-      if (last?.kind === "LoopControl" && last.op === "break") body = body.slice(0, -1);
+      if (last?.kind === "LoopControl" && last.op === "break" && !last.label) body = body.slice(0, -1);
       const own = matches(c);
       const cond = c.isDefault ? (own.length ? this.Z3.Or(none, ...own) : none) : this.Z3.Or(...own);
       hasDefault ||= c.isDefault;

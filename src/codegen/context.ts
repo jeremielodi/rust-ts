@@ -370,7 +370,7 @@ export class Ctx {
   reused = new WeakSet<Expr>();
   writes = new WeakSet<Expr>();
   /** `hasBreak`: the loop is labeled `'outer_N` (a break from a labeled block, or a try in its body). */
-  readonly loops: { armDepth: number; update?: string; needsLabel: boolean; hasBreak: boolean; tries: number; stream?: string }[] = [];
+  readonly loops: { armDepth: number; update?: string; needsLabel: boolean; hasBreak: boolean; tries: number; stream?: string; label?: string }[] = [];
   /** Errors: where they start and which functions return a Result (see errors.ts). */
   errors: ErrorFlow = newErrorFlow();
   /** Try blocks being emitted, innermost last: `plain` blocks break with the error itself, not Err(error). */
