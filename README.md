@@ -2942,6 +2942,8 @@ export async function main(): Promise<void> {
 
 Un `try` autour de l'appel attrape ses erreurs. Écris `async x => await f(x)`, et non `x => f(x)`. Dans un serveur Express ou un programme avec des minuteries, la fonction passe d'un thread à l'autre : elle ne peut pas lire un `Rc`. Voir [callbacks.ts](examples/async/callbacks.ts).
 
+Un objet peut aussi garder côte à côte une fonction normale et une fonction asynchrone, et servir après un `await` dans une route. Voir [steps.ts](examples/http/steps.ts).
+
 ### Fonctions fléchées en haut du fichier
 
 Une fonction fléchée déclarée en haut du fichier peut être appelée depuis une autre fonction, exportée ou importée : elle devient une fonction Rust.

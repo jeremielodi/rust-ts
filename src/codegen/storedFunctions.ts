@@ -14,7 +14,7 @@ import { fieldType, requireBound } from "./generics.js";
 import { checkKept, path } from "./lending.js";
 import { givenTo, heldFails, keepArrow } from "./callbackParams.js";
 import { adaptMade, arrowFails, madeBy } from "./returnedFunctions.js";
-import { storedArrowSig, storedFails, storedSends, writeAs } from "./storedErrors.js";
+import { functionsSends, storedArrowSig, storedFails, storedSends, writeAs } from "./storedErrors.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { isThreadLocal } from "./sharedTypes.js";
 import { sharedValue } from "./mutableReturns.js";
@@ -370,8 +370,10 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): s
       // Keep the collection's Fn interface while each stored FnMut owns its state.
       const cell = ctx.freshName("__callback");
       const args = expected.args.slice(0, -1).map((_, i) => "arg" + i).join(", ");
-      lets.push(`let ${cell} = std::cell::RefCell::new(${closure});`);
-      code = box(`move |${args}| (${cell}.borrow_mut())(${args})`);
+      const shared = !returned && functionsSends();
+      lets.push(`let ${cell} = ${shared ? "std::sync::Mutex" : "std::cell::RefCell"}::new(${closure});`);
+      // The state stays usable after a call that threw, as in JavaScript.
+      code = box(`move |${args}| (${cell}.${shared ? "lock().unwrap_or_else(|error| error.into_inner())" : "borrow_mut()"})(${args})`);
     }
     return lets.length ? `{\n${[...lets, code].join("\n").split("\n").map(l => l && "    " + l).join("\n")}\n}` : code;
   } finally {

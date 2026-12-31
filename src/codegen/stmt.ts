@@ -148,7 +148,8 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   setOrderedCollections(ordered);
   // setTimeout / setInterval: main runs in Tokio and waits for the timers (timers.ts).
   ctx.timers ||= usesTimers(program.body);
-  writeStored(ctx.errors, ctx.sendsFutures || ctx.timers);
+  const sends = ctx.sendsFutures || ctx.timers;
+  writeStored(ctx.errors, sends, sends && !ctx.keepsLocal);
   declareRestStructs(program, ctx);
   prepareDerives(program, ctx);
   dropUnread(program, ctx);

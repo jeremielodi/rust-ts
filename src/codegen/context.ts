@@ -303,6 +303,8 @@ export class Ctx {
   readonly requestStoreKeys = new Set<string>();
   /** The futures of the stored async functions move between threads (modules.ts). */
   sendsFutures = false;
+  /** A stored function reads a value that stays on its thread (sentFunctions.ts). */
+  keepsLocal = false;
   captureTimerStores = false;
   /** The Express application of main, when the file imports express. */
   express?: import("./express.js").ExpressApp;

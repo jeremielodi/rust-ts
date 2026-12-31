@@ -19,7 +19,7 @@ export function compile(source: string, file?: string): string {
 
 /** The program (`rust`) and the runtime modules it declares, to write in rust_ts/ next to it. */
 export function compileProject(source: string, file?: string,
-  options: { entryTestsOnly?: boolean; modulePath?: (source: string) => string; cLibrary?: boolean; sharedModules?: boolean; sendsFutures?: boolean } = {}) {
+  options: { entryTestsOnly?: boolean; modulePath?: (source: string) => string; cLibrary?: boolean; sharedModules?: boolean; sendsFutures?: boolean; keepsLocal?: boolean } = {}) {
   const program = parse(source, file, true);
   const embedded = embeddedProgram(program);
   const heap = allocator(program);
@@ -36,7 +36,7 @@ export function compileProject(source: string, file?: string,
       throw new CompileError('C libraries require an @extern("C") export function', 0);
   }
   if (program.imports?.length || program.namespaces?.length) {
-    const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly, options.modulePath, options.sharedModules, options.sendsFutures);
+    const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly, options.modulePath, options.sharedModules, options.sendsFutures, options.keepsLocal);
     // The modules in their own files (folders.ts) use the runtime as the entry does.
     const all = [project.rust, ...project.moduleFiles.map(m => m.code)].join("\n");
     const runtime = runtimeFiles(project.features, project.ordered, all);

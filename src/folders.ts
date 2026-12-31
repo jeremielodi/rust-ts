@@ -45,6 +45,8 @@ interface Compiled {
   modules: Map<string, RuntimeFile>;
   /** Its stored async functions move between threads. */
   sendsFutures: boolean;
+  /** One of its stored functions stays on its thread. */
+  keepsLocal: boolean;
 }
 
 /** `path` is in `folder` (not the folder itself). */
@@ -119,12 +121,12 @@ function rustPath(source: string, input: string, out: string): string {
   return join(out, "packages", ...tail).replace(/\.ts$/, ".rs");
 }
 
-function compileProgram(entry: string, input: string, out: string, sharedModules = false, sendsFutures = false): Compiled {
+function compileProgram(entry: string, input: string, out: string, sharedModules = false, sendsFutures = false, keepsLocal = false): Compiled {
   const { source } = parsed(entry);
   const rs = rustPath(entry, input, out);
   const at = (path: string) => posix(relative(dirname(rs), path));
   try {
-    const project = compileProject(source, entry, { modulePath: src => at(rustPath(src, input, out)), sharedModules, sendsFutures });
+    const project = compileProject(source, entry, { modulePath: src => at(rustPath(src, input, out)), sharedModules, sendsFutures, keepsLocal });
     const modules = new Map<string, RuntimeFile>();
     const files = [...project.runtime];
     for (const m of project.moduleFiles) {
@@ -132,7 +134,8 @@ function compileProgram(entry: string, input: string, out: string, sharedModules
       modules.set(rustPath(m.source, input, out), file);
       files.push(file);
     }
-    return { entry, rs, rust: project.rust, features: project.features, files, modules, sendsFutures: "sendsFutures" in project && project.sendsFutures };
+    return { entry, rs, rust: project.rust, features: project.features, files, modules, sendsFutures: "sendsFutures" in project && project.sendsFutures,
+      keepsLocal: "keepsLocal" in project && project.keepsLocal };
   } catch (error) {
     if (error instanceof CompileError) error.location ??= { file: entry, source };
     throw error;
@@ -197,8 +200,8 @@ export function compileFolder(options: FolderOptions, tools: FolderTools): void 
   // `enum AnyStore` lists the classes of one program, and `impl Shape` depends on its calls
   // (closedTraits.ts, exportedImpl.ts): the shared modules are then written without them.
   if (differ(compiled)) {
-    const sends = compiled.some(program => program.sendsFutures);
-    compiled = programs.map(entry => compileProgram(entry, input, out, true, sends));
+    const sends = compiled.some(program => program.sendsFutures), local = compiled.some(program => program.keepsLocal);
+    compiled = programs.map(entry => compileProgram(entry, input, out, true, sends, local));
   }
   const shared = new Map<string, { code: string; by: string }>();
   for (const program of compiled) {

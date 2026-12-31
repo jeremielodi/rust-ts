@@ -28,6 +28,7 @@ import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { noteImplArgs } from "./implArgs.js";
 import { callbackOf, giveArrow, keepArrow, giveOptional, holdFunction, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
+import { staysOnThread } from "./sentFunctions.js";
 import { checkAsyncArguments, ownAsyncParameters } from "./asyncArguments.js";
 import { boxedShape, expectFunctions, isStoredArrow, shapeOf, storedArrowSig } from "./storedErrors.js";
 import { giveReturned, leaves, madeBy, markLeaving, returnedParts } from "./returnedFunctions.js";
@@ -408,6 +409,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           // Values defined before a loop must survive the next iteration.
           if (depth > b.depth) ctx.reused.add(e);
           if (closures.some(c => b.depth < c.depth) || spawnStack.length) captured.add(b.decl);
+          if (!ctx.keepsLocal && closures.some(c => b.depth < c.depth && (keptArrows.has(c.arrow) || returnedArrows.has(c.arrow))) && staysOnThread(v.ty, ctx)) ctx.keepsLocal = true;
           if (mode === "owned") {
             const record = storing ?? "";
             stores.set(b.decl, (stores.get(b.decl) ?? record) === record ? record : "");
