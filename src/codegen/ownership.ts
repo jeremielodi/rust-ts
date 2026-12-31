@@ -66,6 +66,7 @@ import { regExpNewFails } from "./regexNew.js";
 import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeofOperands, typeofRewrite } from "./typeofCheck.js";
 import { collectionCallbackTypes } from "./collectionLoops.js";
 import { markCopied } from "./entries.js";
+import { filesFail } from "./files.js";
 
 
 /** An arrow function kept in a variable, as the owner of the errors of its body. */
@@ -834,7 +835,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             uses.push(live => ctx.spawns.set(call, { live: new Set([...live].map(b => (b as { name: string }).name)), crossing: spawn.crossing }));
           }
           if (e.kind === "CallExpr") flow.call(e, fn, writesReceiver, consumesArg);
-          if (!failing && throwsRangeError(e, ctx)) failing = ["builtin"];
+          if (!failing && (throwsRangeError(e, ctx) || filesFail(e))) failing = ["builtin"];
           if (failing) site(e, failing[0], e.pos, failing[1]);
           // list.push(make()): the function made by the call is kept.
           const made = e.kind === "CallExpr" ? madeBy(e, ctx) : undefined;

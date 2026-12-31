@@ -9,6 +9,7 @@ import { basename } from "node:path";
 import { shareInterfaces } from "./codegen/sharedInterfaces.js";
 import { compileModules } from "./modules.js";
 import { inlineRuntime, linkRuntime, runtimeFiles } from "./runtimeModules.js";
+import { withoutErrorLines } from "./codegen/errorFields.js";
 import { requireApplication } from "./codegen/expressMiddleware.js";
 
 /** The program as one Rust file: the runtime modules it needs are inline. */
@@ -42,7 +43,7 @@ export function compileProject(source: string, file?: string,
     const runtime = runtimeFiles(project.features, project.ordered, all);
     // The entry imports the runtime names it uses, and those the modules reach through it
     // (`crate::rust_ts_json_parse`); the modules import the others themselves.
-    const reached = [...all.matchAll(/crate::(\w+)/g)].map(m => m[1]).join(" ");
+    const reached = [...withoutErrorLines(all).matchAll(/crate::(\w+)/g)].map(m => m[1]).join(" ");
     return { ...project, rust: linkRuntime(project.rust, runtime, project.root + "\n" + reached), runtime };
   }
   const testCount = program.body.filter(s => s.kind === "FnDecl" && s.testName).length;

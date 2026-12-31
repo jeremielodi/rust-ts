@@ -54,6 +54,9 @@ export function addErrorFields(info: TypeInfo, pos: number, ctx: Ctx): void {
 export const errorInterfaceLine = (info: TypeInfo): string =>
   `// ${info.name}: crate::RustTsError with ${[...info.fields].map(([name, f]) => `${rustName(name)}: ${renderType(f.ty)}`).join(", ")}`;
 
+/** The Rust code without these lines: they are comments, and use nothing. */
+export const withoutErrorLines = (rust: string): string => rust.replace(/^\s*\/\/ \w+: crate::RustTsError with .*$/gm, "");
+
 /** `Object.assign(new Error(message), { status, code })`: a new error with its fields. */
 export function emitErrorAssign(e: CallExpr, ctx: Ctx): string {
   const [target, ...sources] = e.args;

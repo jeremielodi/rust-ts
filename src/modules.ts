@@ -13,6 +13,7 @@ import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./co
 import { STRING } from "./codegen/types.js";
 import { authPackages, lowerAuth } from "./codegen/auth.js";
 import { lowerOs } from "./codegen/nodeBuiltins.js";
+import { lowerFiles } from "./codegen/files.js";
 import { importRust } from "./codegen/rustImports.js";
 import { bindTwin, readTwin, twinSignatures, type RustTwin } from "./rustTwins.js";
 import { captureFunction, lowerAsyncStores, lowerStoreCalls } from "./codegen/asyncLocal.js";
@@ -279,6 +280,8 @@ export function compileModules(source: string, file: string, program: Program, e
       const builtin = new Set([...authPackages, "@socket.io/postgres-adapter", "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
       builtin.add("os");
       builtin.add("node:os");
+      builtin.add("fs");
+      builtin.add("node:fs");
       const isLocal = (imp: ImportDecl) => !builtin.has(imp.source) && !imp.source.startsWith("rust:");
       const imports = unit.program.imports ?? [];
       let lowered = false;
@@ -316,6 +319,10 @@ export function compileModules(source: string, file: string, program: Program, e
         }
         if (imp.source === "node:async_hooks" || imp.source === "async_hooks") {
           lowerAsyncStores(unit.program, imp, unit.ctx);
+          continue;
+        }
+        if (imp.source === "fs" || imp.source === "node:fs") {
+          lowerFiles(unit.program, imp);
           continue;
         }
         if (imp.source === "os" || imp.source === "node:os") {

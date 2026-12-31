@@ -28,6 +28,7 @@ import { textRuntime } from "./codegen/textMethods.js";
 import { envRuntime } from "./codegen/processEnv.js";
 import { numberParseRuntime } from "./codegen/numberParse.js";
 import { recordRuntime } from "./codegen/records.js";
+import { filesRuntime } from "./codegen/files.js";
 import { jsonTextRuntime } from "./codegen/jsonText.js";
 import { sendRuntime } from "./codegen/expressSend.js";
 import { formRuntime } from "./codegen/expressForm.js";
@@ -45,7 +46,7 @@ import { iterationRuntime } from "./codegen/iterables.js";
 import { streamRuntime } from "./codegen/asyncStreams.js";
 import { socketPgRuntime } from "./codegen/socketPostgres.js";
 import { errorRuntime, usesErrors } from "./codegen/errors.js";
-import { errorFieldsOf, withErrorFields, withPgErrorFields } from "./codegen/errorFields.js";
+import { errorFieldsOf, withErrorFields, withoutErrorLines, withPgErrorFields } from "./codegen/errorFields.js";
 
 export interface RuntimeFile {
   /** Module name: `express` for `rust_ts/express.rs`. */
@@ -82,6 +83,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "regex", about: "regular expressions on the regex crate, as JavaScript matches them", code: (_, __, rust) => regexRuntime(rust) },
   { name: "text", about: "replace, padStart and padEnd as in JavaScript", code: (_, __, rust) => textRuntime(rust) },
   { name: "search", about: "text positions in UTF-16 units: charCodeAt, substring, indexOf(text, start)...", code: (_, __, rust) => searchRuntime(rust) },
+  { name: "fs", about: "the files of node:fs, with the errors of Node.js", code: (_, __, rust) => filesRuntime(rust, errorFieldsOf(rust).get("code") === "Option<String>") },
   { name: "json", about: "JSON.stringify", code: (_, __, rust) => jsonTextRuntime(rust) },
   { name: "record", about: "Record<string, T>, with the key order of JavaScript", code: (features, _, rust) => recordRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },
   { name: "number", about: "Number(), parseFloat and Number.parseInt as in JavaScript", code: (_, __, rust) => numberParseRuntime(rust) },
@@ -116,8 +118,9 @@ function exportedNames(code: string): string[] {
 export function linkRuntime(rust: string, files: RuntimeFile[], scanned = rust): string {
   if (!files.length) return rust;
   const lines = ["mod rust_ts {", ...files.map(f => `    pub mod ${f.name};`), "}"];
+  const text = withoutErrorLines(scanned);
   for (const f of files) {
-    const used = exportedNames(f.code).filter(name => new RegExp(`\\b${name}\\b`).test(scanned)).sort();
+    const used = exportedNames(f.code).filter(name => new RegExp(`\\b${name}\\b`).test(text)).sort();
     if (used.length) lines.push(`use rust_ts::${f.name}::${used.length === 1 ? used[0] : `{${used.join(", ")}}`};`);
   }
   const program = rust.split("\n");

@@ -126,6 +126,7 @@ import { BIGINT, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, cont
 import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
 import { emitFromEntries, fromEntriesSig } from "./entries.js";
+import { STATS, emitFiles, emitStatsCall, emitStatsMember, filesSig, statsCallSig, statsMember } from "./files.js";
 import { emitJsonText, jsonTextSig } from "./jsonText.js";
 import { collectionLoopSig, emitCollectionLoop } from "./collectionLoops.js";
 
@@ -421,6 +422,8 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   const objTy = isPresent(e, ctx) ? nonNullType(e, ctx) : inferType(e.object, ctx);
   const shared = sharedMemberType(e, objTy);
   if (shared) return shared;
+  const stats = statsMember(objTy, e);
+  if (stats) return stats;
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
   if (objTy.name === ERROR.name && !errorFields(ctx)?.has(e.property)) return errorMemberType(e.property, e.pos);
   if (isWs(objTy)) return wsMemberType(e.property, e.pos);
@@ -1276,6 +1279,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     wsMemberType(e.property, e.pos);
     return obj + ".ready_state()";
   }
+  if (objTy.name === STATS.name) return emitStatsMember(objTy, e, wrap(e.object, ctx, ATOM))!;
   if (objTy.name === PG_RESULT.name) {
     if (e.property === "rows") fail("decode the rows into their type", e.pos, "const users = result.rows as User[];");
     pgResultMember(e.property, e.pos);
@@ -1376,7 +1380,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const os = libcSig(e, ctx);
   if (os) return os;
   if (isCStrRead(e, ctx)) return { params: [{ name: "pointer", ty: ty("$Ptr", ty("i8")) }], ret: STRING };
-  const auth = builtinSig(e) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
+  const auth = builtinSig(e) ?? filesSig(e) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1441,6 +1445,8 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (recvTy === DATA_VIEW) return { params: [], ret: dataViewMethod(c).ret };
   const integer = integerMethod(c, recvTy, ctx);
   if (integer) return { params: [], ret: integer.ret };
+  const stats = statsCallSig(recvTy, c);
+  if (stats) return stats;
   if (recvTy.name === HASH.name) return hashSig(e, c.property);
   if (recvTy.name === RESPONSE.name && c.property === "text") return { async: true, params: [], ret: STRING };
   // The type of response.json() comes from the declaration that receives it.
@@ -1797,7 +1803,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         "only user-defined generic class methods accept type arguments");
     }
   }
-  const auth = emitBuiltin(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
+  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   const dropped = emitDrop(e, ctx);
@@ -2119,6 +2125,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     : slice && source.kind === "CallExpr" ? emitSlice(source, emitExpr(slice, ctx), innerOf(objTy), ctx, true)
     : !consumes && c.object.kind === "MemberExpr" && isRecursiveLink(c.object, ctx)
     ? emitMember(c.object, ctx, true) : consumes ? emitOwned(c.object, ctx) : wrap(c.object, ctx, ATOM);
+  const stats = emitStatsCall(objTy, c, recv);
+  if (stats) return stats;
   if (objTy.name === HASH.name) return emitHash(e, c.property, recv, ctx);
   if (objTy.typedBytes && c.property === "toString")
     return recv + '.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")';

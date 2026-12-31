@@ -250,7 +250,7 @@ export function errorRuntime(json: boolean, fs: boolean): string {
 }
 
 export function usesErrors(rust: string): boolean {
-  return /\bRustTsError\b|\brust_ts_(?:json_parse|read_file|try_\w+)\b/.test(rust);
+  return /\bRustTsError\b|\brust_ts_(?:json_parse|read_file|fs_\w+|try_\w+)\b/.test(rust);
 }
 
 const errorCore = `

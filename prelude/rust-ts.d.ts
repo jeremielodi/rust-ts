@@ -214,6 +214,29 @@ declare module "node:buffer" {
   export const Buffer: typeof globalThis.Buffer;
 }
 declare module "buffer" { export * from "node:buffer"; }
+/** The file functions that rust-ts compiles (synchronous, as in Node.js). */
+declare module "node:fs" {
+  interface Stats { size: long; mtimeMs: double; isFile(): boolean; isDirectory(): boolean }
+  export function existsSync(path: string): boolean;
+  export function readFileSync(path: string): Buffer;
+  export function readFileSync(path: string, encoding: "utf8" | "utf-8" | { encoding: "utf8" | "utf-8" }): string;
+  export function writeFileSync(path: string, data: string | Buffer, encoding?: "utf8" | "utf-8"): void;
+  export function appendFileSync(path: string, data: string | Buffer, encoding?: "utf8" | "utf-8"): void;
+  export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  export function readdirSync(path: string): string[];
+  export function statSync(path: string): Stats;
+  export function unlinkSync(path: string): void;
+  export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
+  export function copyFileSync(from: string, to: string): void;
+  export function renameSync(from: string, to: string): void;
+  const fs: {
+    existsSync: typeof existsSync; readFileSync: typeof readFileSync; writeFileSync: typeof writeFileSync; appendFileSync: typeof appendFileSync;
+    mkdirSync: typeof mkdirSync; readdirSync: typeof readdirSync; statSync: typeof statSync; unlinkSync: typeof unlinkSync; rmSync: typeof rmSync;
+    copyFileSync: typeof copyFileSync; renameSync: typeof renameSync;
+  };
+  export default fs;
+}
+declare module "fs" { export * from "node:fs"; export { default } from "node:fs"; }
 declare module "node:fs/promises" {
   export function readFile(path: string): Promise<Buffer>;
   export function readFile(path: string, encoding: "utf8" | "utf-8"): Promise<string>;
