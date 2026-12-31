@@ -290,7 +290,7 @@ Output:
 - `bigint` and `number` do not mix in an operation: write `BigInt(n)` or `Number(big)`. `**` applies to two `bigint` values. For numbers, use `Math.pow`.
 - `BigInt(text)`, `big.toString(16)`, `BigInt.asIntN(64, big)` and `BigInt.asUintN(64, big)` give the results of JavaScript. A `bigint` can be a Map key.
 - `console.log(big)` prints `5n`, and `` `${big}` `` is `5`. A list printed whole shows its values without the `n`.
-- A `try` catches the errors of these operations, with the class and the message of Node.js: a division by zero, a result that is too large, `BigInt("abc")` and `BigInt(1.5)`. It also catches a DataView access outside its bounds. Without a `try`, the error ends the program. An error that starts in a callback called inside a `try` is refused at compile time, as for `throw`. See [rangeErrors.ts](examples/rangeErrors.ts).
+- A `try` catches the errors of these operations, with the class and the message of Node.js: a division by zero, a result that is too large, `BigInt("abc")` and `BigInt(1.5)`. It also catches a DataView access outside its bounds. Without a `try`, the error ends the program. These errors are caught too when they start in a method or in an array callback such as `map`. See [rangeErrors.ts](examples/rangeErrors.ts).
 
 See [bigInts.ts](examples/bigInts.ts).
 
@@ -1707,7 +1707,8 @@ rejected: retries must not be negative
 - The errors of functions, methods and constructors reach the `try`, at any depth and from any module, also through an interface. See [methodErrors.ts](examples/methodErrors.ts).
 - Only the functions and methods whose errors can reach a `try` return a `Result` in Rust. Elsewhere the code is unchanged.
 - Outside a `try`, `throw` stops the program with a panic.
-- An error thrown inside an array callback cannot yet reach a `try` outside of it. The same limit applies to the methods that Rust calls itself: a declared operator, `next()`, `toString()`, `equals()` and `compareTo()`.
+- An error thrown in the callback of `map`, `filter`, `forEach`, `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `reduce` or `reduceRight` reaches the `try` too. In Rust the method becomes a loop that stops at the first error. See [callbackErrors.ts](examples/callbackErrors.ts).
+- An error thrown in another callback (`sort`, an iterator chain, `Map.forEach`, a function of the program), or in an arrow function kept in a variable, cannot yet reach a `try` outside of it. The same limit applies to the methods that Rust calls itself: a declared operator, `next()`, `toString()`, `equals()` and `compareTo()`.
 
 ## 9. Pattern matching
 

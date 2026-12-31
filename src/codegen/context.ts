@@ -168,8 +168,8 @@ export function switchCovers(s: SwitchStmt, ctx: Ctx): boolean {
  */
 export interface ErrorSite {
   node: object;
-  kind: "throw" | "rethrow" | "builtin" | "call" | "method" | "value" | "finally" | "implicit";
-  /** The function called (`call`, `method`, `implicit`: next() of a loop, toString() of a text) or used as a value (`value`). */
+  kind: "throw" | "rethrow" | "builtin" | "call" | "method" | "value" | "finally" | "implicit" | "arrow";
+  /** The function called (`call`, `method`, `arrow`: an arrow function kept in a variable, `implicit`: next() of a loop, toString() of a text) or used as a value (`value`). */
   callee?: FnSig;
   /** The function containing the site; undefined at the top level. */
   owner?: FnSig;
@@ -178,6 +178,8 @@ export interface ErrorSite {
   tryNode?: TryStmt;
   /** Inside a try block, possibly of an enclosing function body around a callback. */
   lexicalTry: boolean;
+  /** `callback`: it runs during the call that takes it, so its error leaves the function too. */
+  runsNow?: boolean;
   pos: number;
 }
 

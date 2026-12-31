@@ -30,7 +30,7 @@ console.log(half(4n, 2n), BigInt("5"));`);
 
 describe("errors of bigint and DataView: refused programs", () => {
   it.each([
-    ["const ts: string[] = [\"1\"];\ntry { console.log(ts.map(t => BigInt(t)).length); } catch { console.log(0); }", "an error thrown in a callback cannot be caught yet"],
+    ["const ts: string[] = [\"1\"];\ntry { console.log(ts.values().map(t => BigInt(t)).toArray().length); } catch { console.log(0); }", "an error thrown in a callback cannot be caught yet"],
   ])("%s", (source, message) => {
     expect(() => rust(source)).toThrow(message);
   });

@@ -147,9 +147,6 @@ export async function main(): Promise<void> {
 
 describe("try/catch: diagnostics", () => {
   it.each([
-    ["try {\n  [1, 2].forEach(x => { throw new Error(\"x\"); });\n} catch { }", /error thrown in a callback cannot be caught yet/],
-    [CHECK + "try {\n  const ys = [1].map(x => check(x));\n} catch { }", /error thrown in a callback cannot be caught yet/],
-    [CHECK + "try {\n  const ys = [1].map(check);\n} catch { }", /error thrown in a callback cannot be caught yet/],
     ["function f(n: int): int {\n  ensures((r) => r > 0);\n  if (n < 0) throw new Error(\"x\");\n  return 1;\n}\ntry {\n  f(1);\n} catch { }", /ensures contracts/],
     ["for (const x of [1]) {\n  try {\n    break;\n  } finally { }\n}", /break in a try with finally is not supported/],
     ["function f(): int {\n  try {\n    return 1;\n  } finally {\n    return 2;\n  }\n}", /return in a finally block is not supported/],

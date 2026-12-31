@@ -103,7 +103,6 @@ describe("errors of methods and constructors: refused programs", () => {
     ["toString in a text", `class V { x: int = 1; toString(): string { ${thrown} return "v"; } }\nconst a = new V();\ntry { console.log("v: " + a); } catch { console.log(0); }`, "toString() of a value put in a text, cannot be caught yet"],
     ["next in a loop", `class It implements Iterator<int> { x: int = 1; next(): IteratorResult<int> { ${thrown} return { value: 1, done: false }; } [Symbol.iterator](): It { return this; } }\ntry { for (const v of new It()) console.log(v); } catch { console.log(0); }`, "the next() of an iterator"],
     ["ensures", `class V { x: int = 1; f(): int { ensures((r) => r > 0); ${thrown} return 1; } }\ntry { console.log(new V().f()); } catch { console.log(0); }`, "the errors of `V.f` reach a try/catch, and it has ensures contracts"],
-    ["a callback", `class V { x: int = 1; f(n: int): int { ${thrown} return n; } }\nconst v = new V();\ntry { const r = [1].map(n => v.f(n)); console.log(r.length); } catch { console.log(0); }`, "an error thrown in a callback cannot be caught yet"],
   ])("%s", (_, source, message) => {
     expect(() => rust(source)).toThrow(message);
   });

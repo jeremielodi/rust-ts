@@ -25,7 +25,7 @@ export function analyzeErrors(ctx: Ctx): void {
 function siteFails(s: ErrorSite, flow: ErrorFlow): boolean {
   switch (s.kind) {
     case "throw": case "rethrow": case "builtin": return true;
-    case "call": case "method": case "implicit": return flow.throwing.has(declared(s.callee!));
+    case "call": case "method": case "implicit": case "arrow": return flow.throwing.has(declared(s.callee!));
     case "finally": return flow.sites.some(x => x.target === "try" && x.tryNode === s.node && x.kind !== "value" && siteFails(x, flow));
     // A function used as a value does not throw where it is written.
     case "value": return false;
@@ -62,7 +62,7 @@ export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
   while (changed) {
     changed = false;
     for (const { errors: flow } of ctxs) for (const s of flow.sites)
-      if (s.owner && s.target === "fn" && !throwing.has(s.owner) && siteFails(s, flow)) add(throwing, s.owner);
+      if (s.owner && (s.target === "fn" || s.runsNow) && !throwing.has(s.owner) && siteFails(s, flow)) add(throwing, s.owner);
     // A call through the interface may reach any of its classes.
     for (const { spec, impl } of links) if (throwing.has(impl)) add(throwing, spec);
   }
@@ -92,6 +92,8 @@ export function checkErrors(ctx: Ctx): void {
     if (!thrown || !reachesTry) continue;
     if (s.kind === "implicit")
       fail("errors thrown by the next() of an iterator, or by the toString() of a value put in a text, cannot be caught yet", s.pos, "catch the error inside that method");
+    if (s.kind === "arrow")
+      fail("an error thrown in an arrow function kept in a variable cannot be caught yet", s.pos, "declare it as a function: function name(...) { ... }");
     if (s.target === "callback" || s.kind === "value")
       fail("an error thrown in a callback cannot be caught yet", s.pos, "catch it inside the callback, or use a for...of loop");
   }
@@ -100,7 +102,7 @@ export function checkErrors(ctx: Ctx): void {
 /** Where the error of a site goes: to the try block around it, to the caller through `?`, or nowhere. */
 function destination(node: object, ctx: Ctx): "try" | "return" | undefined {
   const site = ctx.errors.byNode.get(node);
-  if (!site || site.target === "callback" || site.kind === "value" || site.kind === "implicit") return undefined;
+  if (!site || site.target === "callback" || site.kind === "value" || site.kind === "implicit" || site.kind === "arrow") return undefined;
   if (site.target === "try") return ctx.errors.fallibleTries.has(site.tryNode!) ? "try" : undefined;
   return ctx.resultMode ? "return" : undefined;
 }
@@ -122,7 +124,7 @@ export function leaves(e: Expr, ctx: Ctx): boolean {
   let found = false;
   forEachNode(e, n => {
     if (catches(n, ctx)) found = true;
-    return n.kind !== "ArrowExpr" && !found;
+    return !found;
   });
   return found;
 }

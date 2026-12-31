@@ -19,6 +19,7 @@ import { applyComments } from "./comments.js";
 import { isIterator, iteratorSource, readIterator } from "./classIterators.js";
 import { fail, rustName, type Ctx } from "./context.js";
 import { ATOM, arrayArrow, callbackScope, callbackType, emitAssign, emitExpr, emitOwned, inferType, usesName, wrap } from "./expr.js";
+import { leaves } from "./errors.js";
 import { requireBound } from "./generics.js";
 import { writesTo } from "./unions.js";
 import { BOOL, I32, UNIT, UNKNOWN, containsTrait, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, ty, type Ty } from "./types.js";
@@ -86,6 +87,7 @@ function chainOf(e: Expr, ctx: Ctx): Chain | undefined {
   const own = ownSource(cur, inferType(cur, ctx), ctx);
   if (own) return { ...own, lazy: true, stages };
   if (!stages.length || stages.some(s => !EAGER_STAGES.has(method(s)))) return undefined;
+  if (leaves(e, ctx)) return undefined; // written as loops (fallibleCallbacks.ts)
   const t = inferType(cur, ctx);
   return t.name === "Vec" && stages.length ? { lazy: false, base: cur, source: "vec", item: inner(t), stages } : undefined;
 }

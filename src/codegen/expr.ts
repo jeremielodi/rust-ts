@@ -31,6 +31,7 @@ import { emitProcess, emitSignalWait, processField, processSig } from "./process
 import { rawSig, emitRaw, pointerSig, emitPointer } from "./rawPointers.js";
 import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Array } from "./binaryData.js";
 import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
+import { emitCallbackLoop, throwsOut } from "./fallibleCallbacks.js";
 import { callResult, catches, emitInstanceof, errorMemberType, fallibleGenerator, generatorStep, propagate } from "./errors.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { unhandledErrors } from "./expressErrors.js";
@@ -2363,7 +2364,7 @@ function emitArrayMethod(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx
     return `${recv}.contains(&${wrap(arg, ctx, UNARY, item)})`;
   }
   const arrow = arrayArrow(arg!, method, ctx);
-  if (method === "map" || method === "filter") return emitArrayCallback(arrow, c, recv, item, ctx, expected, fused, iterator, sliced);
+  if (method === "map" || method === "filter") return emitArrayCallback(e, arrow, c, recv, item, ctx, expected, fused, iterator, sliced);
   return emitIterator(e, c, arrow, recv, item, ctx);
 }
 
@@ -2375,7 +2376,11 @@ export function arrayArrow(arg: Expr, method: string, ctx: Ctx): ArrowExpr {
   const pos = arg.pos;
   const params = sig.params.map((_, i) => ({ name: ctx.freshName("__arg" + i), type: undefined, pos }));
   const args: Expr[] = params.map(p => ({ kind: "Identifier", name: p.name, pos }));
-  return { kind: "ArrowExpr", pos, params, body: { kind: "CallExpr", callee: arg, args, pos } };
+  const body: Expr = { kind: "CallExpr", callee: arg, args, pos };
+  // xs.map(check): the errors of check go where those of the callback go.
+  const site = ctx.errors.byNode.get(arg);
+  if (site) ctx.errors.byNode.set(body, site);
+  return { kind: "ArrowExpr", pos, params, body };
 }
 
 export function emitSlice(e: CallExpr, recv: string, item: Ty, ctx: Ctx, borrow: boolean | "mut" = false, source?: Expr): string {
@@ -2487,6 +2492,27 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
     const cmp = `|${pattern}| (${block}).partial_cmp(&${zero}).unwrap_or(std::cmp::Ordering::Equal)`;
     return emitSort(e, c, recv, `sort_by(${cmp})`, ctx);
   }
+  if (throwsOut(arrow, ctx)) {
+    const counted = !!indexed || method === "findIndex";
+    const loop = { method, recv, steps: ".iter()" + (counted ? ".enumerate()" : "") + (last ? ".rev()" : ""), item, lines, simple: arrow.body.kind !== "Block" && !arrow.after,
+      name: names[reduce ? 1 : 0] ?? "_", ...(indexed && { index }) };
+    if (reduce) {
+      const total = names[0] ?? "_";
+      if (seed) return emitCallbackLoop(e, { ...loop, acc: { name: total, start: emitOwned(seed, ctx, acc) } }, ctx);
+      const values = ctx.freshName("__values");
+      requireBound(item, "Clone", ctx);
+      const first = `${values}.${last ? "last" : "first"}().expect("reduce of empty array without initial value")`;
+      return emitCallbackLoop(e, { ...loop, recv: values, steps: loop.steps + ".skip(1)",
+        acc: { name: total, start: isCopy(item) ? "*" + first : first + ".clone()", setup: `let ${values} = &${recv};` } }, ctx);
+    }
+    const lent = ctx.borrowedFind === e;
+    if (method === "find" && !lent) {
+      refuseFunctionCopy(item, c.pos, ctx);
+      if (containsTrait(item)) fail("find cannot copy trait objects", c.pos);
+      requireBound(item, "Clone", ctx);
+    }
+    return emitCallbackLoop(e, { ...loop, lent }, ctx);
+  }
   const steps = ".iter()" + (indexed ? ".enumerate()" : "") + (last ? ".rev()" : "");
   const iter = recv + steps;
   if (reduce) {
@@ -2509,7 +2535,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
   return `${iter}.${each ? "for_each" : method === "some" ? "any" : "all"}(${callback})`;
 }
 
-function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty, ctx: Ctx, expected: Ty | undefined,
+function emitArrayCallback(e: CallExpr, arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty, ctx: Ctx, expected: Ty | undefined,
   fused: boolean, iterator: boolean, sliced: boolean): string {
   const filter = c.property === "filter";
   const result = callbackType(arg, [item, I32], ctx);
@@ -2541,6 +2567,16 @@ function emitArrayCallback(arg: ArrowExpr, c: MemberExpr, recv: string, item: Ty
   const mode = source.kind === "Identifier" ? ctx.lookup(source.name)?.mode : undefined;
   const move = filter && !copy && !sliced && (source.kind === "ArrayExpr" || source.kind === "CallExpr" ||
     (source.kind === "Identifier" && mode !== "ref" && mode !== "mut" && !ctx.reused.has(source)));
+  if (throwsOut(arg, ctx)) {
+    const lent = ctx.lentFilters.has(c);
+    if (filter && !move) {
+      if (!lent) refuseFunctionCopy(item, c.pos, ctx);
+      if (containsTrait(item)) fail("filter cannot copy trait objects", c.pos);
+      requireBound(item, "Clone", ctx);
+    }
+    return emitCallbackLoop(e, { method: c.property, recv, steps: (move ? ".into_iter()" : ".iter()") + (i ? ".enumerate()" : ""), item,
+      name: x, index: i, lines, simple: arg.body.kind !== "Block" && !arg.after, moved: move, lent: lent && !move, output }, ctx);
+  }
   const value = copy && !fused ? "&" + x : move && i && x !== "_" ? "ref " + x : x;
   const pattern = (filter && (!move || i) ? "&" : "") + (i ? `(${i}, ${value})` : value);
   let chain = recv + (fused ? "" : move ? ".into_iter()" : ".iter()") + (i ? ".enumerate()" : "");

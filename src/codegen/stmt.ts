@@ -28,6 +28,7 @@ import { typeReceived } from "./sentValues.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
+import { tailValue } from "./fallibleCallbacks.js";
 import { checkFallible, computesFields } from "./methodErrors.js";
 import { lendBlankets, lentMethod } from "./lentReturns.js";
 import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn, inferBorrows, type BorrowedReturn } from "./borrows.js";
@@ -1430,7 +1431,7 @@ function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx): string[
     const body = tail ? stmts.slice(0, -1) : stmts;
     for (const s of body) emitStmt(s, ctx.currentRet ?? UNIT, out, ctx);
     if (tail) out.comments(tail.comments);
-    if (tail?.value) out.line(emitOwned(tail.value, ctx, resultTy));
+    if (tail?.value) out.line(tailValue(emitOwned(tail.value, ctx, resultTy)));
     if (tail) out.comments(tail.after);
     out.comments(block.endComments, { blankLines: false });
   } finally {

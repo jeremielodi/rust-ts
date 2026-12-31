@@ -12,6 +12,7 @@ import { isSyncType, syncConsumes } from "./sync.js";
 import { isSharedType, refuseSharedChange } from "./shared.js";
 import { forEachExpr, consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
 import { analyzeErrors } from "./errors.js";
+import { loopCallback, runsNow } from "./fallibleCallbacks.js";
 import { fieldErrors, keepMethods } from "./methodErrors.js";
 import { declareConstants } from "./moduleConstants.js";
 import { HASH } from "./nodeBuiltins.js";
@@ -51,6 +52,13 @@ import { regexCallbackTypes } from "./regex.js";
 import { regExpNewFails } from "./regexNew.js";
 import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeofOperands, typeofRewrite } from "./typeofCheck.js";
 
+
+/** An arrow function kept in a variable, as the owner of the errors of its body. */
+const arrowSigs = new WeakMap<object, FnSig>();
+const arrowSig = (arrow: object): FnSig => {
+  if (!arrowSigs.has(arrow)) arrowSigs.set(arrow, { params: [], ret: UNKNOWN });
+  return arrowSigs.get(arrow)!;
+};
 
 /** `const e: Entry = { ... }`: the record of a literal. */
 const literalOf = new WeakMap<Expr, string>();
@@ -234,18 +242,24 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     }
     let armDepth = 0;
     let callbackDepth = 0;
+    /** The callbacks around the code that their errors cannot leave (fallibleCallbacks.ts), and those that run later. */
+    let closed = 0, later = 0;
+    /** The arrow functions kept in variables around the code. */
+    const named: { sig: FnSig; later: number }[] = [];
+    /** `xs.map(check)`: the name of a function that the method calls. */
+    let called: Expr | undefined;
     const spawnStack: { depth: number; crossing: Set<string> }[] = [];
     const closures: { arrow: Expr; depth: number }[] = [];
     let checking = false;
     const liveOnExit = new Set<object>();
     // Try blocks being visited, with the callback depth of their code.
     // `entry`: the variables live at the start of the catch (or finally) block, found by the backward walk.
-    const tries: { node: TryStmt; depth: number; entry: Set<object>; finally: boolean }[] = [];
+    const tries: { node: TryStmt; depth: number; closed: number; entry: Set<object>; finally: boolean }[] = [];
     function site(node: object, kind: ErrorSite["kind"], pos: number, callee?: FnSig): void {
       const inner = tries.at(-1);
-      const target = inner && inner.depth === callbackDepth ? "try" : callbackDepth ? "callback" : "fn";
-      const s: ErrorSite = { node, kind, callee, owner: sig, target, tryNode: target === "try" ? inner!.node : undefined,
-        lexicalTry: tries.length > 0, pos };
+      const target = inner && inner.closed === closed ? "try" : closed ? "callback" : "fn";
+      const s: ErrorSite = { node, kind, callee, owner: target === "callback" && named.at(-1)?.later === later ? named.at(-1)!.sig : sig, target, tryNode: target === "try" ? inner!.node : undefined,
+        lexicalTry: tries.length > 0, ...(target === "callback" && (named.at(-1)?.later ?? 0) === later && { runsNow: true }), pos };
       ctx.errors.sites.push(s);
       ctx.errors.byNode.set(node, s);
       // The error jumps to the catch block: what it uses is still needed here.
@@ -321,9 +335,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           // A function used as a value: its errors would come from a callback.
           if (v && ctx.fns.has(e.name)) ctx.shadowedFunctions.add(e);
           if (!v && ctx.fns.has(e.name)) usedAsValue(ctx.fns.get(e.name));
-          if (!v && ctx.fns.has(e.name) && !ctx.isForeign(e.name)) site(e, "value", e.pos, ctx.fns.get(e.name));
+          if (!v && ctx.fns.has(e.name) && !ctx.isForeign(e.name)) site(e, called === e ? "call" : "value", e.pos, ctx.fns.get(e.name));
           const b = v && bindings.get(v);
           if (!b) return;
+          const kept = (b.decl as Partial<LetDecl>).kind === "LetDecl" ? (b.decl as LetDecl).init : undefined;
+          if (kept?.kind === "ArrowExpr") site(e, "value", e.pos, arrowSig(kept));
           markRead(b.decl, false);
           if (mode === "mut" && !assigning) inPlace.add(b.decl);
           noteUse(b, e.name, path, e.pos);
@@ -414,6 +430,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           depth++;
           closures.push({ arrow: e, depth });
           callbackDepth++;
+          closed++;
+          later++;
+          if (storedArrows.has(e)) named.push({ sig: arrowSig(e), later });
           armDepth++;
           e.params.forEach((p, i) => bind(p.name, p.type ? resolveType(p.type, ctx.types) : arrowTypes.get(e)?.[i] ?? UNKNOWN, p));
           flow.arrow(() => {
@@ -424,6 +443,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             uses.push(live => ctx.keptArrows.set(e, new Set([...live].map(b => (b as { name: string }).name).concat([...outer.get(e) ?? []]))));
           closures.pop();
           armDepth--;
+          if (storedArrows.has(e)) named.pop();
+          later--;
+          closed--;
           callbackDepth--;
           depth--;
           ctx.popScope();
@@ -539,6 +561,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if ((name.startsWith("auth:") && name !== "auth:uuid") || imported?.source === "node:fs/promises" || (name === "fetch" && ctx.unbound(name))) failing = ["builtin"];
             else if (ctx.fns.has(name) && !ctx.isForeign(name) && !ctx.fns.get(name)!.ret.generatorName) failing = ["call", ctx.fns.get(name)];
           }
+          if (e.kind === "CallExpr" && e.callee.kind === "Identifier") {
+            const decl = bindings.get(ctx.lookup(e.callee.name)!)?.decl as Partial<LetDecl> | undefined;
+            if (decl?.kind === "LetDecl" && decl.init?.kind === "ArrowExpr") failing = ["arrow", arrowSig(decl.init)];
+          }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
             const { object, property } = e.callee;
             if (callbackDepth && property === "try") fail("propagation is not allowed in an arrow function", e.pos);
@@ -608,6 +634,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               callbackDepth++;
               armDepth++;
               const method = e.callee.property;
+              const list = inferType(e.callee.object, ctx);
+              const closes = loopCallback(method, list, a) ? 0 : 1, waits = runsNow(list) ? 0 : 1;
+              closed += closes;
+              later += waits;
               const types = method === "reduce" || method === "reduceRight" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
                 : method === "sort" || method === "toSorted" ? [item, item] : regexCallbackTypes(e, ctx) ?? textCallbackTypes(e, ctx) ?? [item, I32];
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
@@ -616,6 +646,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               if (a.body.kind === "Block") stmt(a.body);
               else visit(a.body, "owned");
               armDepth--;
+              later -= waits;
+              closed -= closes;
               callbackDepth--;
               depth--;
               ctx.popScope();
@@ -628,7 +660,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               return;
             }
             storing = passing === "owned" && a.kind === "Identifier" && e.kind === "CallExpr" ? factoryRecord(e, ctx) : undefined;
+            if (a.kind === "Identifier" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && ctx.fns.has(a.name) && !ctx.lookup(a.name) &&
+                loopCallback(e.callee.property, inferType(e.callee.object, ctx), a)) called = a;
             visit(a, passing);
+            called = undefined;
             storing = undefined;
             // A shared reference remains live through evaluation of sibling arguments.
             if (passing === "ref" || (passing === "mut" && lentParts.size)) {
@@ -823,7 +858,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "TryStmt": {
           // The catch block may run after any part of the try block: what it uses stays alive there.
           const entry = new Set<object>();
-          tries.push({ node: s, depth: callbackDepth, entry, finally: !!s.finalizer });
+          tries.push({ node: s, depth: callbackDepth, closed, entry, finally: !!s.finalizer });
           stmt(s.block);
           tries.pop();
           // The walk is backward: the catch or finally block is seen before the try block.
