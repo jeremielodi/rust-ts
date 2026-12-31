@@ -9,7 +9,7 @@
 // declaration, added only when the program writes through its result.
 import type { Block, CallExpr, Expr, FnDecl, ForOfStmt, MethodDecl, Program, Stmt } from "../ast.js";
 import { isNonNull } from "../nonNull.js";
-import { isCollection } from "./collections.js";
+import { isCollection } from "./collectionTypes.js";
 import { forEachNode } from "./lending.js";
 import { fail, forEachExpr, rustName, type Ctx, type FnSig, type MethodInfo, type TypeInfo } from "./context.js";
 import { ATOM, emitCall, emitExpr, emitOwned, inferType, wrap } from "./expr.js";

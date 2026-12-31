@@ -2858,7 +2858,7 @@ fn validate(p: &Product, limits: &crate::RustTsRecord<i32>) -> crate::RustTsReco
 - Les clés sont parcourues dans l'ordre de JavaScript : les clés entières (`"0"`, `"2"`, `"10"`) d'abord, en ordre croissant, puis les autres dans leur ordre d'ajout. `"01"`, `"-1"` et `"1.5"` ne sont pas des clés entières.
 - `Object.keys(r)`, `Object.values(r)` et `Object.entries(r)` donnent des tableaux ; `Object.keys(r).length` ne construit pas de tableau (`r.len()`). Un Record se lit avec `JSON.parse` et s'écrit avec `res.json`, ses clés dans l'ordre de JavaScript. Le code d'appui est dans `rust_ts/record.rs`.
 - Sur une interface, `Object.keys(u)` donne les noms des champs présents (un champ optionnel absent n'en fait pas partie), et `Object.values` / `Object.entries` demandent des champs d'un même type. `"champ" in u` teste un champ optionnel, `delete u.champ` le vide, et `Object.assign(u, { a, b })` copie les champs donnés. Écart connu : les champs d'une interface suivent leur ordre de déclaration, alors qu'en JavaScript un champ ajouté plus tard (par `Object.assign`, ou dans l'ordre d'un JSON lu) vient à la fin ; un champ `undefined` écrit explicitement compte pour JavaScript dans `in` et `Object.keys`, pas pour rust-ts.
-- Sont refusés avec un message : des clés qui ne sont pas des textes (`Record<int, T>`, `r[1]` : écris `` r[`${n}`] ``), `+=` sur une clé, le résultat de `Object.assign`, `Object.assign({}, ...)` (écris `{ ...a, ...b }`), les autres fonctions d'`Object` (`freeze`, `fromEntries`...).
+- Sont refusés avec un message : des clés qui ne sont pas des textes (`Record<int, T>`, `r[1]` : écris `` r[`${n}`] ``), `+=` sur une clé, le résultat de `Object.assign`, `Object.assign({}, ...)` (écris `{ ...a, ...b }`), les autres fonctions d'`Object` (`freeze`, `groupBy`...).
 
 Essaie `rust-ts run examples/records.ts`. `tests/records.test.ts` compare l'exemple à Node.js, ainsi que 3000 opérations au hasard (ajouts, suppressions, lectures) sur des clés difficiles (`"0"`, `"01"`, `"-1"`, `"4294967295"`, `""`).
 
@@ -3947,6 +3947,21 @@ const names = Array.from(sold.keys());
 Un type tuple `[int, string]` devient `(i32, String)`. `t[0]` devient `t.0` (l'indice doit être une constante) et `t.length` devient une constante. `const [a, b] = pair` et `const { x, y } = p` deviennent des motifs Rust (`let (a, b) = pair;`, `let Point { x, y, .. } = p;`). Une valeur encore utilisée ensuite n'est pas déplacée : ses parties copiables sont copiées et les autres empruntées (`ref`). Si la suite du bloc modifie la valeur, chaque partie est copiée à part. Sur un tableau, `const [a, b] = xs` lit `xs[0]` et `xs[1]`, et le programme s'arrête (panic) si le tableau est trop court. Les motifs fonctionnent aussi dans `for...of`.
 
 `for...of` parcourt un `Set`, `m.keys()`, `m.values()` et les paires `[clé, valeur]` d'une `Map`. `new Map([["a", 1]])` et `new Set([1, 2])` acceptent des valeurs initiales. `Array.from(x)` et `[...x]` copient les éléments dans un tableau. Comme en JavaScript, une Map ou un Set parcouru garde l'ordre d'insertion : le programme utilise alors une petite table ordonnée générée à la fin du fichier `.rs` (`OrderedMap`, `OrderedSet`). Un programme qui ne parcourt pas ses collections garde `HashMap` et `HashSet`. Modifier une collection pendant qu'on la parcourt est refusé, avec une suggestion. Voir [inventory.ts](examples/inventory.ts).
+
+Une liste de paires `[clé, valeur]` remplit une collection ou un objet ([entries.ts](examples/entries.ts)) :
+
+```ts
+const byId = new Map(players.map(p => [p.id, p]));                       // Map<int, Player>
+const points = Object.fromEntries(players.map(p => [p.name, p.points])); // Record<string, int>
+const best = Object.fromEntries(Object.entries(points).filter(([, n]) => n >= 90));
+byId.forEach((player, id) => console.log(id, player.name));              // la valeur, puis la clé
+const copy = new Set(words);                                             // aussi new Map(m), new Set(m.keys())
+```
+
+- Dans ces deux appels, `[a, b]` est un tuple : `players.iter().map(|p| (p.id, p.clone())).collect::<HashMap<_, _>>()`. Ailleurs, écris `[a, b] as const` ou `[a, b] as [string, int]`.
+- `Object.fromEntries` accepte des clés de type texte ou entier (une clé entière devient un texte), et aussi une `Map`.
+- `forEach` d'une `Map` ou d'un `Set` suit l'ordre d'insertion. Son `return` passe à l'élément suivant, et ses erreurs atteignent le `try` qui l'entoure. La fonction ne reçoit pas la collection en dernier paramètre.
+- `Array.isArray(x)` est connu à la compilation, comme `typeof x` : `true` pour un tableau, un test de présence pour un tableau optionnel (`Array.isArray(u.tags) ? u.tags : []`), `false` pour les autres types. Il est refusé sur une union, dont le type n'est connu qu'à l'exécution.
 
 ### Valeurs par défaut, motifs imbriqués et paramètres
 

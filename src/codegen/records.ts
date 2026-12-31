@@ -121,8 +121,9 @@ type ObjectFunction = "keys" | "values" | "entries" | "assign";
 function objectFunction(e: CallExpr, ctx: Ctx): ObjectFunction | undefined {
   const c = e.callee;
   if (c.kind !== "MemberExpr" || c.object.kind !== "Identifier" || c.object.name !== "Object" || !ctx.unbound("Object")) return undefined;
+  if (c.property === "fromEntries") return undefined; // entries.ts
   if (["keys", "values", "entries", "assign"].includes(c.property)) return c.property as ObjectFunction;
-  return fail(`Object.${c.property} is not supported yet`, c.pos, "supported: Object.keys, Object.values, Object.entries and Object.assign");
+  return fail(`Object.${c.property} is not supported yet`, c.pos, "supported: Object.keys, Object.values, Object.entries, Object.fromEntries and Object.assign");
 }
 
 /** The type of the values of an interface, when its fields have one. */
@@ -341,6 +342,17 @@ impl<T: std::fmt::Debug> std::fmt::Debug for RustTsRecord<T> {
 }
 `;
 
+/** Object.fromEntries (entries.ts). */
+const RECORD_ENTRIES = String.raw`
+impl<T> std::iter::FromIterator<(String, T)> for RustTsRecord<T> {
+    fn from_iter<I: IntoIterator<Item = (String, T)>>(entries: I) -> Self {
+        let mut record = RustTsRecord::new();
+        for (key, value) in entries { record.set(key, value); }
+        record
+    }
+}
+`;
+
 const RECORD_SERDE = String.raw`
 impl<T: serde::Serialize> serde::Serialize for RustTsRecord<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -373,5 +385,5 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for RustTsRecord<T
 /** `rust_ts/record.rs`, with serde when the program reads or writes JSON. */
 export function recordRuntime(rust: string, serde: boolean): string | undefined {
   if (!/\bRustTsRecord\b/.test(rust)) return undefined;
-  return RECORD_RUNTIME + (serde ? RECORD_SERDE : "");
+  return RECORD_RUNTIME + (/collect::<crate::RustTsRecord</.test(rust) ? RECORD_ENTRIES : "") + (serde ? RECORD_SERDE : "");
 }

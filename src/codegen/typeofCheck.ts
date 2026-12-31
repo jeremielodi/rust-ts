@@ -15,6 +15,7 @@ import { fail, type Ctx } from "./context.js";
 import { inferType } from "./expr.js";
 import { isBigInt, isKnown, isNumeric, renderType, type Ty } from "./types.js";
 import { isUnionTypeof } from "./primitiveUnions.js";
+import { arrayTest, arrayTestOperand } from "./arrayTest.js";
 
 const EQUALITY = ["===", "!==", "==", "!="];
 
@@ -62,7 +63,7 @@ const constantOf = (e: Expr): boolean | undefined => (e.kind === "Literal" && e.
 
 /** A typeof somewhere in a condition: in a comparison, under `!`, `&&` or `||`. */
 function hasTypeof(e: Expr): boolean {
-  if (typeofOperand(e)) return true;
+  if (typeofOperand(e) || arrayTestOperand(e)) return true;
   if (e.kind === "UnaryExpr" && e.op === "!") return hasTypeof(e.operand);
   if (e.kind === "BinaryExpr" && (EQUALITY.includes(e.op) || e.op === "&&" || e.op === "||")) return hasTypeof(e.left) || hasTypeof(e.right);
   if (e.kind === "ConditionalExpr") return hasTypeof(e.test);
@@ -75,6 +76,10 @@ function hasTypeof(e: Expr): boolean {
  */
 export function typeofRewrite(e: Expr, ctx: Ctx): Expr | undefined {
   if (!hasTypeof(e)) return undefined;
+  if (arrayTestOperand(e)) {
+    const known = arrayTest(e, ctx);
+    return known === undefined ? undefined : known === "optional" ? presence(arrayTestOperand(e)!, true, e.pos) : literal(known, e.pos);
+  }
   // typeof of a union of primitives: a test at run time, like a tag (primitiveUnions.ts).
   if (isUnionTypeof(e, ctx)) return undefined;
   const operand = typeofOperand(e);
@@ -175,7 +180,7 @@ const otherReads = new WeakSet<object>();
 /** The operands of the typeof in a condition (those a constant result leaves out). */
 export function typeofOperands(e: Expr): Expr[] {
   if (!hasTypeof(e)) return [];
-  const operand = typeofOperand(e);
+  const operand = typeofOperand(e) ?? arrayTestOperand(e);
   if (operand) return [operand];
   if (e.kind === "UnaryExpr") return typeofOperands(e.operand);
   if (e.kind === "BinaryExpr") return [...typeofOperands(e.left), ...typeofOperands(e.right)];

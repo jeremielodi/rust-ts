@@ -6,8 +6,10 @@ import { checkHashable } from "./types.js";
 import { requireBound } from "./generics.js";
 import { ATOM, UNARY, cheapDefault, checkFieldValue, emitExpr, emitOwned, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { BOOL, I32, UNIT, UNKNOWN, collectionName, containsTrait, isCopy, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+import { isCollection } from "./collectionTypes.js";
+import { elementOf, emitElements } from "./entries.js";
 
-export const isCollection = (t: Ty) => t.name === "HashMap" || t.name === "HashSet";
+export { isCollection };
 
 /** `new Map<K, V>()` / `new Set<T>()`, unless the file declares its own class with that name. */
 export function isCollectionNew(e: NewExpr, ctx: Ctx): boolean {
@@ -15,8 +17,8 @@ export function isCollectionNew(e: NewExpr, ctx: Ctx): boolean {
 }
 
 const METHODS = {
-  HashMap: { name: "Map", list: "get, set, has, delete, clear, size, keys, values, entries" },
-  HashSet: { name: "Set", list: "add, has, delete, clear, size" },
+  HashMap: { name: "Map", list: "get, set, has, delete, clear, size, keys, values, entries, forEach" },
+  HashSet: { name: "Set", list: "add, has, delete, clear, size, forEach" },
 } as const;
 
 /**
@@ -31,10 +33,10 @@ export function collectionNewType(e: NewExpr, ctx: Ctx): Ty {
     const first = init?.kind === "ArrayExpr" ? init.items[0]?.value : undefined;
     if (first?.kind === "ArrayExpr" && first.items.length === 2)
       return ty("HashMap", inferType(first.items[0]!.value, ctx), inferType(first.items[1]!.value, ctx));
-    const pair = source.name === "Vec" ? source.args[0] : undefined;
+    const pair = init && (source.name === "Vec" ? source.args[0] : elementOf(init, ctx));
     return pair?.name === "Tuple" && pair.args.length === 2 ? ty("HashMap", pair.args[0]!, pair.args[1]!) : ty("HashMap", UNKNOWN, UNKNOWN);
   }
-  return ty("HashSet", source.name === "Vec" ? source.args[0] ?? UNKNOWN : UNKNOWN);
+  return ty("HashSet", source.name === "Vec" ? source.args[0] ?? UNKNOWN : init ? elementOf(init, ctx) : UNKNOWN);
 }
 
 /** `new Map<string, int>()` → `HashMap::new()`. The type comes from the type arguments or the context. */
@@ -63,20 +65,13 @@ export function emitCollectionNew(e: NewExpr, ctx: Ctx, expected?: Ty): string {
   if (!init) return `${name}::new()`;
   // `new Map([["a", 1]])` → `vec![(String::from("a"), 1)].into_iter().collect::<HashMap<_, _>>()`
   const items = ty("Vec", isMap ? ty("Tuple", t.args[0] ?? UNKNOWN, t.args[1] ?? UNKNOWN) : t.args[0] ?? UNKNOWN);
-  if (init.kind !== "ArrayExpr" && inferType(init, ctx).name !== "Vec")
-    fail(`the initial values of a ${e.className} must be an array`, init.pos, `syntax: ${syntax}`);
-  checkFieldValue(init, items, `the initial values of ${e.className}`, ctx);
-  // A borrowed or reused array is copied element by element (no temporary Vec).
-  const v = init.kind === "Identifier" ? ctx.lookup(init.name) : undefined;
-  const borrowed = init.kind === "Identifier" && (v?.mode === "ref" || v?.mode === "mut" || ctx.reused.has(init));
-  const values = !borrowed ? emitOwned(init, ctx, items)
-    : wrap(init, ctx, ATOM) + (isCopy(items.args[0] ?? UNKNOWN) ? ".iter().copied()" : ".iter().cloned()");
-  if (borrowed) requireBound(items, "Clone", ctx);
+  const label = `the initial values of ${e.className}`;
   // Rust does not see through the tuples and the arrays of a literal that `Box<Circle>` is a `Box<dyn Shape>`.
-  if (init.kind === "ArrayExpr" && containsTrait(items))
-    return `{ let entries: ${renderType(items, ctx.uses)} = ${values}; entries.into_iter().collect::<${name}<${isMap ? "_, _" : "_"}>>() }`;
-  // An iterator collected into a Vec (`xs.map(...)`) is collected directly into the collection.
-  const iter = /\.collect::<Vec<_>>\(\)$/.test(values) ? values.replace(/\.collect::<Vec<_>>\(\)$/, "") : values + ".into_iter()";
+  if (init.kind === "ArrayExpr" && containsTrait(items)) {
+    checkFieldValue(init, items, label, ctx);
+    return `{ let entries: ${renderType(items, ctx.uses)} = ${emitOwned(init, ctx, items)}; entries.into_iter().collect::<${name}<${isMap ? "_, _" : "_"}>>() }`;
+  }
+  const iter = emitElements(init, items, label, ctx) ?? fail(`the initial values of a ${e.className} must be an array`, init.pos, `syntax: ${syntax}`);
   return `${iter}.collect::<${name}<${isMap ? "_, _" : "_"}>>()`;
 }
 

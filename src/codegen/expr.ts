@@ -125,6 +125,8 @@ import { bigIntBinaryType, bigIntSig, emitBigIntAssign, emitBigIntBinary, emitBi
 import { BIGINT, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
+import { emitFromEntries, fromEntriesSig } from "./entries.js";
+import { collectionLoopSig, emitCollectionLoop } from "./collectionLoops.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -269,6 +271,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     }
     case "ArrayExpr":
       if (hasSpread(e)) return arraySpreadType(e, ctx);
+      // [key, value] of a list of entries (entryPairs.ts).
+      if (e.tuple) return e.tuple === true ? ty("Tuple", ...e.items.map(i => asStored(inferType(i.value, ctx)))) : resolveType(e.tuple, ctx.types);
       return ty("Vec", e.items[0] ? asStored(inferType(e.items[0].value, ctx)) : UNKNOWN);
     case "SpreadExpr": return UNKNOWN; // Only arrays and calls accept it (arraySpread.ts).
     case "OptionalExpr": return optionalChainType(e, ctx); // u?.name (optionalChain.ts)
@@ -713,11 +717,12 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       // [id, ...cols]: the elements of cols in place.
       if (hasSpread(e)) return emitArraySpread(e, ctx, expected);
       // [1, "a"] where a tuple is expected → (1, String::from("a"))
-      if (expected?.name === "Tuple") {
-        if (e.items.length !== expected.args.length)
-          fail(`this tuple has ${expected.args.length} element(s), ${e.items.length} given`, e.pos, `type: ${renderType(expected)}`);
-        e.items.forEach((item, i) => checkFieldValue(item.value, expected.args[i]!, `element ${i} of the tuple`, ctx));
-        const values = e.items.map((item, i) => emitOwned(item.value, ctx, expected.args[i]));
+      const pair = expected?.name === "Tuple" ? expected : e.tuple && inferType(e, ctx);
+      if (pair) {
+        if (e.items.length !== pair.args.length)
+          fail(`this tuple has ${pair.args.length} element(s), ${e.items.length} given`, e.pos, `type: ${renderType(pair)}`);
+        e.items.forEach((item, i) => checkFieldValue(item.value, pair.args[i]!, `element ${i} of the tuple`, ctx));
+        const values = e.items.map((item, i) => emitOwned(item.value, ctx, pair.args[i]));
         return `(${values.join(", ")}${values.length === 1 ? "," : ""})`;
       }
       const elem = expected?.name === "Vec" ? expected.args[0] : undefined;
@@ -1373,7 +1378,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
-  const promise = promiseSig(e, ctx) ?? promiseHandleSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? radixSig(e, ctx) ?? textOrderSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
+  const promise = promiseSig(e, ctx) ?? promiseHandleSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? radixSig(e, ctx) ?? textOrderSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? fromEntriesSig(e, ctx) ?? objectSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1448,7 +1453,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (exchange) return exchange;
   const lazy = lazyCallType(e, c, recvTy, ctx);
   if (lazy) return { params: [], ret: lazy };
-  if (isCollection(recvTy)) return collectionCallSig(recvTy, c.property);
+  if (isCollection(recvTy)) return collectionLoopSig(e, ctx) ?? collectionCallSig(recvTy, c.property);
   if (recvTy.name === "Mutex" || recvTy.name === "JoinHandle") return threadMethodSig(e, c, recvTy, ctx);
   if (isSyncType(recvTy)) return syncMethodSig(e, c, recvTy, ctx);
   if (isSharedType(recvTy)) return sharedMethodSig(e, c, recvTy, ctx);
@@ -1786,7 +1791,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
   // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts. re.test(s): regex.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitPromiseHandle(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitRadix(e, ctx) ?? emitTextOrder(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
+  const promise = emitPromiseCall(e, ctx) ?? emitPromiseHandle(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitRadix(e, ctx) ?? emitTextOrder(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitFromEntries(e, ctx, expected) ?? emitObjectCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (target?.sig?.foreignC && !ctx.unsafeBlock)
@@ -2166,7 +2171,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   if (mutators.has(c.property) && root && !root.mutable)
     fail("cannot modify a constant: " + root.name, c.pos, "declare it with let");
 
-  if (isCollection(objTy)) return emitCollectionCall(e, c, recv, objTy, ctx, ctx.discarded === e);
+  if (isCollection(objTy)) return emitCollectionLoop(e, c, recv, objTy, ctx) ?? emitCollectionCall(e, c, recv, objTy, ctx, ctx.discarded === e);
 
   const member = emitArrayMember(e, c, recv, objTy, ctx);
   if (member !== undefined) return member;

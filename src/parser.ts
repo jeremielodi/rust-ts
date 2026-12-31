@@ -15,6 +15,7 @@ import { syntaxError } from "./oxcDiagnostics.js";
 import { lowerOptionalChain } from "./optionalChain.js";
 import { expandPromises } from "./promiseExecutors.js";
 import { lowerBoolean } from "./booleanCalls.js";
+import { lowerEntries, lowerTupleCast } from "./entryPairs.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
 import { expandNamespaceImports, namespaceMember, referencedNames } from "./namespaceImports.js";
@@ -1148,9 +1149,11 @@ class Lowering {
       case "ThisExpression": return { kind: "ThisExpr", pos };
       case "TSNonNullExpression":
         return { kind: "CastExpr", value: this.expr(n.expression), target: nonNullTarget(pos), pos };
-      case "TSAsExpression":
+      case "TSAsExpression": {
         if (n.typeAnnotation.type === "TSAnyKeyword") return unsupported(n);
-        return { kind: "CastExpr", value: this.expr(n.expression), target: typeNode(n.typeAnnotation), pos };
+        const value = this.expr(n.expression), target = typeNode(n.typeAnnotation);
+        return lowerTupleCast(value, target) ?? { kind: "CastExpr", value, target, pos };
+      }
       case "Literal":
         // /\s+/g: kept as written, translated by codegen/regexSyntax.ts.
         if ("regex" in n && n.regex) return { kind: "RegexExpr", pattern: n.regex.pattern, flags: n.regex.flags, pos };
@@ -1241,7 +1244,7 @@ class Lowering {
         // Promise.all([f(), g()]): the calls are awaited together (promises.ts).
         const call = lowerPromiseAll({ kind: "CallExpr", callee, args, pos,
           ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }), ...(n.optional && { optional: true }) });
-        return call.kind === "CallExpr" ? lowerBoolean(call, property, this.source) : call;
+        return call.kind === "CallExpr" ? lowerBoolean(lowerEntries(call), property, this.source) : call;
       }
       // u?.address?.city: the value of each `?.` is tested once (optionalChain.ts).
       case "ChainExpression": return lowerOptionalChain(this.expr(n.expression));
@@ -1254,8 +1257,8 @@ class Lowering {
         // new Promise(r => setTimeout(r, ms)) without await (promises.ts).
         if (className === "Promise" && sleepDelay(n))
           fail(n, "a wait must be awaited", "await new Promise(resolve => setTimeout(resolve, ms)); in an async function");
-        return { kind: "NewExpr", className, args: this.arguments(n.arguments), pos,
-          ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) };
+        return lowerEntries({ kind: "NewExpr", className, args: this.arguments(n.arguments), pos,
+          ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }) });
       }
       case "FunctionExpression": {
         if (!n.generator || !n.body) return unsupported(n);

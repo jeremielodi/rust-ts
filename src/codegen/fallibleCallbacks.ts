@@ -19,7 +19,7 @@ const RUNS_NOW = new Set(["Vec", "HashMap", "HashSet", "String", "Iterator"]);
 
 /** The callback of an array method that can be written as a loop. */
 export const loopCallback = (method: string, receiver: Ty, callback: Expr): boolean =>
-  receiver.name === "Vec" && LOOPS.has(method) && !(callback.kind === "ArrowExpr" && callback.async);
+  (receiver.name === "Vec" ? LOOPS.has(method) : method === "forEach" && (receiver.name === "HashMap" || receiver.name === "HashSet")) && !(callback.kind === "ArrowExpr" && callback.async);
 
 export const runsNow = (receiver: Ty): boolean => RUNS_NOW.has(receiver.name);
 

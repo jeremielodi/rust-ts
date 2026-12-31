@@ -929,7 +929,8 @@ name,id ok
 
 *Node.js: same output.*
 
-- `Map` and `Set` have `get`, `set`, `add`, `has`, `delete`, `clear`, `size`, `keys` and `values`. Use `for...of` instead of `forEach`. Iteration follows insertion order. Changing a collection while iterating over it is refused.
+- `Map` and `Set` have `get`, `set`, `add`, `has`, `delete`, `clear`, `size`, `keys`, `values` and `forEach`. Iteration follows insertion order. Changing a collection while iterating over it is refused.
+- A list of `[key, value]` pairs fills a `Map` or an object: `new Map(users.map(u => [u.id, u]))`, `Object.fromEntries(users.map(u => [u.name, u.age]))`. The keys of `Object.fromEntries` are strings or integers. `new Map(m)` and `new Set(s)` copy a collection. Elsewhere, write a pair as `[a, b] as const`. See [entries.ts](examples/entries.ts).
 - Keys may be integers, strings, booleans, enums, or classes with `equals`. Two equal objects are then the same key, while Node.js compares identities.
 - A `Record` has string keys and supports `key in r`, `delete r[key]`, `Object.keys`, `values` and `entries`.
 
@@ -2081,7 +2082,7 @@ ADA #7
 
 *Node.js: same output.*
 
-The union must have a name, and at most one type of each kind: `int | double` is refused, since both are numbers. Elsewhere, `typeof` is decided at compile time, except to test whether an optional value is present.
+The union must have a name, and at most one type of each kind: `int | double` is refused, since both are numbers. Elsewhere, `typeof` is decided at compile time, except to test whether an optional value is present. `Array.isArray(x)` follows the same rule.
 
 ## 10. Modules and project layout
 
@@ -3952,7 +3953,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Area | Missing |
 |---|---|
 | Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`) |
-| Arrays and strings | `normalize`, `forEach` on a `Map` |
+| Arrays and strings | `normalize` |
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, Cargo features of an imported derive crate, `break` or an export in a function with any number of arguments, other uses of `macro_rules!` |

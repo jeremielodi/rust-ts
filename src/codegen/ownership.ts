@@ -64,6 +64,8 @@ import { textOrderCall } from "./textOrder.js";
 import { regexCallbackTypes } from "./regex.js";
 import { regExpNewFails } from "./regexNew.js";
 import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeofOperands, typeofRewrite } from "./typeofCheck.js";
+import { collectionCallbackTypes } from "./collectionLoops.js";
+import { markCopied } from "./entries.js";
 
 
 /** An arrow function kept in a variable, as the owner of the errors of its body. */
@@ -617,6 +619,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(update.delta);
             break;
           }
+          markCopied(e, ctx);
           const from = e.kind === "CallExpr" ? arrayFrom(e, ctx) : undefined;
           if (from) {
             const source = iterSource(from, ctx);
@@ -755,7 +758,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               later += waits;
               if (given) named.push({ sig: given, later, closed });
               const types = given && !isJoined(a) ? takenTypes ?? [] : method === "reduce" || method === "reduceRight" ? [accumulatorType(e, item, ctx), item, I32]
-                : method === "sort" || method === "toSorted" ? [item, item] : regexCallbackTypes(e, ctx) ?? textCallbackTypes(e, ctx) ?? [item, I32];
+                : method === "sort" || method === "toSorted" ? [item, item] : regexCallbackTypes(e, ctx) ?? textCallbackTypes(e, ctx) ?? collectionCallbackTypes(e, ctx) ?? [item, I32];
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
               const element = a.params[method === "reduce" || method === "reduceRight" ? 1 : 0];
               if (element && (!given || isJoined(a))) flow.rename(element.name, e.callee.object, true);

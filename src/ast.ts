@@ -81,7 +81,8 @@ export type Expr =
   | SpreadExpr
   | OptionalExpr
   | TemplateExpr
-  | { kind: "ArrayExpr"; items: (Commented & { value: Expr })[]; endComments?: Comment[]; pos: number }
+  /** `tuple`: a [key, value] pair, or the type written in `[a, b] as [A, B]` (entryPairs.ts). */
+  | { kind: "ArrayExpr"; items: (Commented & { value: Expr })[]; endComments?: Comment[]; tuple?: true | TypeNode; pos: number }
   | Literal
   | RegexExpr
   | Identifier
