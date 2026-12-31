@@ -2979,6 +2979,7 @@ Le paramètre `f` devient `impl Fn(i32) -> i32`. Annote les paramètres d’une 
 | `findIndex(x => x > 3)` | Renvoie le premier indice correspondant ou `-1`. |
 | `some(test)`, `every(test)` | S’arrêtent dès que le résultat est connu. Sur un tableau vide, les résultats sont respectivement `false` et `true`. |
 | `sort((a, b) => a - b)` | Trie sur place. Déclare le tableau avec `let`. Pour deux entiers du même type, les formes simples `a - b` et `b - a` utilisent `cmp` pour éviter un dépassement. Pour une classe avec `compareTo`, tu peux écrire `sort()`. |
+| `sort()`, `toSorted()` | Sans fonction, trie les textes des éléments, comme JavaScript : `[10, 9, 1].sort()` donne `1, 10, 9`. Fonctionne pour les textes, les nombres, les booléens et les enums ; pour des objets, donne une fonction. Voir [defaultSort.ts](examples/defaultSort.ts). |
 | `slice(1, -1)` | Exclut le premier et le dernier élément. Les bornes sont limitées à la taille du tableau. |
 | `forEach((x, i) => { total += x * i; })` | Exécute une action pour chaque élément. |
 
@@ -3819,7 +3820,11 @@ products.sort((a, b) => a.shelf.localeCompare(b.shelf, undefined, { numeric: tru
 ```
 
 ```rust
-words.sort_by(|a, b| crate::rust_ts_locale_compare(a, b).cmp(&0));
+words.sort_by(|a, b| ({
+    let a = a.as_str();
+    let b = b.as_str();
+    crate::rust_ts_locale_compare(a, b)
+}).partial_cmp(&0).unwrap_or(std::cmp::Ordering::Equal));
 ```
 
 `a.localeCompare(b)` donne -1, 0 ou 1, comme Node.js : les lettres d'abord, puis les accents, puis les majuscules. « étage » est donc à côté de « eta », et non après « zebra ».

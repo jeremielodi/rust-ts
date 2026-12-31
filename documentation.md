@@ -2500,6 +2500,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Dates | ISO parsing, local and UTC getters, setters, `toISOString` | [dates.ts](examples/dates.ts) |
 | Dates in a language | `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` in `fr-FR`, `fr-CA`, `en-US`, `en-GB`, `en-CA` and `sv-SE`, with `timeZone` | [dateTexts.ts](examples/dateTexts.ts) |
 | Numbers as text | `toFixed`, `toLocaleString` and `Intl.NumberFormat` in the same languages: decimals, percentages and currencies | [numberTexts.ts](examples/numberTexts.ts) |
+| Default order | `xs.sort()` and `xs.toSorted()` without a function: the order of the texts of the elements, also for numbers | [defaultSort.ts](examples/defaultSort.ts) |
 | Dictionary order | `a.localeCompare(b)`, with a language, `sensitivity` and `numeric` | [dictionary.ts](examples/dictionary.ts) |
 | Totals and bases | `reduce` with a first value of `0` for ints, longs and doubles; `n.toString(16)` | [totals.ts](examples/totals.ts) |
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |

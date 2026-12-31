@@ -96,7 +96,7 @@ native("supports mutable captures and void callbacks", () => {
 });
 
 it.each([
-  ["[1].map((x: int) => x).sort()", /arguments/],
+  ["[1].sort((a, b) => a - b, 1)", /arguments/],
   ["[1].every(x => x)", /boolean/],
   ["[1].sort((a,b) => a > b)", /numeric/],
   ["[1].slice(true)", /integer/],

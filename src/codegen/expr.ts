@@ -80,6 +80,7 @@ import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
 import { accumulatorType, typedStart } from "./accumulators.js";
 import { emitRadix, radixSig } from "./radix.js";
+import { defaultSort } from "./defaultSort.js";
 import { emitTextOrder, textOrderSig } from "./textOrder.js";
 import { emitPromiseHandle, promiseHandleSig } from "./promiseHandles.js";
 import { emitNumberFormatCall, emitNumberFormatNew, isNumberFormatNew, numberFormatSig } from "./numberLocales.js";
@@ -501,7 +502,7 @@ export function asStr(e: Expr, code: string, ctx: Ctx): string {
   return v?.mode === "ref" || v?.mode === "mut" ? code : code + ".as_str()";
 }
 
-function markDisplayed(t: Ty, ctx: Ctx): void {
+export function markDisplayed(t: Ty, ctx: Ctx): void {
   const info = ctx.types.get(t.name)?.enumInfo;
   if (info) info.displayed = true;
 }
@@ -2373,7 +2374,11 @@ function emitArrayMethod(e: CallExpr, c: MemberExpr, recv: string, item: Ty, ctx
   if (!isKnown(item)) fail("the array needs an element type", c.pos);
   if (method === "slice") return emitSlice(e, recv, item, ctx, false, c.object);
   const standard = ctx.types.get(item.name)?.standard;
-  if (method === "sort" && !arg && standard?.order) return emitSort(e, c, recv, "sort()", ctx);
+  if (method === "sort" && !arg) {
+    const order = standard?.order ? "sort()" : defaultSort(item, ctx);
+    if (!order) return fail("sort needs a function here", c.pos, "xs.sort((a, b) => a.rank - b.rank); without one, only texts, numbers, booleans and classes with compareTo are sorted");
+    return emitSort(e, c, recv, order, ctx);
+  }
   if (e.args.length > (["includes", "reduce", "reduceRight"].includes(method) ? 2 : 1) || (!arg && method !== "join"))
     fail("wrong number of arguments for " + method, c.pos);
   if (method === "join") {
