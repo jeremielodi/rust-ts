@@ -80,6 +80,7 @@ import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
 import { accumulatorType, typedStart } from "./accumulators.js";
 import { emitRadix, radixSig } from "./radix.js";
+import { emitTextOrder, textOrderSig } from "./textOrder.js";
 import { emitPromiseHandle, promiseHandleSig } from "./promiseHandles.js";
 import { emitNumberFormatCall, emitNumberFormatNew, isNumberFormatNew, numberFormatSig } from "./numberLocales.js";
 import { emitValueOr, isValueOr, valueOrType } from "./valueOr.js";
@@ -1359,7 +1360,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
-  const promise = promiseSig(e, ctx) ?? promiseHandleSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? radixSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
+  const promise = promiseSig(e, ctx) ?? promiseHandleSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? radixSig(e, ctx) ?? textOrderSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1772,7 +1773,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
   // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts. re.test(s): regex.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitPromiseHandle(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitRadix(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
+  const promise = emitPromiseCall(e, ctx) ?? emitPromiseHandle(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitRadix(e, ctx) ?? emitTextOrder(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (target?.sig?.foreignC && !ctx.unsafeBlock)

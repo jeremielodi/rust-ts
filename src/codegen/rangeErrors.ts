@@ -11,6 +11,7 @@ import { inferType } from "./expr.js";
 import { numberFormatCall } from "./numberLocales.js";
 import { promiseRejects } from "./promiseHandles.js";
 import { radixFails } from "./radix.js";
+import { textOrderCall } from "./textOrder.js";
 import { isBigInt, isFloat, isString } from "./types.js";
 
 /** Can this operation throw a RangeError or a SyntaxError in JavaScript? */
@@ -26,7 +27,7 @@ export function throwsRangeError(e: Expr, ctx: Ctx): boolean {
     case "NewExpr": return !!numberFormatCall(e, ctx)?.fails || e.args.length > 1 && !!dataViewSource(e, ctx);
     case "CallExpr": {
       const c = e.callee, arg = e.args[0];
-      if (localeCall(e, ctx)?.fails || numberFormatCall(e, ctx)?.fails || radixFails(e, ctx) || promiseRejects(e, ctx)) return true;
+      if (localeCall(e, ctx)?.fails || numberFormatCall(e, ctx)?.fails || radixFails(e, ctx) || textOrderCall(e, ctx)?.fails || promiseRejects(e, ctx)) return true;
       if (c.kind === "MemberExpr") return inferType(c.object, ctx) === DATA_VIEW;
       if (c.kind !== "Identifier" || c.name !== "BigInt" || !ctx.unbound("BigInt") || !arg) return false;
       const t = inferType(arg, ctx);

@@ -2500,6 +2500,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Dates | ISO parsing, local and UTC getters, setters, `toISOString` | [dates.ts](examples/dates.ts) |
 | Dates in a language | `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` in `fr-FR`, `fr-CA`, `en-US`, `en-GB`, `en-CA` and `sv-SE`, with `timeZone` | [dateTexts.ts](examples/dateTexts.ts) |
 | Numbers as text | `toFixed`, `toLocaleString` and `Intl.NumberFormat` in the same languages: decimals, percentages and currencies | [numberTexts.ts](examples/numberTexts.ts) |
+| Dictionary order | `a.localeCompare(b)`, with a language, `sensitivity` and `numeric` | [dictionary.ts](examples/dictionary.ts) |
 | Totals and bases | `reduce` with a first value of `0` for ints, longs and doubles; `n.toString(16)` | [totals.ts](examples/totals.ts) |
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |
 | Timers | `setTimeout`, `setInterval`, `clear...`, `unref`, `ref` | [timers.ts](examples/timers.ts) |
@@ -2576,6 +2577,7 @@ Output:
 - A `timeZone` other than `"UTC"` uses the chrono-tz crate, so the program goes through Cargo. The order of the parts comes from the `Intl` of the Node.js that runs the compiler.
 - `x.toLocaleString(language, options)` and `new Intl.NumberFormat(language, options).format(x)` follow the same rules for numbers: only the language and `currency` can be variables. An invalid currency code is a `RangeError`. When the currency is a variable, write both `minimumFractionDigits` and `maximumFractionDigits`, or neither.
 - `x.toFixed(2)` rounds the exact value of the double, and `toLocaleString` its shortest text, as in JavaScript: `1.005` gives `1.00` and `1.01`. `toPrecision`, `toExponential` and `formatToParts` are refused.
+- `a.localeCompare(b)` gives the order of Node.js for Latin, Greek and Cyrillic letters, accents, punctuation and currencies; other characters follow their codes. Without a language, it uses the order that French and English share, where Node.js uses the language of the machine. The languages are those of dates, and the options are `sensitivity` (`base`, `accent`, `variant`) and `numeric`, written in the call.
 - `n.toString(16)` writes an int or a double in a base from 2 to 36. A base known only at run time can throw a `RangeError`.
 - In `prices.reduce((sum, p) => sum + p, 0)`, the `0` takes the type that the callback gives back. An int multiplied by a double still needs a cast: `sum + line.price * (line.count as double)`.
 - Regular expressions run in linear time with the `regex` crate. Lookaheads, lookbehinds and backreferences are refused, and so are `matchAll` and `test` with the `g` flag.
@@ -3947,7 +3949,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Area | Missing |
 |---|---|
 | Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`) |
-| Arrays and strings | `localeCompare`, `normalize`, `forEach` on a `Map` |
+| Arrays and strings | `normalize`, `forEach` on a `Map` |
 | Node.js | `JSON.stringify`, writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, Cargo features of an imported derive crate, `break` or an export in a function with any number of arguments, other uses of `macro_rules!` |

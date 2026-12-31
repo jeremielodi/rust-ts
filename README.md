@@ -3806,9 +3806,31 @@ Ces méthodes donnent les mêmes résultats que sous Node.js :
 - `xs.length = n` ne peut que raccourcir le tableau. JavaScript ajouterait des trous : le programme Rust s’arrête avec un message.
 - `reverse` et `fill` modifient le tableau. Pour en obtenir un nouveau, écris `[...xs].reverse()`.
 - `shift` et `unshift` déplacent tous les éléments. Évite-les dans une longue boucle.
-- Une méthode que rust-ts ne connaît pas encore, comme `localeCompare` ou `normalize`, est refusée avec un message.
+- Une méthode que rust-ts ne connaît pas encore, comme `normalize`, est refusée avec un message.
+- `a.localeCompare(b)` compare deux textes dans l'ordre du dictionnaire : voir [Ordre du dictionnaire](#ordre-du-dictionnaire-localecompare).
 
 Lance [arrayMethods.ts](examples/arrayMethods.ts) avec `rust-ts run examples/arrayMethods.ts`.
+
+### Ordre du dictionnaire (`localeCompare`)
+
+```ts
+words.sort((a, b) => a.localeCompare(b));
+products.sort((a, b) => a.shelf.localeCompare(b.shelf, undefined, { numeric: true }));
+```
+
+```rust
+words.sort_by(|a, b| crate::rust_ts_locale_compare(a, b).cmp(&0));
+```
+
+`a.localeCompare(b)` donne -1, 0 ou 1, comme Node.js : les lettres d'abord, puis les accents, puis les majuscules. « étage » est donc à côté de « eta », et non après « zebra ».
+
+- Sans langue, Node.js prend celle de la machine. rust-ts utilise l'ordre commun au français et à l'anglais. Si ta machine est réglée sur une langue qui a son propre ordre, écris la langue.
+- Les langues sont celles des dates et des nombres : `fr-FR`, `fr-CA`, `en-US`, `en-GB`, `en-CA` et `sv-SE`. Le suédois place å, ä et ö après z. La langue peut être une variable : une langue inconnue est une `RangeError`.
+- Les options s'écrivent dans l'appel. `sensitivity: "base"` ignore les accents et les majuscules, `"accent"` ignore les majuscules. `numeric: true` place `B2` avant `B10`.
+- La table contient les lettres latines, grecques et cyrilliques, les accents, la ponctuation et les monnaies. Les autres caractères (chinois, arabe, emoji...) suivent l'ordre de leur code, qui peut différer de celui de Node.js.
+- La table ajoute environ 60 Ko au code Rust généré, seulement si le programme utilise `localeCompare`.
+
+Voir [dictionary.ts](examples/dictionary.ts).
 
 ### Copier un tableau, parcourir ses indices, chercher à une position
 

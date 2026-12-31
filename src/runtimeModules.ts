@@ -15,6 +15,7 @@ import { bigIntRuntime } from "./codegen/bigInts.js";
 import { viewRuntime } from "./codegen/rangeErrors.js";
 import { doubleRuntime } from "./codegen/doubleText.js";
 import { radixRuntime } from "./codegen/radix.js";
+import { textOrderRuntime } from "./codegen/textOrder.js";
 import { localesRuntime } from "./codegen/locales.js";
 import { numbersRuntime } from "./codegen/numberLocales.js";
 import { optionalRuntime } from "./codegen/optionalOutput.js";
@@ -71,6 +72,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "locale", about: "the languages of dates and numbers", code: (_, __, rust) => localesRuntime(rust) },
   { name: "numbers", about: "toFixed, toLocaleString and Intl.NumberFormat", code: (features, _, rust) => numbersRuntime(rust, features.has("bigint")) },
   { name: "radix", about: "toString(radix) of a number", code: (_, __, rust) => radixRuntime(rust) },
+  { name: "order", about: "localeCompare: the order of the dictionary", code: (_, __, rust) => textOrderRuntime(rust) },
   { name: "optional", about: "optional values printed as JavaScript prints them", code: (_, __, rust) => optionalRuntime(rust) },
   { name: "promise", about: "Promise.all, the promises run together on one task", code: (_, __, rust) => promiseRuntime(rust) },
   { name: "timers", about: "setTimeout and setInterval on Tokio tasks", code: (_, __, rust) => timersRuntime(rust) },
