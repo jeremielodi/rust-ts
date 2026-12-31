@@ -16,6 +16,7 @@ import { lowerOptionalChain } from "./optionalChain.js";
 import { expandPromises } from "./promiseExecutors.js";
 import { lowerBoolean } from "./booleanCalls.js";
 import { stringifyArguments } from "./jsonCalls.js";
+import { plainConstructor } from "./parameterProperties.js";
 import { isAssignedDefault, lowerAssignedDefault } from "./assignedDefaults.js";
 import { doWhile } from "./doWhile.js";
 import { lowerEntries, lowerTupleCast } from "./entryPairs.js";
@@ -133,6 +134,7 @@ function typeNode(n: O.TSType): TypeNode {
           n.typeName.left.left.name === "Express" ? "Express." + n.typeName.left.right.name + "." + n.typeName.right.name
         : undefined;
       if (!name) return unsupported(n.typeName);
+      if (name === "ReadonlyArray" && n.typeArguments?.params.length === 1) return { kind: "ArrayType", elem: typeNode(n.typeArguments.params[0]!), pos };
       // ReturnType<S["read"]>: an associated type (codegen/projections.ts).
       const member = name === "ReturnType" && n.typeArguments?.params.length === 1 ? n.typeArguments.params[0] : undefined;
       if (member?.type === "TSIndexedAccessType" && member.indexType.type === "TSLiteralType" && member.indexType.literal.type === "Literal" &&
@@ -142,6 +144,10 @@ function typeNode(n: O.TSType): TypeNode {
       if (sqlAliases.has(name) && !n.typeArguments) return { kind: "TypeRef", name: SQL_VALUE, args: [], pos };
       return { kind: "TypeRef", name, args: n.typeArguments?.params.map(typeNode) ?? [], pos };
     }
+    // readonly T[]: TypeScript checks that nothing writes to it.
+    case "TSTypeOperator":
+      if (n.operator !== "readonly") return unsupported(n);
+      return typeNode(n.typeAnnotation);
     case "TSArrayType": return { kind: "ArrayType", elem: typeNode(n.elementType), pos };
     case "TSTupleType":
       return { kind: "TupleType", pos, elems: n.elementTypes.map(t => {
@@ -865,7 +871,13 @@ class Lowering {
         prev = field;
       } else {
         if (!("kind" in m) || m.kind === "get" || m.kind === "set" || m.optional) return unsupported(m);
-        const fn = "params" in m ? m : m.value;
+        // constructor(private n: int): fields and assignments (parameterProperties.ts).
+        const plain = m.kind === "constructor" && m.type === "MethodDefinition" ? plainConstructor(m.value) : undefined;
+        for (const p of plain?.properties ?? []) {
+          if (fields.some(f => f.name === p.name)) throw new CompileError(`the field \`${p.name}\` is declared twice`, p.pos, "keep the parameter, and remove the field");
+          fields.push({ name: p.name, isPrivate: p.isPrivate, type: this.fieldType(p.type, false), optional: p.optional, init: undefined, comments: [], pos: p.pos });
+        }
+        const fn = plain ? plain.fn : "params" in m ? m : m.value;
         const isAsync = "async" in fn && fn.async;
         if (abstract && (isAsync || isPrivate || m.static))
           fail(m, "an abstract trait requires public synchronous instance methods");
@@ -896,6 +908,7 @@ class Lowering {
             fail(m, "a derived constructor must start with super() without arguments");
           body = { ...body, body: body.body.slice(1) };
         }
+        if (plain?.assignments.length && body) body = { ...body, body: [...plain.assignments, ...body.body] };
         // Calling an async generator creates a stream immediately. Only advancing it awaits.
         const method: MethodDecl = { name, ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && !generator && { async: true }), ...(generator && { generator: true }),
           body: body ? this.block(body, true) : undefined, comments, pos };

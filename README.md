@@ -1907,6 +1907,8 @@ console.log(price(12, undefined, 15)); // 0
 
 Les fonctions, méthodes et constructeurs acceptent des paramètres facultatifs et des valeurs par défaut. Un paramètre comme `discount?: int` devient un `Option<i32>`. Pour `count = 1`, la fonction calcule le défaut seulement si l’argument manque. Les défauts peuvent utiliser les paramètres précédents et sont évalués avant les contrats. Une valeur fournie comme `0` ou `false` reste inchangée.
 
+`constructor(private path: string, readonly size: int = 10) {}` déclare les champs et leur donne leur valeur, sans rien écrire dans le corps ([parameterProperties.ts](examples/parameterProperties.ts)). Un paramètre ou un champ peut être un `readonly T[]` ou un `ReadonlyArray<T>` : c'est TypeScript qui vérifie qu'on n'y écrit pas. `Number.isInteger(x)` teste un `double`.
+
 Le ternaire exige un booléen et évalue uniquement la branche choisie. Hors d'un bloc `try`, `throw new Error(message)` produit un `panic!` Rust et arrête le programme. Pour une erreur que l’appelant doit traiter, utilise `Result<T, E>` ou `try/catch`. Voir [defaults.ts](examples/defaults.ts).
 
 ### Valeurs optionnelles

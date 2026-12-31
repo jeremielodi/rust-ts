@@ -3,12 +3,14 @@
 //   const day: double = 24 * 3600;   → let day: f64 = 24.0 * 3600.0;
 //   Number.isNaN(x), isNaN(x)        → x.is_nan()
 //   Number.isFinite(x), isFinite(x)  → x.is_finite()
+//   Number.isInteger(x)              → f64::fract(x) == 0.0
 // A literal takes the type of the number beside it, so a product of literals does too:
 // Rust gives unsuffixed literals the type that the context asks for.
 import type { CallExpr, Expr, Literal } from "../ast.js";
 import { fail, type Ctx, type FnSig } from "./context.js";
-import { ATOM, inferType, wrap } from "./expr.js";
-import { BOOL, isFloat, isInt, isKnown } from "./types.js";
+import { ATOM, emitOwned, inferType, wrap } from "./expr.js";
+import { BOOL, F64, isFloat, isInt, isKnown } from "./types.js";
+import { blockCalls } from "./argumentOrder.js";
 
 const ARITHMETIC: Record<string, number> = { "*": 12, "/": 12, "%": 12, "+": 11, "-": 11 };
 
@@ -56,7 +58,7 @@ function numberTest(e: CallExpr, ctx: Ctx): string | undefined {
   const c = e.callee;
   if (c.kind === "Identifier") return TESTS.has(c.name) && ctx.unbound(c.name) && !ctx.fns.has(c.name) ? c.name : undefined;
   if (c.kind !== "MemberExpr" || c.object.kind !== "Identifier" || c.object.name !== "Number" || !ctx.unbound("Number")) return undefined;
-  return TESTS.has(c.property) ? c.property : undefined;
+  return TESTS.has(c.property) || c.property === "isInteger" ? c.property : undefined;
 }
 
 export function numberTestSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
@@ -69,7 +71,13 @@ export function emitNumberTest(e: CallExpr, ctx: Ctx): string | undefined {
   const [value] = e.args;
   if (!value || e.args.length !== 1) fail(`${name} expects one number`, e.pos);
   const t = inferType(value, ctx);
+  if (name === "isInteger" && isInt(t)) fail("an int is always an integer: isInteger tests a double", value.pos, "remove the test");
   if (isInt(t)) fail(`an int is never NaN nor infinite: ${name} tests a double`, value.pos, "for a date: Number.isNaN(d.getTime())");
   if (isKnown(t) && !isFloat(t)) fail(`${name} tests a number`, value.pos);
+  // The fraction of NaN and of an infinity is NaN.
+  if (name === "isInteger") {
+    blockCalls.add(e);
+    return `f64::fract(${emitOwned(value, ctx, F64)}) == 0.0`;
+  }
   return `${wrap(value, ctx, ATOM)}.${TESTS.get(name)}()`;
 }

@@ -1180,7 +1180,7 @@ Output:
 
 *Node.js: same output.*
 
-Fields, `private`, static methods and async methods are supported. Declare the fields and assign them in the constructor: the short form `constructor(private value: int)` is refused, and so are static fields and `get` / `set` accessors. A concrete class cannot extend another concrete class: use an interface, or an [abstract class without state](#default-methods).
+Fields, `private`, static methods and async methods are supported. The short form `constructor(private value: int)` declares the field and assigns it. See [parameterProperties.ts](examples/parameterProperties.ts). Static fields and `get` / `set` accessors are refused. A concrete class cannot extend another concrete class: use an interface, or an [abstract class without state](#default-methods).
 
 ### Interfaces of methods
 
@@ -3957,7 +3957,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 
 | Area | Missing |
 |---|---|
-| Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, top-level `await`, `null`, `any`, unions of literals (`"a" \| "b"`) |
+| Language | inheritance between concrete classes, `super.method()`, static fields, accessors, top-level `await`, `null`, `any`, unions of literals (`"a" \| "b"`) |
 | Arrays and strings | `normalize` |
 | Node.js | writing files with `node:fs/promises`, streams, `fetch` options, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
