@@ -61,7 +61,7 @@ native("throw terminates a path and keeps braces in the error message", () => {
 });
 
 it.each([
-  ["const bad = 1 ? 2 : 3;", /boolean/],
+  ["const bad = [1] ? 2 : 3;", /always true/],
   ["const bad = true ? 1 : false;", /ternary branch/],
   ["throw 'bad';", /new Error/],
   ["throw new Error(2);", /Error message/],

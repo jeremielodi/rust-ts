@@ -26,7 +26,7 @@ it("lowers stable counters to ranges", () => {
 it.each([
   ["break;", /loop/],
   ["continue;", /loop/],
-  ["while (1) break;", /boolean/],
+  ["while ([1]) break;", /always true/],
   ["const xs = [1]; xs[0]++;", /constant/],
   ['let name = "hello"; name++;', /numeric/],
   ["const xs = [1]; console.log(xs[true]);", /integer/],

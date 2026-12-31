@@ -9,6 +9,7 @@
 import type { Comment, Expr, Identifier, MemberExpr, ObjectExpr, ObjectSpread, ObjectSpreadExpr } from "../ast.js";
 import { applyComments } from "./comments.js";
 import { fail, rustName, type Ctx, type FieldInfo, type TypeInfo } from "./context.js";
+import { emitCondition, isTruthyCondition } from "./truthiness.js";
 import { emitExpr, emitFieldValue, emitOwned, inferType, rustStringLiteral, spreadCopy } from "./expr.js";
 import { noneTest } from "./optional.js";
 import { restType } from "./restStructs.js";
@@ -84,7 +85,7 @@ function guarded(test: Expr, ctx: Ctx): Expr | undefined {
 function checkCondition(test: Expr, ctx: Ctx): void {
   const t = inferType(test, ctx);
   if (t.name === "Option") fail("the condition of a spread must be a boolean", test.pos, "test the value: x !== undefined && { ... }");
-  if (isKnown(t) && t.name !== BOOL.name) fail("the condition of a spread must be a boolean", test.pos, "x > 0 && { ... }");
+  if (isKnown(t) && t.name !== BOOL.name && !isTruthyCondition(test, ctx)) fail("the condition of a spread must be a boolean", test.pos, "x > 0 && { ... }");
 }
 
 /** The interface whose fields a spread value gives. */
@@ -274,7 +275,7 @@ function buildStruct(e: ObjectSpreadExpr, info: TypeInfo, ctx: Ctx): string {
     checkCondition(cond.test, ctx);
     const names = [...new Set([...cond.then.fields, ...(cond.else?.fields ?? [])].map(f => f.name))];
     const guard = guarded(cond.test, ctx);
-    let test = emitExpr(cond.test, ctx, BOOL);
+    let test = emitCondition(cond.test, ctx);
     if (names.length > 1 && !isPure(cond.test)) {
       hoist();
       const temp = ctx.freshName("condition");
@@ -404,7 +405,7 @@ function jsonParts(e: ObjectSpreadExpr, ctx: Ctx, json: (e: Expr) => string): { 
       ctx.popScope();
       lines.push(`if let Some(${bound}) = &${code} {`, ...then.map(indent));
     } else {
-      lines.push(`if ${emitExpr(cond.test, ctx, BOOL)} {`, ...branch(cond.then.fields).map(indent));
+      lines.push(`if ${emitCondition(cond.test, ctx)} {`, ...branch(cond.then.fields).map(indent));
     }
     if (cond.else?.fields.length) lines.push("} else {", ...branch(cond.else.fields).map(indent));
     lines.push("}");

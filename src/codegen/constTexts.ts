@@ -11,6 +11,7 @@ import type { BinaryExpr, CallExpr, Expr, FnDecl, LetDecl } from "../ast.js";
 import { checkConstValue } from "./constFunctions.js";
 import { fail, forEachExpr, type Ctx, type FnSig } from "./context.js";
 import { emitExpr, emitOwned, inferType, rustStringLiteral } from "./expr.js";
+import { emitCondition } from "./truthiness.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { isCopy, isString, renderType, resolveType } from "./types.js";
 
@@ -25,7 +26,7 @@ export function lendConstTexts(sig: FnSig): void {
 export function constText(e: Expr, ctx: Ctx): string | undefined {
   if (!ctx.inConst || !isString(inferType(e, ctx))) return undefined;
   if (e.kind === "Literal") return rustStringLiteral(String(e.value));
-  if (e.kind === "ConditionalExpr") return `if ${emitExpr(e.test, ctx)} { ${constText(e.then, ctx)} } else { ${constText(e.else, ctx)} }`;
+  if (e.kind === "ConditionalExpr") return `if ${emitCondition(e.test, ctx)} { ${constText(e.then, ctx)} } else { ${constText(e.else, ctx)} }`;
   return emitExpr(e, ctx);
 }
 

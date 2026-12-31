@@ -169,7 +169,7 @@ describe("clear errors", () => {
     ["value in a void function", "function f(): void { return 1; }", "returns nothing"],
     ["unknown type", "function f(): integer { return 1; }", "unknown type `integer`", "use `int`"],
     ["main with statements outside", 'console.log("a"); function main() {}', "outside a function"],
-    ["non-boolean condition", "function main() { let x: int = 1; if (x) { } }", "the condition must be a boolean", "if (x != 0)"],
+    ["array as a condition", "function main() { let x: int[] = [1]; if (x) { } }", "an array is always true in a condition", "test its length"],
     ["field never initialized", "class C { n: int; }", "`n` is never initialized"],
     ["unknown field", "class C { n: int = 0; f(): int { return this.m; } }", "has no field `m`"],
     ["unknown method", "class C { } function main() { let c = new C(); c.foo(); }", "has no method `foo`"],

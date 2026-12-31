@@ -14,6 +14,7 @@ import { SourceComments } from "./sourceComments.js";
 import { syntaxError } from "./oxcDiagnostics.js";
 import { lowerOptionalChain } from "./optionalChain.js";
 import { expandPromises } from "./promiseExecutors.js";
+import { lowerBoolean } from "./booleanCalls.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
 import { expandNamespaceImports, namespaceMember, referencedNames } from "./namespaceImports.js";
@@ -1238,8 +1239,9 @@ class Lowering {
         const last = args.at(-1);
         if (last?.kind === "ArrowExpr") last.after = this.comments.take(n.end - 1);
         // Promise.all([f(), g()]): the calls are awaited together (promises.ts).
-        return lowerPromiseAll({ kind: "CallExpr", callee, args, pos,
+        const call = lowerPromiseAll({ kind: "CallExpr", callee, args, pos,
           ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }), ...(n.optional && { optional: true }) });
+        return call.kind === "CallExpr" ? lowerBoolean(call, property, this.source) : call;
       }
       // u?.address?.city: the value of each `?.` is tested once (optionalChain.ts).
       case "ChainExpression": return lowerOptionalChain(this.expr(n.expression));

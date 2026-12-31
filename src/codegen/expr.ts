@@ -94,7 +94,8 @@ import { emitSocketCall, socketSig } from "./socketIO.js";
 import { asyncStoreSig, emitAsyncStore } from "./asyncLocal.js";
 import { emitNumberParse, numberParseSig } from "./numberParse.js";
 import { isRecord, emitDelete, emitIn, emitKeyCount, emitObjectCall, emitRecordLiteral, emitRecordRead, emitRecordWrite, objectSig, recordReadType } from "./records.js";
-import { emitCondition, emitTagGuard, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, truthyTernary } from "./truthiness.js";
+import { asCondition, logicalCode } from "./plainTruth.js";
+import { emitCondition, emitTagGuard, emitNegatedCondition, isTruthyCondition, narrowedChain, narrowedType, receiver, truthyTernary } from "./truthiness.js";
 import { awaitMethod, callsMethod } from "./asyncMethods.js";
 import { emitSharedCall, emitSharedNew, emitSharedValue, isSharedNew, isSharedType, isSharedValue, sharedMemberType, sharedMethodSig, sharedNewType, sharedPrintError } from "./shared.js";
 import { channelSig, emitChannel, emitSyncCall, emitSyncNew, isChannelCall, isSyncNew, isSyncType, syncConsumes, syncMethodSig, syncNewType, syncPrintError } from "./sync.js";
@@ -180,6 +181,8 @@ function precOf(e: Expr, ctx: Ctx): number {
 
 export function wrap(e: Expr, ctx: Ctx, minPrec: number, expected?: Ty): string {
   const code = emitExpr(e, ctx, expected);
+  // `!n` of a number reads as `n == 0`.
+  if (e.kind === "UnaryExpr" && e.op === "!" && minPrec > 6 && receiver(code) !== code) return `(${code})`;
   return precOf(e, ctx) < minPrec ? `(${code})` : code;
 }
 
@@ -835,6 +838,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (e.op === "!" && isKnown(t) && t.name !== "bool") {
         fail(`\`!\` applies to a boolean, not to \`${renderType(t)}\``, e.pos, "compare explicitly, e.g. `x == 0`");
       }
+      if (e.op === "!") return "!" + asCondition(e.operand, () => wrap(e.operand, ctx, UNARY, expected));
       return `${e.op}${wrap(e.operand, ctx, UNARY, expected)}`;
     }
     case "AssignExpr":
@@ -1057,6 +1061,10 @@ function emitCoalesce(left: Expr, right: Expr, ctx: Ctx): string {
 }
 
 function emitBinary(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): string {
+  return e.op === "&&" || e.op === "||" ? logicalCode(e, () => emitBinaryCode(e, ctx, expected)) : emitBinaryCode(e, ctx, expected);
+}
+
+function emitBinaryCode(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: Ty): string {
   if (e.right.kind === "Identifier" && e.right.name === "None" && inferType(e.left, ctx).name === "RustTsOutcome")
     return (e.op === "!==" ? "!" : "") + wrap(e.left, ctx, ATOM) + ".done";
   const enums = ctx.inConst ? constEnumTest(e, ctx) : undefined;

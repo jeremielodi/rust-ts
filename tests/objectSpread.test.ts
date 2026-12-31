@@ -91,7 +91,6 @@ describe("object spread: the refused uses", () => {
   it.each([
     ["interface A {\n  x: int;\n}\nconst n = 3;\nconst a: A = { ...n };\n", /a spread needs a value of an interface of fields/],
     ["interface A {\n  x: int;\n}\ninterface B {\n  x: int;\n  y: int;\n}\nfunction f(b: B): A {\n  return { ...b };\n}\n", /`y` of `B` is not a field of `A`/],
-    ["interface A {\n  x: int;\n  y?: int;\n}\nfunction f(a: A, n: int): A {\n  return { ...a, ...(n && { y: n }) };\n}\n", /the condition of a spread must be a boolean/],
     ["interface A {\n  x: int;\n  y?: int;\n}\nfunction f(a: A, n: int | undefined): A {\n  return { ...a, ...(n && { y: n }) };\n}\n", /the condition of a spread must be a boolean[\s\S]*/],
     ["interface A {\n  x: int;\n  y: int;\n}\nfunction f(ok: boolean): A {\n  return { x: 1, ...(ok && { y: 2 }) };\n}\n", /missing required field: A.y/],
     ["interface A {\n  x: int;\n}\nfunction f(a: A): void {\n  const b = { ...a, y: 1 };\n}\n", /an object literal with a spread needs an interface of fields/],

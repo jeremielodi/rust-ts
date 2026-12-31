@@ -6,7 +6,7 @@
 //   if (name) { ... }        → if let Some(name) = name.as_deref().filter(|&name| !name.is_empty()) { ... }
 //   if (!user) { return; }   → let Some(user) = user else { return; };
 //   n && n > 2               → n.is_some_and(|n| n != 0 && n > 2)
-// A value that is not optional keeps the rule of rust-ts: a condition is a boolean.
+// The values that are not optional are in plainTruth.ts.
 
 import type { BinaryExpr, Expr, IfStmt, Stmt } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx, type VarInfo } from "./context.js";
@@ -14,6 +14,7 @@ import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
 import { binding, movesCallback, narrowed, noneTest, presentValue, writes, type OptionNarrowing } from "./optional.js";
 import { openFields } from "./narrowing.js";
 import { isBigInt, isCopy, isFloat, isInt, isKnown, isString, renderType, type Ty } from "./types.js";
+import { asCondition, emitValueTest, isTestedValue, requireBoolean } from "./plainTruth.js";
 import { changesValue, writableBinding } from "./optionalWrites.js";
 
 /** The value type of an optional operand. */
@@ -25,11 +26,11 @@ function optionInner(e: Expr, ctx: Ctx): Ty | undefined {
 const isLogical = (e: Expr): e is BinaryExpr => e.kind === "BinaryExpr" && (e.op === "&&" || e.op === "||");
 const isNot = (e: Expr): e is Expr & { kind: "UnaryExpr" } => e.kind === "UnaryExpr" && e.op === "!";
 
-/** The condition tests an optional value, directly or through `!`, `&&` and `||`. */
+/** The condition tests a value that is not a boolean, directly or through `!`, `&&` and `||`. */
 export function isTruthyCondition(e: Expr, ctx: Ctx): boolean {
   if (isNot(e)) return isTruthyCondition(e.operand, ctx);
   if (isLogical(e)) return isTruthyCondition(e.left, ctx) || isTruthyCondition(e.right, ctx);
-  return !!optionInner(e, ctx);
+  return !!optionInner(e, ctx) || isTestedValue(inferType(e, ctx), ctx);
 }
 
 /** `a && b && c` → [a, b, c]. */
@@ -69,6 +70,7 @@ function optionTest(e: Expr, inner: Ty, ctx: Ctx, negated: boolean): string {
 export function emitTagGuard(e: Expr, ctx: Ctx): string {
   // The comparison of the tag is already consumed. Check the remaining operand
   // as a condition in the scope where its payload fields are available.
+  requireBoolean(e, "&&", ctx);
   const t = inferType(e, ctx);
   if (isKnown(t) && t.name !== "bool" && !isTruthyCondition(e, ctx))
     fail("the condition after a tag comparison must be a boolean", e.pos);
@@ -80,20 +82,21 @@ export function emitTagGuard(e: Expr, ctx: Ctx): string {
  * over such tests, or a boolean.
  */
 export function emitCondition(e: Expr, ctx: Ctx): string {
-  return isTruthyCondition(e, ctx) ? condition(e, ctx, false) : emitExpr(e, ctx);
+  return asCondition(e, () => isTruthyCondition(e, ctx) ? condition(e, ctx, false) : emitExpr(e, ctx));
 }
 
 /** `!x` where x is optional, or a negation over such tests. */
 export function emitNegatedCondition(e: Expr, ctx: Ctx): string | undefined {
-  return isNot(e) && isTruthyCondition(e.operand, ctx) ? condition(e.operand, ctx, true) : undefined;
+  return isNot(e) && isTruthyCondition(e.operand, ctx) ? asCondition(e.operand, () => condition(e.operand, ctx, true)) : undefined;
 }
 
 function condition(e: Expr, ctx: Ctx, negated: boolean): string {
   const inner = optionInner(e, ctx);
   if (inner) return optionTest(e, inner, ctx, negated);
-  if (isNot(e)) return condition(e.operand, ctx, !negated);
+  if (isNot(e)) return asCondition(e.operand, () => condition(e.operand, ctx, !negated));
   if (isLogical(e)) return negated ? `!(${logical(e, ctx)})` : logical(e, ctx);
   const t = inferType(e, ctx);
+  if (isTestedValue(t, ctx)) return emitValueTest(e, t, negated, ctx);
   if (isKnown(t) && t.name !== "bool")
     fail(`the condition must be a boolean, not \`${renderType(t)}\``, e.pos, "compare explicitly, e.g. `if (x != 0)`");
   return negated ? `!${wrap(e, ctx, UNARY)}` : emitExpr(e, ctx);
@@ -101,6 +104,7 @@ function condition(e: Expr, ctx: Ctx, negated: boolean): string {
 
 /** An operand of `&&` / `||`: `a || b` is parenthesized under `&&`. */
 function operand(e: Expr, op: string, ctx: Ctx): string {
+  if (!isLogical(e)) requireBoolean(e, op, ctx);
   if (!isTruthyCondition(e, ctx)) {
     const t = inferType(e, ctx);
     if (isKnown(t) && t.name !== "bool") fail(`\`${op}\` applies to booleans`, e.pos, "compare explicitly, e.g. `x != 0`");

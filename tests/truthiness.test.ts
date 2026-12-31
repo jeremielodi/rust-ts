@@ -85,13 +85,11 @@ describe("truthiness: conditions on optional values", () => {
     expect(rust).toContain('if let Some(s) = s.as_deref().filter(|&s| !s.is_empty()) { s.to_owned() } else { String::from("anonymous") }');
   });
 
-  it("keeps the boolean rule for values that are not optional", () => {
-    expect(() => compile("function f(n: int): int {\n  if (n) {\n    return 1;\n  }\n  return 0;\n}\n\nconsole.log(f(1));\n"))
-      .toThrow("the condition must be a boolean, not `i32`");
-    expect(() => compile("function f(n: int, s: string | undefined): boolean {\n  if (s && n) {\n    return true;\n  }\n  return false;\n}\n\nconsole.log(f(1, undefined));\n"))
-      .toThrow("`&&` applies to booleans");
-    expect(() => compile("function f(s: string): string {\n  return s ? s : \"x\";\n}\n\nconsole.log(f(\"a\"));\n"))
-      .toThrow("a ternary condition must be boolean");
+  it("tests values that are not optional too", () => {
+    expect(compile("function f(n: int): int {\n  if (n) {\n    return 1;\n  }\n  return 0;\n}\n\nconsole.log(f(1));\n")).toContain("if n != 0 {");
+    expect(compile("function f(n: int, s: string | undefined): boolean {\n  if (s && n) {\n    return true;\n  }\n  return false;\n}\n\nconsole.log(f(1, undefined));\n"))
+      .toContain("s.as_deref().is_some_and(|s| !s.is_empty()) && n != 0");
+    expect(compile("function f(s: string): string {\n  return s ? s : \"x\";\n}\n\nconsole.log(f(\"a\"));\n")).toContain("if !s.is_empty()");
   });
 });
 

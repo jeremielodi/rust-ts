@@ -15,6 +15,7 @@
 import type { CallExpr, ClassDecl, Expr, LetDecl, Program, Stmt, TypeNode, TypeParam } from "../ast.js";
 import { fail, rustName, type Ctx, type MethodInfo, type VarInfo } from "./context.js";
 import { emitExpr, emitSlice, inferType, wrap, ATOM } from "./expr.js";
+import { emitCondition } from "./truthiness.js";
 import { isNone, noneTest } from "./optional.js";
 import { isCopy, renderType, type Ty } from "./types.js";
 
@@ -273,7 +274,7 @@ export function emitLentReturn(e: Expr, ctx: Ctx): string | undefined {
   if (!lends) return undefined;
   const some = (code: string) => lends.optional ? `Some(${code})` : code;
   if (e.kind === "ConditionalExpr")
-    return `if ${emitExpr(e.test, ctx)} { ${emitLentReturn(e.then, ctx)} } else { ${emitLentReturn(e.else, ctx)} }`;
+    return `if ${emitCondition(e.test, ctx)} { ${emitLentReturn(e.then, ctx)} } else { ${emitLentReturn(e.else, ctx)} }`;
   if (isNone(e, ctx)) return "None";
   if (e.kind === "CallExpr") {
     const inner = lendingCall(e, ctx);

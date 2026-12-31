@@ -12,6 +12,7 @@ import { isNonNull } from "../nonNull.js";
 import { emitSearchRef } from "./storedFunctions.js";
 import type { Ctx, FnSig, MethodInfo, TypeInfo } from "./context.js";
 import { ATOM, emitCall, emitExpr, inferType, rustStringLiteral, wrap } from "./expr.js";
+import { emitCondition } from "./truthiness.js";
 import { forEachNode } from "./lending.js";
 import { fieldType } from "./generics.js";
 import { methodOf, writableResult } from "./mutableReturns.js";
@@ -102,7 +103,7 @@ export function lentValues(body: Stmt, params: string[], sig: FnSig, ctx: Ctx, c
 /** `return ok ? this.a : this.b;` in a function that lends. */
 export function emitLentValue(value: Expr, values: Set<Expr>, ctx: Ctx): string | undefined {
   if (value.kind === "ConditionalExpr" && leaves(value).every(v => values.has(v)))
-    return `if ${emitExpr(value.test, ctx)} { ${emitLentValue(value.then, values, ctx)} } else { ${emitLentValue(value.else, values, ctx)} }`;
+    return `if ${emitCondition(value.test, ctx)} { ${emitLentValue(value.then, values, ctx)} } else { ${emitLentValue(value.else, values, ctx)} }`;
   if (!values.has(value)) return undefined;
   if (value.kind === "CallExpr") return emitCall(value, ctx);
   const search = assertedFind(value);
