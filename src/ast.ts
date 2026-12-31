@@ -593,6 +593,8 @@ export interface InterfaceDecl extends Commented {
   expressRequest?: boolean;
   /** The layers of app.use create it empty: it derives Default (expressLayers.ts). */
   requestDefault?: boolean;
+  /** `interface HttpError extends Error { ... }`: fields of errors (codegen/errorFields.ts). */
+  error?: boolean;
 }
 
 export interface ClassDecl extends Commented {

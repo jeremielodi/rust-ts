@@ -33,7 +33,11 @@ export function collectErrorHandlers(app: ExpressApp, program: Program, stmts: S
     if (!fn || fn.params.length !== 4) continue;
     if (call.pos < app.decl.pos || call.awaited || fn.async || (fn.kind === "FnDecl" && fn.typeParams?.length))
       fail("register synchronous error middleware after creating the application", call.pos);
-    const expected = ["Error", "express:Request", "express:Response", "express:NextFunction"];
+    // (err: HttpError, ...): an interface that extends Error, declared here or imported (errorFields.ts).
+    const first = fn.params[0]!.type;
+    const fields = first?.kind === "TypeRef" && (program.body.some(d => d.kind === "InterfaceDecl" && d.error && d.name === first.name) ||
+      program.imports?.some(imp => imp.bindings.some(b => b.local === first.name)));
+    const expected = [fields ? first.name : "Error", "express:Request", "express:Response", "express:NextFunction"];
     fn.params.forEach((p, i) => {
       if (p.pattern || p.defaultValue || p.optional || p.rest || (p.type &&
           (p.type.kind !== "TypeRef" || p.type.name !== expected[i])))
@@ -52,7 +56,8 @@ export function collectErrorHandlers(app: ExpressApp, program: Program, stmts: S
 }
 
 function thrown(arg: Expr, pos: number): ThrowStmt {
-  if (arg.kind === "Identifier") return { kind: "ThrowStmt", name: "", rethrow: true, message: arg, pos };
+  // next(fail(404, "no order")), next(e as Error): the error that the expression gives.
+  if (arg.kind === "Identifier" || arg.kind === "CallExpr" || arg.kind === "CastExpr") return { kind: "ThrowStmt", name: "", rethrow: true, message: arg, pos };
   if (arg.kind !== "NewExpr" || !ERROR_TYPES.has(arg.className) || arg.args.length > 1 || arg.typeArgs)
     fail("next(error) expects an Error variable or new Error(message)", pos);
   return { kind: "ThrowStmt", name: arg.className, pos,

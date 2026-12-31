@@ -81,3 +81,22 @@ export function inferArrowResults(program: Program, ctx: Ctx): void {
 function annotate(fn: FnDecl): never {
   return fail(`write the type of the result of \`${fn.name}\``, fn.pos, `const ${fn.name} = (...): Type => ...;`);
 }
+
+/**
+ * `const fail = (status: int, message: string): HttpError => ...;` in the file of a server: the
+ * routes that call it run on several threads. It becomes a function before the Express modules
+ * read the constants of the file as shared state.
+ */
+export function liftServerArrows(program: Program): void {
+  const called = new Set<string>();
+  const walk = (n: unknown, nested: boolean): void => {
+    if (!n || typeof n !== "object") return;
+    if (Array.isArray(n)) return n.forEach(x => walk(x, nested));
+    const x = n as { kind?: string; callee?: { kind?: string; name?: string } };
+    if (nested && x.kind === "CallExpr" && x.callee?.kind === "Identifier") called.add(x.callee.name!);
+    const inside = nested || x.kind === "ArrowExpr" || x.kind === "FnDecl" || x.kind === "ClassDecl";
+    Object.values(n).forEach(value => walk(value, inside));
+  };
+  walk(program.body, false);
+  program.body.forEach((s, i) => { if (isArrow(s) && called.has(s.name)) program.body[i] = toFunction(s); });
+}

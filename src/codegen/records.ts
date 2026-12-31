@@ -13,7 +13,8 @@ import type { AssignExpr, BinaryExpr, CallExpr, Expr, ObjectExpr } from "../ast.
 import { fail, rustName, type Ctx, type FieldInfo, type FnSig } from "./context.js";
 import { ATOM, emitExpr, emitOwned, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { regexText } from "./regex.js";
-import { RECORD, STRING, UNIT, isCopy, isKnown, isString, renderType, ty, type Ty } from "./types.js";
+import { emitErrorAssign } from "./errorFields.js";
+import { ERROR, RECORD, STRING, UNIT, isCopy, isKnown, isString, renderType, ty, type Ty } from "./types.js";
 
 export const isRecord = (t: Ty): boolean => t.name === RECORD;
 const valueOf = (t: Ty): Ty => t.args[0] ?? ty("_");
@@ -158,6 +159,8 @@ export function assignedTarget(e: CallExpr, ctx: Ctx): { target: Expr; sources: 
 export function emitObjectCall(e: CallExpr, ctx: Ctx): string | undefined {
   const name = objectFunction(e, ctx);
   if (!name) return undefined;
+  // Object.assign(new Error(message), { status }): errorFields.ts.
+  if (name === "assign" && e.args[0]?.kind === "NewExpr" && inferType(e.args[0], ctx).name === ERROR.name) return emitErrorAssign(e, ctx);
   if (name === "assign") return emitAssignCall(e, ctx);
   const arg = e.args[0]!;
   const t = inferType(arg, ctx);

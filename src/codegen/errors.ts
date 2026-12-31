@@ -186,9 +186,10 @@ function raise(error: string, node: object, ctx: Ctx): string {
   if (to === "return") return `return Err(${error});`;
   if (to === "try") {
     const t = tryLabel(node, ctx);
-    return `break '${t.label} ${t.plain ? error : `Err(${error})`};`;
+    // A block after `break 'label` is easy to misread (a lint of rustc).
+    return `break '${t.label} ${!t.plain ? `Err(${error})` : error.startsWith("{") ? `(${error})` : error};`;
   }
-  return `${error}.uncaught();`;
+  return `${error.startsWith("{") ? `(${error})` : error}.uncaught();`;
 }
 
 /** A call to a function that returns a Result: its error goes on, or ends the program when nothing catches it. */
@@ -218,7 +219,7 @@ export function generatorStep(code: string, node: object, t: Ty, ctx: Ctx): stri
 export function emitThrow(s: ThrowStmt, ctx: Ctx): string {
   if (s.rethrow) {
     if (inferType(s.message, ctx).name !== ERROR.name) fail("throw a caught error or new Error(message)", s.pos);
-    return raise(emitExpr(s.message, ctx), s, ctx);
+    return raise(s.message.kind === "Identifier" ? emitOwned(s.message, ctx, ERROR) : emitExpr(s.message, ctx), s, ctx);
   }
   if (!catches(s, ctx)) return emitPanic(s.message, ctx) + ";";
   checkFieldValue(s.message, STRING, "Error message", ctx);

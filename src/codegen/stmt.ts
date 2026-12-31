@@ -49,6 +49,7 @@ import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type Pa
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { usesBigInt } from "./bigInts.js";
 import { boxedArrowType, emitStoredLet, holdsStored, keptArrow, returnedArrow, sentFunctions } from "./storedFunctions.js";
+import { addErrorFields, errorInterfaceLine } from "./errorFields.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, asStored, containsTrait, holdsFunction, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { constTextHeader, emitConstLet, lendConstTexts } from "./constTexts.js";
 import { explicitDerives, fieldAttributes } from "./derives.js";
@@ -304,6 +305,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
       ctx.types.set(s.name, {
         name: s.name, isClass: s.kind === "ClassDecl", isTrait, layout: s.layout, derive: s.derive,
         abstractBase: s.kind === "InterfaceDecl" && s.abstractBase,
+        ...(s.kind === "InterfaceDecl" && s.error && { nativeType: ERROR }),
         typeParams: s.typeParams,
         standard: s.kind === "ClassDecl" ? standardTraits(s) : undefined,
         traits: new Set(s.kind === "ClassDecl" ? s.implements.map(t => t.name) : []),
@@ -407,6 +409,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
         fty = asStored(fty);
         info.fields.set(f.name, { ty: f.optional ? ty("Option", fty) : fty, optional: f.optional });
       }
+      if (s.kind === "InterfaceDecl" && s.error) addErrorFields(info, s.pos, ctx);
       if (s.kind === "ClassDecl" && (s.ctor || s.typeParams || computesFields(s))) {
         info.ctor = sigOf(s.ctor?.params ?? [], undefined);
         info.ctor.ret = ty(s.name, ...(s.typeParams ?? []).map(p => ty(p.name)));
@@ -2415,8 +2418,14 @@ function emitStruct(
 
 function emitInterface(s: InterfaceDecl, ctx: Ctx, comments?: Comment[]): string[] {
   const out = new Out();
-  out.comments(comments, { doc: true });
+  out.comments(comments, { doc: !s.error });
   const info = ctx.types.get(s.name);
+  if (s.error) {
+    for (const f of s.fields) out.comments(f.comments);
+    out.comments(s.endComments);
+    out.line(errorInterfaceLine(info!));
+    return out.lines;
+  }
   if (info?.isTrait) {
     enterGenerics(s.typeParams, ctx);
     const params = s.typeParams?.filter(p => !p.associated);

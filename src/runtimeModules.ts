@@ -40,6 +40,7 @@ import { iterationRuntime } from "./codegen/iterables.js";
 import { streamRuntime } from "./codegen/asyncStreams.js";
 import { socketPgRuntime } from "./codegen/socketPostgres.js";
 import { errorRuntime, usesErrors } from "./codegen/errors.js";
+import { errorFieldsOf, withErrorFields, withPgErrorFields } from "./codegen/errorFields.js";
 
 export interface RuntimeFile {
   /** Module name: `express` for `rust_ts/express.rs`. */
@@ -56,7 +57,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "hash", about: "node:crypto createHash", code: f => f.has("sha2") ? hashRuntime : undefined },
   { name: "socket_pg", about: "Socket.IO broadcasts over PostgreSQL", code: f => f.has("socketPg") ? socketPgRuntime : undefined },
   { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsRegExp::parse\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws") || features.has("jwt") || features.has("bcrypt")
-    || features.has("sha2") ? errorRuntime(features.has("json"), features.has("fs")) : undefined },
+    || features.has("sha2") ? withErrorFields(errorRuntime(features.has("json"), features.has("fs")), errorFieldsOf(rust)) : undefined },
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? expressRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
   { name: "uri", about: "encodeURIComponent", code: (_, __, rust) => uriRuntime(rust) },
@@ -76,7 +77,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "number", about: "Number(), parseFloat and Number.parseInt as in JavaScript", code: (_, __, rust) => numberParseRuntime(rust) },
   { name: "env", about: "process.env and the .env files of dotenv", code: (_, __, rust) => envRuntime(rust) },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: (features, _, rust) =>
-    features.has("postgres") ? pgRuntime + pgExtraRuntime(rust) + sqlValuesRuntime(rust) : undefined },
+    features.has("postgres") ? withPgErrorFields(pgRuntime, errorFieldsOf(rust)) + pgExtraRuntime(rust) + sqlValuesRuntime(rust) : undefined },
   { name: "ws", about: "ws WebSocket servers on Axum (handshake, clients, events)", code: features => features.has("ws") ? wsRuntime : undefined },
   { name: "iteration", about: "loops that close their iterator when they stop early", code: (_, __, rust) => iterationRuntime(rust) },
   { name: "stream", about: "async generators: lazy streams of values, as in JavaScript", code: (_, __, rust) => streamRuntime(rust) },

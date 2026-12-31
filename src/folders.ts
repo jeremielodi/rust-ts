@@ -18,6 +18,7 @@ import { parse } from "./parser.js";
 import { foreignFile, overwriteMessage } from "./outputFiles.js";
 import { readTwin, twinSignatures } from "./rustTwins.js";
 import type { RuntimeFile } from "./runtimeModules.js";
+import { separateRuntimes } from "./runtimeVariants.js";
 
 export interface FolderTools {
   build(rs: string, exe: string, rust: string, native: boolean, dev: boolean, features: Features, files: RuntimeFile[]): void;
@@ -222,6 +223,8 @@ export function compileFolder(options: FolderOptions, tools: FolderTools): void 
       program.features = new Set([...program.features, "serde"]);
     }
   }
+
+  separateRuntimes(compiled);
 
   const foreign = foreignFile(compiled.flatMap(p => [p.rs, ...p.files.map(f => join(dirname(p.rs), ...f.path.split("/")))]));
   if (foreign) throw new Error(overwriteMessage(shown(foreign)));

@@ -2070,6 +2070,27 @@ try {
 
 Dans le `catch`, `(e as Error).message`, `e.name`, `String(e)` (`"RangeError: ..."`), `` `${e}` `` et `e instanceof Error` (ou `TypeError`...) donnent les mêmes valeurs que sous Node.js. `throw e` relance l'erreur vers le `try` englobant. `console.log(e)` est refusé, car Node.js y ajoute la pile d'appels : affiche `String(e)`.
 
+Une erreur peut porter des champs, comme `status` et `code` dans un serveur. Une interface `extends Error` les déclare, tous optionnels, car un `catch` peut recevoir n'importe quelle erreur :
+
+```ts
+interface HttpError extends Error {
+  status?: int;
+  code?: string;
+}
+
+const fail = (status: int, code: string, message: string): HttpError =>
+  Object.assign(new Error(message), { status, code });
+
+try {
+  throw fail(404, "NOT_FOUND", "commande inconnue");
+} catch (e) {
+  const err = e as HttpError;
+  console.log(err.status ?? 500, err.message);
+}
+```
+
+Un champ est un texte, un nombre, un booléen ou un tableau de ces types. En Rust, il s'ajoute au type d'erreur de `rust_ts/error.rs`. Si tu déclares `code?: string`, il contient aussi le code des erreurs de pg (`"23505"`) et de `readFile` (`"ENOENT"`) ; `detail`, `hint`, `constraint`, `table`, `column` et `schema` donnent ce que dit PostgreSQL. Dans Express, `next(fail(...))` et un gestionnaire `(err: HttpError, req, res, next)` fonctionnent. Voir [errorFields.ts](examples/errorFields.ts) et [errorStatus.ts](examples/http/errorStatus.ts).
+
 En Rust, un bloc `try` devient un bloc étiqueté (`'try_1: { ... }`) que l'erreur quitte avec `break`. Seules les fonctions et les méthodes dont les erreurs peuvent atteindre un `try` changent : elles renvoient `Result<T, RustTsError>`, et `?` transmet leurs erreurs. Les autres fonctions, et les programmes sans `try`, restent identiques. Hors d'un `try`, une erreur arrête le programme comme avant (un `panic!` pour `throw`, `error: ...` et le code 1 pour JSON, fichiers, fetch et pg).
 
 Limites, signalées à la compilation : une erreur levée dans un callback de `sort`, d'un itérateur (`xs.values().map(...)`) ou d'une `Map` ne peut pas encore atteindre un `try` situé hors du callback. Même chose pour une fonction fléchée gardée dans un `let`, `async` ou à qui tu donnes un autre nom (`const h = g`), et pour un callback que ta fonction appelle plus tard ou reçoit en option (`f?: ...`). Un `try` à l'intérieur du callback fonctionne. Même limite pour les méthodes que Rust appelle lui-même : un opérateur (`implements Add`), `next()` d'un itérateur, `toString()`, `equals()`, `compareTo()`, et pour une méthode avec `ensures`. `break` et `continue` sont refusés dans un `try` avec `finally`, et `return` dans un bloc `finally`. Un JSON valide mais d'une autre forme que le type déclaré donne une `TypeError`, là où Node.js renvoie la valeur sans vérifier. Voir [config.ts](examples/cli/config.ts), comparé à Node.js dans `tests/errors.test.ts`.

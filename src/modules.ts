@@ -1,4 +1,6 @@
 // Resolve imports once and keep a distinct symbol table per source file.
+import { liftServerArrows } from "./codegen/topLevelArrows.js";
+import { addErrorFields } from "./codegen/errorFields.js";
 import { isBuiltin } from "node:module";
 import { ResolverFactory } from "oxc-resolver";
 import { bindPath } from "./codegen/nodePath.js";
@@ -162,6 +164,11 @@ function bindImports(unit: Unit, dep: Unit, imp: ImportDecl, reserved: Set<strin
       if (http) shareForJson(dep.ctx.types.get(name));
       ctx.importedTypes.add(local);
       if (b.typeOnly) ctx.typeOnly.add(local);
+      // interface HttpError extends Error: no Rust type of its own (codegen/errorFields.ts).
+      if (decl.kind === "InterfaceDecl" && decl.error) {
+        addErrorFields(ctx.types.get(local)!, b.pos, ctx);
+        continue;
+      }
     }
     lines.push(`use crate::${dep.name}::${name}${name === local ? "" : " as " + local};`);
   }
@@ -262,6 +269,7 @@ export function compileModules(source: string, file: string, program: Program, e
             fail("only the entry file can declare main", stmt.pos);
         }
       }
+      if (entry && unit.program.imports?.some(imp => imp.source === "express")) liftServerArrows(unit.program);
       const reserved = new Set(unit.program.body.flatMap(s => s.kind === "FnDecl" ? [rustName(s.name)] : []));
       reserved.add("main");
       let express: ExpressImports | undefined;

@@ -642,7 +642,8 @@ class Lowering {
       case "ThrowStatement": {
         const error = s.argument;
         // throw e: the error of a catch, given to the next try.
-        if (error.type === "Identifier") return { kind: "ThrowStmt", pos, name: "", rethrow: true, message: this.expr(error) };
+        // throw fail(404, message), throw await failure(): the error that the call returns.
+        if (["Identifier", "CallExpression", "AwaitExpression"].includes(error.type) || (error.type === "TSAsExpression" && error.expression.type === "Identifier")) return { kind: "ThrowStmt", pos, name: "", rethrow: true, message: this.expr(error) };
         if (error.type !== "NewExpression" || error.callee.type !== "Identifier" || !ERROR_CLASSES.has(error.callee.name) ||
             error.typeArguments || error.arguments.length > 1) return fail(s, "use throw new Error(message)");
         const arg = error.arguments[0];
@@ -807,7 +808,10 @@ class Lowering {
     if (s.type === "TSInterfaceDeclaration") {
       const [parent] = s.extends;
       if (parent?.expression.type === "Identifier" && parent.expression.name === "Kind" && !ownKind && s.extends.length === 1) return this.kindDecl(s);
-      if (s.extends.length) fail(s, "extends is not supported on an interface");
+      const error = s.extends.length === 1 && parent?.expression.type === "Identifier" && parent.expression.name === "Error" && !parent.typeArguments;
+      if (s.extends.length && !error) fail(s, "extends is not supported on an interface");
+      if (error && (s.typeParameters || !s.body.body.length || s.body.body.some(m => m.type !== "TSPropertySignature")))
+        fail(s, "an interface that extends Error declares optional fields only", "interface HttpError extends Error { status?: int; code?: string; }");
     } else {
       if (s.superClass) {
         if (abstract || s.superClass.type !== "Identifier" || !this.bases.has(s.superClass.name))
@@ -904,7 +908,7 @@ class Lowering {
         if (!methods.length) fail(s, "a kind parameter requires an interface of methods");
         p.associated = true;
       }
-      return { kind: "InterfaceDecl", ...common, ...params };
+      return { kind: "InterfaceDecl", ...common, ...params, ...(s.extends.length && { error: true }) };
     }
     const traits = (s.implements ?? []).map(t => {
       if (t.expression.type !== "Identifier") return unsupported(t);

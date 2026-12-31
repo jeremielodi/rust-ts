@@ -28,6 +28,7 @@ import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { noteImplArgs } from "./implArgs.js";
 import { callbackOf, giveArrow, keepArrow, giveOptional, holdFunction, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
+import { isErrorCast } from "./errorFields.js";
 import { isJoined, joinArrow } from "./joinedCalls.js";
 import { isPromiseAll } from "./promises.js";
 import { staysOnThread } from "./sentFunctions.js";
@@ -578,7 +579,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "UnaryExpr": visit(e.operand, e.op === "delete" ? "mut" : undefined); break;
-        case "CastExpr": visit(e.value, !isNonNull(e) ? undefined : mode === "mut" ? "mut" : ctx.readInPlace.has(e) ? "ref" : "owned"); break;
+        case "CastExpr": visit(e.value, isErrorCast(e, ctx) ? mode : !isNonNull(e) ? undefined : mode === "mut" ? "mut" : ctx.readInPlace.has(e) ? "ref" : "owned"); break;
         case "NewExpr":
         case "CallExpr": {
           if (mode === "ref" && e.kind === "CallExpr") wantLentMethod(e, ctx);

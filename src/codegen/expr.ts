@@ -31,6 +31,7 @@ import { emitProcess, emitSignalWait, processField, processSig } from "./process
 import { rawSig, emitRaw, pointerSig, emitPointer } from "./rawPointers.js";
 import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Array } from "./binaryData.js";
 import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
+import { errorFields, isErrorCast } from "./errorFields.js";
 import { emitCallbackLoop, throwsOut } from "./fallibleCallbacks.js";
 import { failingFuture, isWholeCall, joinedFails } from "./promiseErrors.js";
 import { callResult, catches, emitInstanceof, errorMemberType, fallible, fallibleGenerator, generatorStep, propagate } from "./errors.js";
@@ -333,7 +334,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "AssignExpr":
       return UNIT;
     case "NewExpr": {
-      if (ctx.express && ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) return ERROR;
+      if (ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) return ERROR;
       if (e.className === "Uint8Array" && ctx.unbound(e.className)) return UINT8_ARRAY;
       if (e.className === "ArrayBuffer" && ctx.unbound(e.className)) return ARRAY_BUFFER;
       if (e.className === "DataView" && ctx.unbound(e.className)) return DATA_VIEW;
@@ -404,7 +405,7 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   const shared = sharedMemberType(e, objTy);
   if (shared) return shared;
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
-  if (objTy.name === ERROR.name) return errorMemberType(e.property, e.pos);
+  if (objTy.name === ERROR.name && !errorFields(ctx)?.has(e.property)) return errorMemberType(e.property, e.pos);
   if (isWs(objTy)) return wsMemberType(e.property, e.pos);
   if (objTy.name === processSig.ret.name) return processField(e.property, e.pos);
   if (objTy.name === RESPONSE.name) {
@@ -588,6 +589,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (text !== undefined) return text;
   const decided = typeofRewrite(e, ctx);
   if (decided) return emitOwned(decided, ctx, expected);
+  if (e.kind === "CastExpr" && isErrorCast(e, ctx)) return emitOwned(e.value, ctx, ERROR);
   // A value of an array of SQL parameters of several types (sqlValues.ts).
   if (expected?.name === "crate::RustTsPgValue" && inferType(e, ctx).name !== expected.name) return emitSqlValue(e, ctx);
   if (e.kind === "ConditionalExpr") return emitExpr(e, ctx, expected);
@@ -840,7 +842,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "CallExpr":
       return borrowedCallCode(e, callIndicesFirst(e, ctx, () => readBeforeWrite(e, ctx, call => emitCall(call, ctx, expected))), ctx) + (ownedChain(e, ctx) ? ownedChainCopy(e, ctx) : "");
     case "NewExpr": {
-      if (ctx.express && ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) {
+      if (ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) {
         if (e.args.length > 1 || e.typeArgs) fail("expected new Error(message)", e.pos);
         const msg = e.args[0];
         if (msg) checkFieldValue(msg, STRING, "Error message", ctx);
@@ -942,6 +944,7 @@ function emitObject(e: ObjectLiteral, ctx: Ctx, expected?: Ty): string {
   if (record) return record;
   const info = expected && ctx.types.get(expected.name);
   if (info?.unionInfo) return emitVariant(e, info, ctx);
+  if (expected?.name === ERROR.name) fail("an object literal is not an error", e.pos, "Object.assign(new Error(message), { status: 404 })");
   if (!info || info.isTrait || info.isClass)
     fail("an object literal needs an interface of fields", e.pos,
       info?.isClass ? `use new ${info.name}(...)` : "give the type: const user: User = { ... };");
@@ -1238,7 +1241,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     processField(e.property, e.pos);
     return obj + "." + e.property;
   }
-  if (objTy.name === RESPONSE.name || objTy.name === ERROR.name) {
+  if (objTy.name === RESPONSE.name || (objTy.name === ERROR.name && !errorFields(ctx)?.has(e.property))) {
     memberType(e, ctx);
     return obj + "." + e.property;
   }
