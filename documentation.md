@@ -416,7 +416,7 @@ Output:
 
 *Node.js: same output.*
 
-- Loops: `while`, `do...while`, `for`, `for...of`, `break`, `continue`. `i++` and `i--` are statements.
+- Loops: `while`, `do...while`, `for`, `for...of`, `for...in`, `break`, `continue`. `i++` and `i--` are statements.
 - `switch` becomes a `match`. Consecutive cases share a branch; falling through after statements is refused.
 - Parameters may be optional, have a default value, be destructured, or collect the rest (`...values: int[]`).
 - A condition follows JavaScript: `""`, `0`, `0n`, NaN and `undefined` are false. `if (!name)`, `while (list.length)`, `!!n`, `Boolean(x)` and `xs.filter(Boolean)` work on ordinary values too. An array or an object that is not optional is always true, so `if (list)` is refused: write `if (list.length)`. See [plainConditions.ts](examples/plainConditions.ts).
@@ -931,6 +931,7 @@ name,id ok
 
 - `Map` and `Set` have `get`, `set`, `add`, `has`, `delete`, `clear`, `size`, `keys`, `values` and `forEach`. Iteration follows insertion order. Changing a collection while iterating over it is refused.
 - A list of `[key, value]` pairs fills a `Map` or an object: `new Map(users.map(u => [u.id, u]))`, `Object.fromEntries(users.map(u => [u.name, u.age]))`. The keys of `Object.fromEntries` are strings or integers. `new Map(m)` and `new Set(s)` copy a collection. Elsewhere, write a pair as `[a, b] as const`. See [entries.ts](examples/entries.ts).
+- `for (const key in record)` goes through the keys. `{ ...others, [key]: value }` is a `Record`: its values have one type. `[a, b] = [b, a];` exchanges variables, fields or elements. See [objectForms.ts](examples/objectForms.ts).
 - Keys may be integers, strings, booleans, enums, or classes with `equals`. Two equal objects are then the same key, while Node.js compares identities.
 - A `Record` has string keys and supports `key in r`, `delete r[key]`, `Object.keys`, `values` and `entries`.
 

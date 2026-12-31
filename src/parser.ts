@@ -16,6 +16,7 @@ import { lowerOptionalChain } from "./optionalChain.js";
 import { expandPromises } from "./promiseExecutors.js";
 import { lowerBoolean } from "./booleanCalls.js";
 import { stringifyArguments } from "./jsonCalls.js";
+import { computedObject, isExchange, keysOf, lowerExchange } from "./objectForms.js";
 import { plainConstructor } from "./parameterProperties.js";
 import { isAssignedDefault, lowerAssignedDefault } from "./assignedDefaults.js";
 import { doWhile } from "./doWhile.js";
@@ -665,6 +666,8 @@ class Lowering {
           { kind: "Literal", litKind: "string", value: "", raw: '""', pos } };
       }
       case "ExpressionStatement":
+        // [a, b] = [b, a]; (objectForms.ts)
+        if (isExchange(s.expression)) return lowerExchange(s.expression, this.source, e => this.expr(e), t => this.target(t));
         // x ??= value; (assignedDefaults.ts)
         if (s.expression.type === "AssignmentExpression" && isAssignedDefault(s.expression.operator)) {
           const n = s.expression;
@@ -693,6 +696,12 @@ class Lowering {
           : { kind: "ExprStmt" as const, expr: this.expr(s.init), pos: s.init.start };
         return { kind: "LoopStmt", init, test: s.test ? this.expr(s.test) : undefined,
           update: s.update ? this.expr(s.update) : undefined, body: this.statement(s.body), pos };
+      }
+      // for (const key in record) (objectForms.ts)
+      case "ForInStatement": {
+        if (s.left.type !== "VariableDeclaration" || s.left.declarations[0]!.id.type !== "Identifier") return fail(s, "use for (const key in record)");
+        const v = this.variable(s.left, true);
+        return { kind: "ForOfStmt", name: v.name, pattern: v.pattern, mutable: v.mutable, iterable: keysOf(this.expr(s.right)), body: this.statement(s.body), pos };
       }
       case "ForOfStatement": {
         if (s.left.type !== "VariableDeclaration") return fail(s, s.await ? "use for await (const x of stream)" : "use for (const x of xs)");
@@ -1003,7 +1012,15 @@ class Lowering {
     return unsupported(n);
   }
 
-  private object(n: O.ObjectExpression): ObjectExpr | ObjectSpreadExpr {
+  private object(n: O.ObjectExpression): Expr {
+    // { [key]: value } (objectForms.ts)
+    if (n.properties.some(f => f.type === "Property" && f.computed)) return computedObject(n.properties.map(f => {
+      const comments = this.comments.take(f.start);
+      if (f.type === "SpreadElement") return { spread: this.expr(f.argument), pos: f.start, comments };
+      if (f.method || f.kind !== "init") return unsupported(f);
+      if (f.computed) return { key: this.expr(f.key as O.Expression), value: this.storedValue(f.value), pos: f.start };
+      return { name: named(f.key), value: this.storedValue(f.value), pos: f.start, comments };
+    }), n.start);
     const fields: ObjectSpreadExpr["parts"] = [];
     const seen = new Set<string>();
     for (const f of n.properties) {

@@ -3965,6 +3965,7 @@ const copy = new Set(words);                                             // auss
 
 - Dans ces deux appels, `[a, b]` est un tuple : `players.iter().map(|p| (p.id, p.clone())).collect::<HashMap<_, _>>()`. Ailleurs, écris `[a, b] as const` ou `[a, b] as [string, int]`.
 - `Object.fromEntries` accepte des clés de type texte ou entier (une clé entière devient un texte), et aussi une `Map`.
+- `for (const nom in record)` parcourt les clés, `{ ...autres, [cle]: valeur }` construit un `Record` avec une clé calculée, et `[a, b] = [b, a];` échange deux variables, deux champs ou deux éléments ([objectForms.ts](examples/objectForms.ts)).
 - `forEach` d'une `Map` ou d'un `Set` suit l'ordre d'insertion. Son `return` passe à l'élément suivant, et ses erreurs atteignent le `try` qui l'entoure. La fonction ne reçoit pas la collection en dernier paramètre.
 - `Array.isArray(x)` est connu à la compilation, comme `typeof x` : `true` pour un tableau, un test de présence pour un tableau optionnel (`Array.isArray(u.tags) ? u.tags : []`), `false` pour les autres types. Il est refusé sur une union, dont le type n'est connu qu'à l'exécution.
 
