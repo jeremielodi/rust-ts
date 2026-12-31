@@ -59,6 +59,7 @@ import { dateSetter, localeCall } from "./dates.js";
 import { accumulatorType } from "./accumulators.js";
 import { settles } from "./promiseHandles.js";
 import { numberFormatCall } from "./numberLocales.js";
+import { isPredicate, testedValue } from "./predicates.js";
 import { textOrderCall } from "./textOrder.js";
 import { regexCallbackTypes } from "./regex.js";
 import { regExpNewFails } from "./regexNew.js";
@@ -257,6 +258,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     }
     let armDepth = 0;
     let callbackDepth = 0;
+    /** The depth of the predicate whose body is visited: its returns give tests. */
+    let predicate = 0;
     /** The callbacks around the code that their errors cannot leave (fallibleCallbacks.ts), and those that run later. */
     let closed = 0, later = 0;
     /** The arrow functions kept in variables around the code. */
@@ -751,8 +754,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
               const element = a.params[method === "reduce" || method === "reduceRight" ? 1 : 0];
               if (element && (!given || isJoined(a))) flow.rename(element.name, e.callee.object, true);
+              const outside = predicate;
+              predicate = !given && isPredicate(method, list) ? callbackDepth : 0;
+              if (predicate && a.body.kind !== "Block") a.body = testedValue(a.body, ctx);
               if (a.body.kind === "Block") stmt(a.body);
               else visit(a.body, "owned");
+              predicate = outside;
               armDepth--;
               if (given) named.pop();
               later -= waits;
@@ -963,6 +970,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         }
         case "ThrowStmt":
         case "ReturnStmt":
+          if (s.kind === "ReturnStmt" && s.value && predicate && predicate === callbackDepth) s.value = testedValue(s.value, ctx);
           if (s.kind === "ThrowStmt") {
             visit(s.message, s.rethrow ? "owned" : "ref");
             site(s, s.rethrow ? "rethrow" : "throw", s.pos);

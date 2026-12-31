@@ -420,6 +420,7 @@ Output:
 - `switch` becomes a `match`. Consecutive cases share a branch; falling through after statements is refused.
 - Parameters may be optional, have a default value, be destructured, or collect the rest (`...values: int[]`).
 - A condition follows JavaScript: `""`, `0`, `0n`, NaN and `undefined` are false. `if (!name)`, `while (list.length)`, `!!n`, `Boolean(x)` and `xs.filter(Boolean)` work on ordinary values too. An array or an object that is not optional is always true, so `if (list)` is refused: write `if (list.length)`. See [plainConditions.ts](examples/plainConditions.ts).
+- The function of `filter`, `some`, `every` and `find` follows the same rule: `users.filter(u => u.name)`. An optional value can be compared with an ordinary one: `user.age === age`. See [predicates.ts](examples/predicates.ts).
 
 ### Functions as values
 

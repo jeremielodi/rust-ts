@@ -81,6 +81,7 @@ import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
 import { accumulatorType, typedStart } from "./accumulators.js";
 import { emitRadix, radixSig } from "./radix.js";
 import { defaultSort } from "./defaultSort.js";
+import { emitOptionalEqual } from "./optionalEquality.js";
 import { emitTextOrder, textOrderSig } from "./textOrder.js";
 import { emitPromiseHandle, promiseHandleSig } from "./promiseHandles.js";
 import { emitNumberFormatCall, emitNumberFormatNew, isNumberFormatNew, numberFormatSig } from "./numberLocales.js";
@@ -1094,6 +1095,8 @@ function emitBinaryCode(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: T
   // `x === undefined` → `x.is_none()`
   const none = emitNoneTest(e, ctx, x => wrap(x, ctx, ATOM), x => inferType(x, ctx));
   if (none) return none;
+  const equal = emitOptionalEqual(e, ctx);
+  if (equal) return equal;
   // `format === "csv"` with `format: string | undefined` → `format.as_deref() == Some("csv")`
   const compared = emitOptionalCompare(e, x => wrap(x, ctx, ATOM), x => inferType(x, ctx),
     x => x.kind === "Literal" && x.litKind === "string" ? rustStringLiteral(String(x.value)) : emitExpr(x, ctx));

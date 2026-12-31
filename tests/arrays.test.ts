@@ -90,7 +90,7 @@ native("handles float membership and preserves trailing callback comments", () =
 
 it.each([
   ["[1].includes(1, true)", /integer/],
-  ["[1].filter(n => n + 1)", /boolean/],
+  ["[1].filter(n => [n])", /always true/],
   ["[1].map((s: string) => s)", /mismatched/],
   ["[1].map(n => { console.log(n); })", /return/],
   ["[1].map()", /arguments/],
