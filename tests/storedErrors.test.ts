@@ -62,7 +62,6 @@ describe("errors of functions stored by a module used by several programs", () =
 describe("errors of stored functions: refused programs", () => {
   const arrow = "an error thrown in an arrow function kept in a variable cannot be caught yet";
   it.each([
-    ["an async function", "async function wait(n: int): Promise<int> { return check(n); }\nexport async function main(): Promise<void> { let l: ((n: int) => Promise<int>)[] = []; l.push(async n => await wait(n)); try { console.log(await l[0](-1)); } catch { console.log(0); } }", arrow],
     ["a function chosen by a condition", "function pick(): int { const g = check(1) > 0 ? ((n: int): int => check(n)) : ((n: int): int => n); return g(-1); }\ntry { console.log(pick()); } catch { console.log(0); }", arrow],
     ["called by sort", "function low(): int { const l: ((a: int, b: int) => int)[] = [(a, b) => check(a) - b]; let xs = [2, 1]; xs.sort((a, b) => l[0](a, b)); return xs[0]; }\ntry { console.log(low()); } catch { console.log(0); }", "an error thrown in a callback cannot be caught yet"],
   ])("%s", (_, source, message) => {

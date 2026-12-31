@@ -6,7 +6,7 @@
 
 import type { Expr, ThrowStmt, TryStmt } from "../ast.js";
 import { escapingCallbacks, givenTo, isCallback, linkedCallbacks, linkedReturns } from "./callbackParams.js";
-import { followStored, isShape, isStoredArrow, writtenAs } from "./storedErrors.js";
+import { followStored, isShape, isStoredArrow, writtenFails } from "./storedErrors.js";
 import { fail, type Ctx, type ErrorFlow, type ErrorSite, type FnSig } from "./context.js";
 import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./expr.js";
 import { forEachNode } from "./lending.js";
@@ -125,8 +125,8 @@ function destination(node: object, ctx: Ctx): "try" | "return" | undefined {
   if (!site || site.target === "callback" || site.kind === "value" || site.kind === "implicit" || site.kind === "arrow" || site.kind === "given" || site.kind === "kept") return undefined;
   if (site.target === "try") return ctx.errors.fallibleTries.has(site.tryNode!) ? "try" : undefined;
   // Inside a callback given to a function: `?` belongs to the closure.
-  const shape = site.owner && writtenAs(site.owner);
-  if (shape) return ctx.errors.results.has(shape) ? "return" : undefined;
+  const stored = site.owner && writtenFails(site.owner);
+  if (stored !== undefined) return stored ? "return" : undefined;
   if (isStoredArrow(site.owner)) return undefined;
   if (isCallback(site.owner)) return ctx.errors.results.has(site.owner!) ? "return" : undefined;
   return ctx.resultMode ? "return" : undefined;

@@ -1711,7 +1711,7 @@ rejected: retries must not be negative
 - So does an error thrown in a callback given to your own functions, methods and constructors: `total(lines, line => check(line))` or `total(lines, check)`. The parameter then takes a function that returns a `Result`. See [functionCallbacks.ts](examples/functionCallbacks.ts).
 - So does an error thrown in an arrow function kept in a `const`: `const check = (n: int): int => ...`. See [arrowErrors.ts](examples/arrowErrors.ts).
 - So does an error thrown in a function returned by another one: `const check = between(1, 10); check(12);`. See [returnedErrors.ts](examples/returnedErrors.ts).
-- So does an error thrown in a function kept in a field, a list or a `Map`: `rule.check(x)`, `handlers[0](x)`. All the stored functions of the same type then return a `Result`. See [storedErrors.ts](examples/storedErrors.ts).
+- So does an error thrown in a function kept in a field, a list or a `Map`: `rule.check(x)`, `handlers[0](x)`. All the stored functions of the same type then return a `Result`. The stored async functions do the same: `await step.run(x)`. See [storedErrors.ts](examples/storedErrors.ts) and [async/storedErrors.ts](examples/async/storedErrors.ts).
 - An error thrown in another callback (`sort`, an iterator chain, `Map.forEach`), in an arrow function that is kept in a `let`, `async` or given another name (`const h = g`), or in a callback that your function calls later or takes as optional (`f?: ...`), cannot yet reach a `try` outside of it. The same limit applies to the methods that Rust calls itself: a declared operator, `next()`, `toString()`, `equals()` and `compareTo()`.
 
 ## 9. Pattern matching

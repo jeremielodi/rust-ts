@@ -28,13 +28,14 @@ const written = new WeakMap<FnSig, FnSig>();
 /** The program being written. */
 let current: ErrorFlow | undefined;
 
-const isSyncFn = (t: Ty | undefined): t is Ty => t?.name === "Fn" && !t.asyncFn;
-const shapeName = (t: Ty): string => t.args.length ? `${t.name}<${t.args.map(shapeName).join()}>` : t.name;
+/** `async`: the box gives a future, whose type is another one. */
+const shapeName = (t: Ty): string => (t.asyncFn ? "async " : "") + (t.args.length ? `${t.name}<${t.args.map(shapeName).join()}>` : t.name);
+const sameKind = (a: Ty, b: Ty): boolean => !a.asyncFn === !b.asyncFn && a.args.length === b.args.length;
 
-/** The function that stands for all the stored functions of this type. The errors of async ones are only refused. */
+/** The function that stands for all the stored functions of this type. */
 export function shapeOf(t: Ty | undefined): FnSig | undefined {
   if (t?.name !== "Fn") return undefined;
-  const name = (t.asyncFn ? "async " : "") + shapeName(t);
+  const name = shapeName(t);
   let sig = shapes.get(name);
   if (!sig) {
     const unknown: Ty = { name: "_", args: [] };
@@ -45,7 +46,7 @@ export function shapeOf(t: Ty | undefined): FnSig | undefined {
 }
 
 /** The same, for a value whose type is known to be boxed. */
-export const boxedShape = (t: Ty | undefined): FnSig | undefined => t?.stored && !t.asyncFn ? shapeOf(t) : undefined;
+export const boxedShape = (t: Ty | undefined): FnSig | undefined => t?.stored ? shapeOf(t) : undefined;
 
 export const isShape = (sig: FnSig): boolean => shapeTypes.has(sig);
 export const isStoredArrow = (sig: FnSig | undefined): boolean => !!sig && storedSigs.has(sig);
@@ -65,13 +66,16 @@ export function writeStored(flow: ErrorFlow | undefined): void {
   current = flow;
 }
 
-/** The boxed functions of this type return `Result<T, RustTsError>`. */
+/** The boxed functions of this type return `Result<T, RustTsError>`, or a future of it. */
 export function storedFails(t: Ty): boolean {
-  if (!current?.results.size || !isSyncFn(t)) return false;
+  if (!current?.results.size || t.name !== "Fn") return false;
   const known = shapes.get(shapeName(t));
   if (known && current.results.has(known)) return true;
   if (!current.genericShapes) return false;
-  for (const sig of current.results) if (shapeTypes.get(sig)?.args.length === t.args.length) return true;
+  for (const sig of current.results) {
+    const shape = shapeTypes.get(sig);
+    if (shape && sameKind(shape, t)) return true;
+  }
   return false;
 }
 
@@ -80,7 +84,11 @@ export function writeAs(sig: FnSig | undefined, t: Ty): void {
   const shape = shapeOf(t);
   if (sig && shape) written.set(sig, shape);
 }
-export const writtenAs = (sig: FnSig): FnSig | undefined => written.get(sig);
+/** The arrow function gives its errors to its caller; undefined when it is not written under a shape. */
+export function writtenFails(sig: FnSig): boolean | undefined {
+  const shape = written.get(sig);
+  return shape && storedFails(shapeTypes.get(shape)!);
+}
 
 /** Can a function of type `value` be stored under this shape? The unknown parts agree with everything. */
 function fits(value: Ty | undefined, shape: Ty, params: number): boolean {
@@ -144,7 +152,7 @@ export function followStored(ctxs: Ctx[]): StoredFlow {
     }
   }
   if (generic) for (const a of all) for (const b of all)
-    if (a !== b && !shapeTypes.get(a)!.asyncFn === !shapeTypes.get(b)!.asyncFn && shapeTypes.get(a)!.args.length === shapeTypes.get(b)!.args.length) flow.links.push({ spec: a, impl: b });
+    if (a !== b && sameKind(shapeTypes.get(a)!, shapeTypes.get(b)!)) flow.links.push({ spec: a, impl: b });
   return flow;
 }
 

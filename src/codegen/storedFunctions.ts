@@ -12,7 +12,7 @@ import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { ATOM, callbackType, closureSig, emitClosure, emitExpr, inferType, wrap } from "./expr.js";
 import { fieldType, requireBound } from "./generics.js";
 import { checkKept, path } from "./lending.js";
-import { givenTo, giveArrow, heldFails } from "./callbackParams.js";
+import { givenTo, heldFails, keepArrow } from "./callbackParams.js";
 import { adaptMade, arrowFails, madeBy } from "./returnedFunctions.js";
 import { storedArrowSig, storedFails, writeAs } from "./storedErrors.js";
 import { moduleConstants } from "./moduleConstants.js";
@@ -53,10 +53,21 @@ export function markThreadInput(t: Ty, decl: object, ctx: Ctx): void {
   }
   visit(t);
 }
-const optionOf = (t: Ty): Ty => t.name === "Option" && t.args[0] ? t.args[0] : t;
+export const optionOf = (t: Ty): Ty => t.name === "Option" && t.args[0] ? t.args[0] : t;
 
 /** The function called by `button.onClick(3)`, `handlers[0](x)` or `byName.get("a")!(x)`. */
 export function storedCallee(e: CallExpr, ctx: Ctx): Ty | undefined {
+  const t = calledPlace(e, ctx);
+  return t?.name === "Fn" ? t : undefined;
+}
+
+/** The same before the tests of the program are known: `if (o.hook) return o.hook(n);` calls the function of an optional field. */
+export function maybeStoredCallee(e: CallExpr, ctx: Ctx): Ty | undefined {
+  const t = calledPlace(e, ctx), held = t && optionOf(t);
+  return held?.name === "Fn" ? held : undefined;
+}
+
+function calledPlace(e: CallExpr, ctx: Ctx): Ty | undefined {
   const c = e.callee;
   if (c.kind === "MemberExpr") {
     if (c.object.kind === "Identifier" && !ctx.lookup(c.object.name) && (ctx.types.has(c.object.name) || ctx.namespaces.has(c.object.name))) return undefined;
@@ -64,12 +75,9 @@ export function storedCallee(e: CallExpr, ctx: Ctx): Ty | undefined {
     if (!info || info.methods.has(c.property)) return undefined;
     const field = info.fields.get(c.property)?.ty;
     if (!field) return undefined;
-    const t = inferType(c, ctx);
-    return t.name === "Fn" ? t : undefined;
+    return inferType(c, ctx);
   }
-  if (c.kind !== "IndexExpr" && !isNonNull(c)) return undefined;
-  const t = inferType(c, ctx);
-  return t.name === "Fn" ? t : undefined;
+  return c.kind === "IndexExpr" || isNonNull(c) ? inferType(c, ctx) : undefined;
 }
 
 export const storedCallSig = (e: CallExpr, ctx: Ctx): FnSig | undefined => {
@@ -205,10 +213,10 @@ export function emitStored(e: Expr, expected: Ty, ctx: Ctx): string | undefined 
     if (!!sig.async !== !!expected.asyncFn || sig.typeParams?.length) fail(`\`${e.name}\` cannot be stored as it is`, e.pos, "call it from an arrow function: x => f(x)");
     const plain = sig.params.length === expected.args.length - 1 && sig.params.every(p => !p.input && (isCopy(p.ty) || p.mode === "ref") && p.ty.name !== "Fn") &&
       renderType(sig.ret) === renderType(expected.args.at(-1)!);
-    if (!sig.async && ctx.errors.results.has(sig) !== storedFails(expected)) return boxArrow(callsFunction(e, sig.params.length, e.pos, ctx), expected, ctx);
-    if (plain && !sig.async) return `Box::new(${ctx.functionPath(e.name)})`;
+    if (sig.async || ctx.errors.results.has(sig) !== storedFails(expected)) return boxArrow(callsFunction(e, sig.params.length, e.pos, ctx, sig.async), expected, ctx);
+    if (plain) return `Box::new(${ctx.functionPath(e.name)})`;
     const params = sig.params.map((_, i) => ({ name: "arg" + i, type: undefined, pos: e.pos }));
-    return boxArrow({ kind: "ArrowExpr", async: sig.async, pos: e.pos, params, returnType: undefined, body: { kind: "CallExpr", awaited: sig.async, callee: e, pos: e.pos,
+    return boxArrow({ kind: "ArrowExpr", pos: e.pos, params, returnType: undefined, body: { kind: "CallExpr", callee: e, pos: e.pos,
       args: params.map((p): Expr => ({ kind: "Identifier", name: p.name, pos: e.pos })) } } as ArrowExpr, expected, ctx);
   }
   const v = ctx.lookup(e.name);
@@ -218,12 +226,12 @@ export function emitStored(e: Expr, expected: Ty, ctx: Ctx): string | undefined 
 }
 
 /** `(arg0) => check(arg0)`: its errors are those of the function that keeps it. */
-function callsFunction(callee: Expr, count: number, pos: number, ctx: Ctx): ArrowExpr {
+function callsFunction(callee: Expr, count: number, pos: number, ctx: Ctx, async?: boolean): ArrowExpr {
   const params = Array.from({ length: count }, (_, i) => ({ name: "arg" + i, type: undefined, pos }));
-  const body: Expr = { kind: "CallExpr", callee, pos, args: params.map((p): Expr => ({ kind: "Identifier", name: p.name, pos })) };
-  const arrow = { kind: "ArrowExpr", pos, params, returnType: undefined, body } as ArrowExpr;
+  const body: Expr = { kind: "CallExpr", ...(async && { awaited: true }), callee, pos, args: params.map((p): Expr => ({ kind: "Identifier", name: p.name, pos })) };
+  const arrow = { kind: "ArrowExpr", ...(async && { async }), pos, params, returnType: undefined, body } as ArrowExpr;
   const owner = storedArrowSig(arrow);
-  giveArrow(arrow, owner);
+  keepArrow(arrow, owner);
   // It owns the function that it calls.
   ctx.keptArrows.set(arrow, new Set());
   ctx.errors.byNode.set(body, { node: body, kind: "call", owner, target: "fn", lexicalTry: false, pos });
@@ -276,7 +284,7 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): s
   if (!!arrow.async !== !!expected.asyncFn)
     fail("stored async functions require a matching Promise<T> callback type", arrow.pos);
   if (arrow.async && ctx.mutated.has(arrow)) fail("an async stored function cannot modify captures", arrow.pos);
-  if (!returned && !arrow.async) writeAs(givenTo(arrow), expected);
+  if (!returned) writeAs(givenTo(arrow), expected);
   const fails = returned ? arrowFails(arrow, ctx) : storedFails(expected);
   let usesThis = false;
   const results = new Set<string>();

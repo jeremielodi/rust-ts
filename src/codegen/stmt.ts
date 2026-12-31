@@ -48,7 +48,7 @@ import { innerStarts, simpleStart, splitLoop } from "./fastForms.js";
 import { Ctx, type EnumInfo, type FnSig, type MethodInfo, type TypeInfo, type ParamInfo, type VarInfo, fail, forEachExpr, mutators, rustName, switchCovers, variantName } from "./context.js";
 import { ATOM, asStr, checkFieldValue, emitOwned, emitAssign, emitExpr, emitMatch, emitPanic, enumMember, enumVariant, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { usesBigInt } from "./bigInts.js";
-import { boxedArrowType, emitStoredLet, keptArrow, returnedArrow, sentFunctions } from "./storedFunctions.js";
+import { boxedArrowType, emitStoredLet, holdsStored, keptArrow, returnedArrow, sentFunctions } from "./storedFunctions.js";
 import { ERROR, F64, I32, PG_CLIENT, UNIT, UNKNOWN, asStored, containsTrait, holdsFunction, isBoxed, isCopy, isFloat, isInt, isKnown, isString, renderType, resolveType, setOrderedCollections, traitPath, ty, type Ty } from "./types.js";
 import { constTextHeader, emitConstLet, lendConstTexts } from "./constTexts.js";
 import { explicitDerives, fieldAttributes } from "./derives.js";
@@ -2372,7 +2372,7 @@ function emitStruct(
       all.clear();
       all.add("Clone");
     }
-    if ((closed && (exported || !all.has("Clone") || info.derive)) || [...info.fields.values()].some(f => containsTrait(f.ty))) {
+    if ((closed && (exported || !all.has("Clone") || info.derive)) || [...info.fields.values()].some(f => containsTrait(f.ty) || (exported && holdsStored(f.ty, ctx)))) {
       if (!exported && all.has("Clone") && [...info.fields.values()].some(f => holdsFunction(f.ty)))
         fail(`\`${name}\` holds a function and cannot be copied, but the program copies it`, decls[0]?.pos ?? 0, "read the values where they are (for...of, forEach), or share them with Rc");
       if (info.derive) fail("cannot derive on trait object fields", decls[0]?.pos ?? 0);

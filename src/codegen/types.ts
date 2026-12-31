@@ -421,7 +421,8 @@ export function renderType(t: Ty, uses?: Set<string>): string {
   if (t.name === "Fn") {
     if (t.asyncFn) {
       const params = t.args.slice(0, -1).map(a => renderType(a, uses)).join(", ");
-      const future = `std::pin::Pin<Box<dyn std::future::Future<Output = ${renderType(t.args.at(-1)!, uses)}>>>`;
+      const output = renderType(t.args.at(-1)!, uses);
+      const future = `std::pin::Pin<Box<dyn std::future::Future<Output = ${t.stored && storedFails(t) ? `Result<${output}, crate::RustTsError>` : output}>>>`;
       const signature = `Fn(${params}) -> ${future}`;
       return t.stored ? `Box<dyn ${signature}${t.send ? " + Send" : ""}>` : "impl " + signature;
     }

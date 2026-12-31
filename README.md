@@ -2064,7 +2064,7 @@ try {
 - celles des callbacks que tu donnes à tes propres fonctions, méthodes et constructeurs : `total(lines, line => check(line))` ou `total(lines, check)`. La fonction qui reçoit le callback n'a rien à prévoir. Voir [functionCallbacks.ts](examples/functionCallbacks.ts) ;
 - celles des fonctions fléchées gardées dans un `const` : `const check = (n: int): int => ...`. Voir [arrowErrors.ts](examples/arrowErrors.ts) ;
 - celles d'une fonction renvoyée par une autre : `const check = between(1, 10); check(12);`. Voir [returnedErrors.ts](examples/returnedErrors.ts) ;
-- celles des fonctions rangées dans un champ, une liste ou une `Map` : `rule.check(x)`, `handlers[0](x)`. Voir [storedErrors.ts](examples/storedErrors.ts).
+- celles des fonctions rangées dans un champ, une liste ou une `Map` : `rule.check(x)`, `handlers[0](x)`. Les fonctions `async` rangées aussi : `await step.run(x)`. Voir [storedErrors.ts](examples/storedErrors.ts) et sa version [async](examples/async/storedErrors.ts).
 
 Dans le `catch`, `(e as Error).message`, `e.name`, `String(e)` (`"RangeError: ..."`), `` `${e}` `` et `e instanceof Error` (ou `TypeError`...) donnent les mêmes valeurs que sous Node.js. `throw e` relance l'erreur vers le `try` englobant. `console.log(e)` est refusé, car Node.js y ajoute la pile d'appels : affiche `String(e)`.
 

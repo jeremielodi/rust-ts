@@ -21,7 +21,7 @@ import { patternLeaf } from "./matchPatterns.js";
 import { consumesCollectionArgs, entryUpdate } from "./collections.js";
 import { assignedTag, tagAccess, tagBranches, mergeTagExit, typeNarrowing, variantOf, withNarrowing } from "./unions.js";
 import { throwsRangeError } from "./rangeErrors.js";
-import { keepsFunction, keptParam, markThreadInput, storedCallee } from "./storedFunctions.js";
+import { keepsFunction, keptParam, markThreadInput, maybeStoredCallee, optionOf, storedCallee } from "./storedFunctions.js";
 import { ERROR, I32, PG_CLIENT, PG_POOL, RESPONSE, isCopy, isString, resolveType, UNKNOWN, type Ty } from "./types.js";
 import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { hasMutableNext, iteratorMode } from "./classIterators.js";
@@ -633,8 +633,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (callbackOf(bound?.param)) failing = ["call", callbackOf(bound?.param)];
             if (decl?.kind === "LetDecl" && decl.init?.kind === "ArrowExpr") failing = givenTo(decl.init) ? ["call", givenTo(decl.init)] : ["arrow", arrowSig(decl.init)];
             else if (heldFunction(decl)) failing = ["call", heldFunction(decl)];
-            const held = ctx.lookup(e.callee.name)?.ty;
-            if (!failing && held?.name === "Fn" && (held.stored || (decl?.kind === "LetDecl" && !held.asyncFn))) failing = [held.stored && !held.asyncFn ? "call" : "arrow", shapeOf(held)];
+            const place = ctx.lookup(e.callee.name)?.ty, held = place && optionOf(place);
+            if (!failing && held?.name === "Fn" && (held.stored || (decl?.kind === "LetDecl" && !held.asyncFn))) failing = [held.stored ? "call" : "arrow", shapeOf(held)];
             if (bound) leaving(bound);
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
@@ -672,8 +672,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(object, mut ? "mut" : consumes ? "owned" : "ref");
           }
           // button.onClick(3), handlers[0](x): the function that the place holds (storedErrors.ts).
-          const holds = !failing && e.kind === "CallExpr" ? shapeOf(storedCallee(e, ctx)) : undefined;
-          if (holds) failing = [boxedShape(storedCallee(e as CallExpr, ctx)) ? "call" : "arrow", holds];
+          const callee = !failing && e.kind === "CallExpr" ? maybeStoredCallee(e, ctx) : undefined, holds = shapeOf(callee);
+          if (holds) failing = [callee!.stored ? "call" : "arrow", holds];
           if (e.kind === "CallExpr" && e.callee.kind !== "Identifier" && e.callee.kind !== "MemberExpr" && storedCallee(e, ctx)) {
             if (isNonNull(e.callee)) ctx.readInPlace.add(e.callee);
             visit(e.callee, "ref");
