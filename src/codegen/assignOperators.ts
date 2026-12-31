@@ -34,6 +34,8 @@ export function takeAssignInterfaces(s: ClassDecl, own: Set<string>): void {
   s.implements = s.implements.filter(ref => !refs.includes(ref));
 }
 
+export const isAssignMethod = (info: TypeInfo, method: string): boolean => !!assigns.get(info)?.has(method);
+
 /** `T extends AddAssign<T>`: the calls on a value of type T become operators. */
 export function registerAssign(info: TypeInfo, method: string, trait: string): void {
   assigns.set(info, new Map([...assigns.get(info) ?? [], [method, trait]]));

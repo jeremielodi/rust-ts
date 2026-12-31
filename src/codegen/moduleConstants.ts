@@ -267,6 +267,11 @@ export function emitConstantAliases(block: Block | Stmt[], out: Out, ctx: Ctx): 
   }
 }
 
+/** The constants as names of a function, for the analysis of its body: `service.find(1)` is a call of its class. */
+export function declareConstants(ctx: Ctx, topLevel: boolean): void {
+  for (const c of registry(ctx).values()) if (!(topLevel && c.decl) && !c.shared) declareAlias(c, ctx);
+}
+
 /** The top-level statements of the module, before they are emitted: which declarations the rest reads. */
 export function noteTopLevel(list: Stmt[], ctx: Ctx): void {
   list.forEach((s, i) => {

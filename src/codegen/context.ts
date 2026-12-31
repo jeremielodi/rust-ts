@@ -168,8 +168,8 @@ export function switchCovers(s: SwitchStmt, ctx: Ctx): boolean {
  */
 export interface ErrorSite {
   node: object;
-  kind: "throw" | "rethrow" | "builtin" | "call" | "method" | "value" | "finally";
-  /** The function called (`call`, `method`) or used as a value (`value`). */
+  kind: "throw" | "rethrow" | "builtin" | "call" | "method" | "value" | "finally" | "implicit";
+  /** The function called (`call`, `method`, `implicit`: next() of a loop, toString() of a text) or used as a value (`value`). */
   callee?: FnSig;
   /** The function containing the site; undefined at the top level. */
   owner?: FnSig;
@@ -308,7 +308,13 @@ export class Ctx {
   readonly derives = new Map<string, Set<string>>();
   readonly finishStructs: (() => void)[] = [];
   readonly namespaces = new Map<string, { module: string; name: string; source?: string; functions: Map<string, FnSig> }>();
-  readonly importedFns = new Map<string, { name: string; source: string; rust: string }>();
+  readonly importedFns = new Map<string, { name: string; source: string; rust: string; module?: boolean }>();
+
+  /** A function of Node.js or of a crate, not of a module of the program. */
+  isForeign(name: string): boolean {
+    const imported = this.importedFns.get(name);
+    return !!imported && !imported.module;
+  }
   unbound(name: string): boolean {
     return !this.lookup(name) && !this.fns.has(name) && !this.namespaces.has(name) && !this.types.has(name);
   }

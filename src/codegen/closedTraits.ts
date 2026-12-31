@@ -12,6 +12,7 @@ import type { Expr, InterfaceDecl, MethodDecl, Program, TypeNode } from "../ast.
 import { asyncPrefix } from "./asyncMethods.js";
 import { fail, rustName, snakeCase, type Ctx, type MethodInfo, type TypeInfo } from "./context.js";
 import { closedName, instancesIn, nameOf } from "./closedNames.js";
+import { fallible } from "./errors.js";
 import { enterGenerics, genericList, leaveGenerics, linkBounds, methodSig } from "./generics.js";
 import { declareParam, methodHeader, Out } from "./stmt.js";
 import { containsTrait, isCopy, isString, renderType, traitPath, type Ty } from "./types.js";
@@ -134,7 +135,8 @@ export function satisfies(t: Ty, bound: string, types: ReadonlyMap<string, { tra
 const later = new WeakMap<ClosedTrait, { m: MethodDecl; ctx: Ctx; lent: boolean }[]>();
 
 /** Match the trait header after substitution. &T becomes &String, while a text getter returns &str. */
-function closedReturn(mi: MethodInfo, uses: Set<string>, lent: boolean): string {
+function closedReturn(mi: MethodInfo, uses: Set<string>, lent: boolean, fails: boolean): string {
+  if (fails) return ` -> Result<${renderType(mi.ret, uses)}, crate::RustTsError>`;
   if (mi.ret.name === "()") return "";
   const type = lent && isString((mi.origin ?? mi).ret) ? "str" : renderType(mi.ret, uses);
   return " -> " + (lent ? "&" : "") + type;
@@ -153,7 +155,7 @@ function instanceMethods(closed: ClosedTrait, t: Ty, uses: Set<string>): ClosedT
       uses.add(use);
       ctx.uses.delete(use);
     }
-    const ret = closedReturn(mi, uses, lent);
+    const ret = closedReturn(mi, uses, lent, fallible(mi, ctx));
     const needed = ctx.inferredBounds.get(mi.origin ?? mi);
     const clauses = [...(m.typeParams ?? []).flatMap(p => needed?.get(p.name)?.size ? [`${p.name}: ${[...needed.get(p.name)!].join(" + ")}`] : []),
       ...operatorClauses(m.typeParams)];
@@ -194,7 +196,7 @@ export function closedMethod(m: MethodDecl, info: TypeInfo, mi: MethodInfo, ctx:
   const params = m.params.map((p, i) => declareParam(p.name, { ...mi.params[i]! }, ctx));
   ctx.popScope();
   const self = mi.receiver === "mut" ? "&mut self" : "&self";
-  const ret = closedReturn(mi, ctx.uses, lent);
+  const ret = closedReturn(mi, ctx.uses, lent, fallible(mi, ctx));
   methodHeader(`${asyncPrefix(mi)}fn ${rustName(m.name)}${genericList(m.typeParams, true)}(${[self, ...params].join(", ")})${ret}`, info, mi, out, ctx);
   const names = m.params.map(p => rustName(p.name));
   // A type parameter that no argument and no result shows is given to the class.

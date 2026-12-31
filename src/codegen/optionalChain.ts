@@ -11,6 +11,7 @@
 import type { Expr, OptionalExpr } from "../ast.js";
 import { emitSearchRef, storedSearch } from "./storedFunctions.js";
 import { rustName, type Ctx } from "./context.js";
+import { leaves } from "./errors.js";
 import { ATOM, UNARY, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
 import { isCopy, isInt, renderType, ty, UNKNOWN, type Ty } from "./types.js";
 
@@ -86,6 +87,7 @@ export function emitOptionalComparison(e: Extract<Expr, { kind: "BinaryExpr" }>,
   if (!chain || !other) return undefined;
   // A literal, or a value read in place that is never undefined.
   const simple = other.kind === "Literal" || ((other.kind === "Identifier" || other.kind === "MemberExpr") && isPlace(other));
+  if (leaves(chain, ctx)) return undefined;
   if (!simple || (other.kind === "Literal" && other.litKind !== "number" && other.litKind !== "string" && other.litKind !== "boolean")) return undefined;
   if (other.kind !== "Literal" && inferType(other, ctx).name === "Option") return undefined;
   const test = compareInside(chain, other, ctx);
@@ -138,6 +140,8 @@ export function emitOptionalChain(e: OptionalExpr, ctx: Ctx, expected?: Ty): str
   }
   const t = withBinding(e, route, ctx, () => inferType(e.then, ctx));
   const body = withBinding(e, route, ctx, () => emitOwned(e.then, ctx, t.name === "Option" ? t : expected?.name === "Option" ? expected.args[0] : undefined));
+  // The error of the call leaves the function or the try block: a closure cannot do that.
+  if (leaves(e.then, ctx)) return `match ${value} { Some(${binding}) => ${t.name === "Option" ? body : `Some(${body})`}, None => None }`;
   return `${value}.${t.name === "Option" ? "and_then" : "map"}(|${binding}| ${body})`;
 }
 

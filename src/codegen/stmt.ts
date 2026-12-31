@@ -28,12 +28,13 @@ import { typeReceived } from "./sentValues.js";
 import { emitGenerator, emitYield, streamLoop } from "./asyncStreams.js";
 import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
+import { checkFallible, computesFields } from "./methodErrors.js";
 import { lendBlankets, lentMethod } from "./lentReturns.js";
 import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn, inferBorrows, type BorrowedReturn } from "./borrows.js";
 // Statement and declaration generation: functions, classes, interfaces, program.
 
 import type { BindingPattern, Block, ClassDecl, Comment, Contract, EnumDecl, Expr, FieldDecl, FnDecl, ForOfStmt, InterfaceDecl, LetDecl, MethodDecl, Program, Stmt, SwitchCase, SwitchStmt, TryStmt, UnionDecl } from "../ast.js";
-import { emitThrow, generatorOutput, passOn } from "./errors.js";
+import { emitThrow, fallible, generatorOutput, passOn } from "./errors.js";
 import { assignedTag, emitUnion, finishUnion, narrowArm, narrowedField, plainPattern, subjectCode, tagAccess, tagBranches, tagExits, readsPayload, unionInfo, varOf, variantOf, withNarrowing, writesTo, type TagAccess } from "./unions.js";
 import { splitTrailing } from "../sourceComments.js";
 import { applyComments, type CommentOptions } from "./comments.js";
@@ -399,7 +400,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
         fty = asStored(fty);
         info.fields.set(f.name, { ty: f.optional ? ty("Option", fty) : fty, optional: f.optional });
       }
-      if (s.kind === "ClassDecl" && (s.ctor || s.typeParams)) {
+      if (s.kind === "ClassDecl" && (s.ctor || s.typeParams || computesFields(s))) {
         info.ctor = sigOf(s.ctor?.params ?? [], undefined);
         info.ctor.ret = ty(s.name, ...(s.typeParams ?? []).map(p => ty(p.name)));
       }
@@ -560,8 +561,8 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
   ctx.inAsync = !!fn.async || (fn.name === "main" && ctx.timers);
   // Its errors can reach a try/catch: it returns them (see errors.ts).
   ctx.resultMode = ctx.errors.results.has(sig);
-  if (ctx.resultMode && fn.exported)
-    fail(`the errors of the exported function \`${fn.name}\` reach a try/catch`, fn.pos, "catch them inside the function");
+  if (ctx.resultMode && fn.cAbi)
+    fail(`the errors of the exported C function \`${fn.name}\` reach a try/catch`, fn.pos, "catch them inside the function");
   if (ctx.resultMode && fn.body.contracts?.some(c => c.kind === "ensures"))
     fail(`\`${fn.name}\` has ensures contracts, and its errors reach a try/catch`, fn.pos, "catch the errors inside the function");
   if (fn.constant) {
@@ -2539,7 +2540,10 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   const vis = exported && !m.isPrivate ? "pub " : "";
   const lent = lentMethod(mi);
   ctx.currentLent = lent;
-  const retCode = lent ? borrowedReturnType(lent, mi.ret, ctx)!.replace("&'a ", "&") : mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${writableResult(mi, renderType(mi.ret, ctx.uses)) ?? renderType(generatorOutput(mi.ret, ctx), ctx.uses)}`;
+  const returnsErrors = fallible(mi, ctx);
+  if (returnsErrors) checkFallible(m, info, mi);
+  const value = mi.lends ? "" : writableResult(mi, renderType(mi.ret, ctx.uses)) ?? renderType(generatorOutput(mi.ret, ctx), ctx.uses);
+  const retCode = returnsErrors ? ` -> Result<${value}, crate::RustTsError>` : lent ? borrowedReturnType(lent, mi.ret, ctx)!.replace("&'a ", "&") : mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${value}`;
   out.comments(m.comments, { doc: true });
   if (writtenThrough(mi) && !info.isTrait) out.line("#[allow(dead_code)]");
   const display = m.name === "toString" && info.standard?.display &&
@@ -2557,7 +2561,9 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
       out.dedent();
     } else {
       enterMethod(mi, ctx);
+      ctx.resultMode = returnsErrors;
       emitBody(body, mi.ret, m.name, m.pos, out, ctx, mi.params);
+      ctx.resultMode = false;
       leaveMethod(ctx);
     }
     out.line("}");
@@ -2583,7 +2589,9 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
   ctx.pushScope();
   const params = (ctor?.params ?? []).map((p, i) => declareParam(p.name, sig.params[i]!, ctx));
   out.comments(ctor?.comments, { doc: true });
-  methodHeader(`${vis}fn new(${params.join(", ")}) -> Self`, info, sig, out, ctx);
+  // The errors of the constructor reach a try/catch: it returns them (methodErrors.ts).
+  ctx.resultMode = !!info.ctor && fallible(info.ctor, ctx);
+  methodHeader(`${vis}fn new(${params.join(", ")}) -> ${ctx.resultMode ? "Result<Self, crate::RustTsError>" : "Self"}`, info, sig, out, ctx);
   out.indent();
   emitDefaults(sig.params, out, ctx);
   emitConstantAliases(body, out, ctx);
@@ -2667,7 +2675,8 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
     inits.push(v === rn ? rn : `${rn}: ${v}`);
   }
   out.comments(ctor?.body?.endComments, { blankLines: false });
-  out.line(inits.length ? `Self { ${inits.join(", ")} }` : "Self");
+  out.line(okValue(inits.length ? `Self { ${inits.join(", ")} }` : "Self", ctx));
+  ctx.resultMode = false;
   out.dedent();
   out.line("}");
   out.comments(ctor?.after);

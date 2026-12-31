@@ -290,7 +290,7 @@ Output:
 - `bigint` and `number` do not mix in an operation: write `BigInt(n)` or `Number(big)`. `**` applies to two `bigint` values. For numbers, use `Math.pow`.
 - `BigInt(text)`, `big.toString(16)`, `BigInt.asIntN(64, big)` and `BigInt.asUintN(64, big)` give the results of JavaScript. A `bigint` can be a Map key.
 - `console.log(big)` prints `5n`, and `` `${big}` `` is `5`. A list printed whole shows its values without the `n`.
-- A `try` catches the errors of these operations, with the class and the message of Node.js: a division by zero, a result that is too large, `BigInt("abc")` and `BigInt(1.5)`. It also catches a DataView access outside its bounds. Without a `try`, the error ends the program. An error that starts in a method or a callback called inside a `try` is refused at compile time, as for `throw`. See [rangeErrors.ts](examples/rangeErrors.ts).
+- A `try` catches the errors of these operations, with the class and the message of Node.js: a division by zero, a result that is too large, `BigInt("abc")` and `BigInt(1.5)`. It also catches a DataView access outside its bounds. Without a `try`, the error ends the program. An error that starts in a callback called inside a `try` is refused at compile time, as for `throw`. See [rangeErrors.ts](examples/rangeErrors.ts).
 
 See [bigInts.ts](examples/bigInts.ts).
 
@@ -1704,9 +1704,10 @@ rejected: retries must not be negative
 *Node.js: same output.*
 
 - `catch` receives `Error`, `TypeError`, `RangeError` and `SyntaxError`, and the failures of `JSON.parse`, `new RegExp`, files, `fetch`, JWT verification and PostgreSQL, with the messages of Node.js.
-- Only the functions whose errors can reach a `try` return a `Result` in Rust. Elsewhere the code is unchanged.
+- The errors of functions, methods and constructors reach the `try`, at any depth and from any module, also through an interface. See [methodErrors.ts](examples/methodErrors.ts).
+- Only the functions and methods whose errors can reach a `try` return a `Result` in Rust. Elsewhere the code is unchanged.
 - Outside a `try`, `throw` stops the program with a panic.
-- An error thrown inside an array callback or a method cannot yet reach a `try` outside of it.
+- An error thrown inside an array callback cannot yet reach a `try` outside of it. The same limit applies to the methods that Rust calls itself: a declared operator, `next()`, `toString()`, `equals()` and `compareTo()`.
 
 ## 9. Pattern matching
 

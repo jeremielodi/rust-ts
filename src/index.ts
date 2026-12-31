@@ -264,7 +264,7 @@ export function main(argv: string[]): void {
       protect(target.slice(0, -5) + ".mjs");
       const dir = mkdtempSync(join(tmpdir(), "rust-ts-wasm-"));
       try {
-        const bindings = wasmBindings(program);
+        const bindings = wasmBindings(program, rust);
         const rs = join(dir, "lib.rs");
         writeFileSync(rs, rust + bindings.rust);
         writeRuntime(rs, runtime);

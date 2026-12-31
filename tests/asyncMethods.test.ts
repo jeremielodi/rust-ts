@@ -94,8 +94,6 @@ describe("async methods: the refused uses", () => {
     ["class A {\n  f(): int {\n    return 1;\n  }\n}\nasync function main(): Promise<void> {\n  const a = new A();\n  console.log(await a.f());\n}", /`A\.f` is not async: remove await/],
     ["interface Shape {\n  area(): double;\n}\nclass Square implements Shape {\n  async area(): Promise<double> {\n    return 1.0;\n  }\n}", /the async method `area` implements a method of `Shape`/],
     ["class A {\n  async f(): int {\n    return 1;\n  }\n}", /an async method returns a Promise<T>/],
-    // The errors of methods cannot reach a try yet.
-    ["class A {\n  async f(): Promise<int> {\n    throw new Error(\"no\");\n  }\n}\nasync function main(): Promise<void> {\n  const a = new A();\n  try {\n    console.log(await a.f());\n  } catch (e) {\n    console.log(\"caught\");\n  }\n}", /cannot be caught yet/],
   ])("%s", (source, message) => {
     expect(compileError(source).message).toMatch(message);
   });

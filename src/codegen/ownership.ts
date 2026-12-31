@@ -12,6 +12,8 @@ import { isSyncType, syncConsumes } from "./sync.js";
 import { isSharedType, refuseSharedChange } from "./shared.js";
 import { forEachExpr, consumingMethods, fail, mutators, newErrorFlow, switchCovers, type Ctx, type ErrorSite, type FnSig, type ParamInfo, type TypeInfo } from "./context.js";
 import { analyzeErrors } from "./errors.js";
+import { fieldErrors, keepMethods } from "./methodErrors.js";
+import { declareConstants } from "./moduleConstants.js";
 import { HASH } from "./nodeBuiltins.js";
 import { callSig, inferType, patternBindingType } from "./expr.js";
 import { patternLeaf } from "./matchPatterns.js";
@@ -107,6 +109,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       else if (item.kind === "ClassDecl" || (item.kind === "InterfaceDecl" && item.methods.length)) {
         const cls = ctx.types.get(item.name)!;
         if (item.kind === "ClassDecl" && item.ctor?.body) scan([item.ctor.body], cls.ctor, cls);
+        if (item.kind === "ClassDecl") fieldErrors(item, cls, ctx);
         for (const m of item.methods) {
           if (m.body) scan([m.body], cls.methods.get(m.name), cls);
         }
@@ -118,12 +121,15 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
   }
   flows.forEach(check => check());
   analyzeErrors(ctx);
+  keepMethods(ctx);
 
   function scan(body: Stmt[], sig?: FnSig, cls?: TypeInfo): void {
     const typeParams = cls?.typeParams && sig?.typeParams
       ? [...cls.typeParams, ...sig.typeParams] : sig?.typeParams ?? cls?.typeParams;
     enterGenerics(typeParams, ctx);
     ctx.currentClass = cls;
+    ctx.pushScope();
+    declareConstants(ctx, !sig);
     ctx.pushScope();
     const bindings = new Map<object, { name: string; decl: object; param?: ParamInfo; depth: number }>();
     let depth = 0;
@@ -197,6 +203,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       }
     }
     // println! borrows all its arguments at once: a number read through an alias is copied first.
+    /** `${x}`, "a" + x, String(x): the toString() of a class can throw. */
+    function converted(e: Expr): void {
+      const info = ctx.types.get(inferType(e, ctx).name);
+      const shown = info?.standard?.display ? info.methods.get("toString") : undefined;
+      if (shown) site({}, "implicit", e.pos, shown);
+    }
     function holdPrinted(args: Expr[]): void {
       const parts = args.flatMap(printedParts);
       wantTexts(parts, ctx);
@@ -301,6 +313,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         }
         case "TemplateExpr":
           e.spans.forEach(span => visit(span.expr));
+          e.spans.forEach(span => converted(span.expr));
           holdPrinted([e]);
           break;
         case "Identifier": {
@@ -308,7 +321,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           // A function used as a value: its errors would come from a callback.
           if (v && ctx.fns.has(e.name)) ctx.shadowedFunctions.add(e);
           if (!v && ctx.fns.has(e.name)) usedAsValue(ctx.fns.get(e.name));
-          if (!v && ctx.fns.has(e.name) && !ctx.importedFns.has(e.name)) site(e, "value", e.pos, ctx.fns.get(e.name));
+          if (!v && ctx.fns.has(e.name) && !ctx.isForeign(e.name)) site(e, "value", e.pos, ctx.fns.get(e.name));
           const b = v && bindings.get(v);
           if (!b) return;
           markRead(b.decl, false);
@@ -465,6 +478,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(e.left);
             visit(e.right);
             if (throwsRangeError(e, ctx)) site(e, "builtin", e.pos);
+            if (e.op === "+") for (const [text, value] of [[e.left, e.right], [e.right, e.left]] as const)
+              if (isString(inferType(text, ctx))) converted(value);
           }
           break;
         case "UnaryExpr": visit(e.operand, e.op === "delete" ? "mut" : undefined); break;
@@ -522,7 +537,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const name = e.callee.name;
             const imported = ctx.importedFns.get(name);
             if ((name.startsWith("auth:") && name !== "auth:uuid") || imported?.source === "node:fs/promises" || (name === "fetch" && ctx.unbound(name))) failing = ["builtin"];
-            else if (!imported && ctx.fns.has(name) && !ctx.fns.get(name)!.ret.generatorName) failing = ["call", ctx.fns.get(name)];
+            else if (ctx.fns.has(name) && !ctx.isForeign(name) && !ctx.fns.get(name)!.ret.generatorName) failing = ["call", ctx.fns.get(name)];
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
             const { object, property } = e.callee;
@@ -539,7 +554,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               const staticOwner = object.kind === "Identifier" && !ctx.lookup(object.name) && ctx.types.has(object.name) ? object.name : undefined;
               const owner = object.kind === "ThisExpr" ? ctx.currentClass : ctx.types.get(staticOwner ?? recvTy.name);
               const method = owner?.methods.get(property) ?? heldMethod(recvTy, property, ctx);
+              const outer = !method && object.kind === "Identifier" && !ctx.lookup(object.name) ? ctx.namespaces.get(object.name)?.functions.get(property) : undefined;
               if (method) failing = ["method", method];
+              else if (outer) failing = ["call", outer];
             }
             // res.status(...), res.json(...) in a middleware: the reply of the request, a &mut ExpressResponse.
             // `p.add(x)` after `p !== undefined`: a method of the class that p holds, not Set.add.
@@ -561,6 +578,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             visit(e.callee, "ref");
           }
           noteSelfArgs(e, fn, ctx);
+          if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && e.callee.name === "String" && ctx.unbound("String") && e.args[0]) converted(e.args[0]);
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier") {
             lendSlices(e.args, fn, e.callee.name, ctx);
             noteImplArgs(e, a => a.kind === "Identifier" ? bindings.get(ctx.lookup(a.name)!)?.param : undefined, ctx);
@@ -695,6 +713,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           markIterated(source, ctx);
           if (s.kind === "ForOfStmt" && source?.type.generatorName)
             site(s, "call", s.pos, ctx.fns.get(source.type.generatorName));
+          else if (s.kind === "ForOfStmt" && source?.kind === "iterator") {
+            const next = ctx.types.get(source.type.name)?.methods.get("next");
+            if (next) site(s, "implicit", s.pos, next);
+          }
           const item = source?.item ?? UNKNOWN;
           // Loop variables, with the declaration that records their mutation.
           const vars: [string, Ty, object][] = s.kind !== "ForOfStmt" ? []
@@ -900,6 +922,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     }
     for (const { alias, loops, source, pos } of loopUses) if (loops.some(l => alias.inLoops.has(l))) conflicts.push({ source, alias, pos });
     if (conflicts[0]) usedWhileLent(conflicts[0].source, conflicts[0].alias.name, conflicts[0].pos);
+    ctx.popScope();
     ctx.popScope();
     ctx.currentClass = undefined;
     leaveGenerics(typeParams, ctx);

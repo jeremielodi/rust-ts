@@ -21,6 +21,7 @@ import { originImport, reexportOrigin } from "./reexports.js";
 import { applyComments } from "./codegen/comments.js";
 import { Ctx, fail, rustName } from "./codegen/context.js";
 import { generate, prepare } from "./codegen/stmt.js";
+import { linkErrors } from "./codegen/methodErrors.js";
 import { usesTimers } from "./codegen/timers.js";
 import { inferExportedBorrows } from "./codegen/borrows.js";
 import { shareInterfaces } from "./codegen/sharedInterfaces.js";
@@ -153,7 +154,7 @@ function bindImports(unit: Unit, dep: Unit, imp: ImportDecl, reserved: Set<strin
       local = rustName(local);
       while (reserved.has(local)) local += "_";
       reserved.add(local);
-      ctx.importedFns.set(b.local, { name: b.name, source: dep.path, rust: local });
+      ctx.importedFns.set(b.local, { name: b.name, source: dep.path, rust: local, module: true });
     } else {
       if (local !== name && b.via) fail(`${b.via} is a type, and this module uses the name ${name} too`, b.pos, "rename one of them");
       if (local !== name) fail("type aliases in imports are not supported", b.pos, "import " + name + " under its original name");
@@ -499,6 +500,7 @@ export function compileModules(source: string, file: string, program: Program, e
   importReturnedInterfaces(emission);
   shareInterfaces(emission.filter(unit => !unit.twin));
   reconcileTraits(emission.filter(unit => !unit.twin));
+  linkErrors(emission.filter(unit => !unit.twin), root, sharedModules, atSource);
   if (!application && !sharedModules) {
     const analyzed = emission.filter(unit => !unit.twin);
     linkMethods(analyzed, root);

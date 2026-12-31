@@ -872,7 +872,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (!info.isClass) fail(`\`${e.className}\` is an interface: \`new\` is not allowed`, e.pos, "declare a `class` with a constructor");
       checkAccess(ctx, info.name, "constructor", e.pos);
       const { sig, args } = constructorInstance(e, ctx, true, expected);
-      return `${info.name}${turbofish(args, ctx)}::new(${emitArgs(e.args, sig, `new ${e.className}`, e.pos, ctx)})`;
+      const made = `${info.name}${turbofish(args, ctx)}::new(${emitArgs(e.args, sig, `new ${e.className}`, e.pos, ctx)})`;
+      return info.ctor ? callResult(made, e, info.ctor, ctx) : made;
     }
   }
 }
@@ -1864,7 +1865,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     return orderArguments(e, undefined, instance.sig, ctx, values => {
       const call = `${path}(${emitArgs(values, instance.sig, label, e.pos, ctx)})` +
         (e.awaited ? ".await" : "");
-      return target.symbol.kind === "function" ? callResult(call, e, declared, ctx) : call;
+      return target.symbol.kind === "local" ? call : callResult(call, e, declared, ctx);
     });
   }
 
@@ -1990,7 +1991,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     if (m.receiver !== "none") fail(`\`${c.property}\` is not a static method`, c.pos, `call it on an instance: obj.${c.property}()`);
     const instance = instantiate(m, m.typeParams, e, ctx, inferType, true, expected);
     const args = emitArgs(e.args, instance.sig, `\`${info.name}.${c.property}\``, e.pos, ctx);
-    return awaitMethod(`${info.name}::${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, m, info, c.property);
+    return callResult(awaitMethod(`${info.name}::${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, m, info, c.property), e, m, ctx);
   }
 
   const filledArray = emitFilledArray(e, ctx, expected);
@@ -2114,7 +2115,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     const instance = instantiate(m, m.typeParams, e, ctx, inferType, true, expected, declaration);
     return orderArguments(e, c.object, instance.sig, ctx, values => {
       const args = emitArgs(values, instance.sig, `\`${c.property}\``, e.pos, ctx);
-      const call = awaitMethod(`${recv}.${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, declaration, info, c.property);
+      const call = callResult(awaitMethod(`${recv}.${rustName(c.property)}${turbofish(instance.args, ctx)}(${args})`, e, declaration, info, c.property), e, declaration, ctx);
       return lentCallCode(e, call, declaration.lends, instance.sig.ret, ctx, t => requireBound(t, "Clone", ctx));
     });
   }

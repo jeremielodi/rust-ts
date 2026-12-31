@@ -288,7 +288,7 @@ export function writeThroughCall(e: CallExpr, ctx: Ctx): { changed: boolean; oth
       let local = variant;
       while (ctx.fns.has(local) && ctx.fns.get(local) !== home.ctx.fns.get(variant)) local += "_";
       ctx.fns.set(local, home.ctx.fns.get(variant)!);
-      ctx.importedFns.set(local, { name: variant, source: module, rust: `crate::${module}::${rustName(variant)}` });
+      ctx.importedFns.set(local, { name: variant, source: module, rust: `crate::${module}::${rustName(variant)}`, module: true });
       c.name = local;
     } else c.name = variant;
   }

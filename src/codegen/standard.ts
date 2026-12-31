@@ -1,5 +1,6 @@
 import type { ClassDecl, Expr, MethodDecl } from "../ast.js";
 import { fail, rustName, type Ctx, type TypeInfo } from "./context.js";
+import { fallible } from "./errors.js";
 import { genericList } from "./generics.js";
 import { isHashable, renderType } from "./types.js";
 
@@ -121,7 +122,7 @@ ${keys.map(k => "        std::hash::Hash::hash(&self." + k + ", state);").join("
   if (hooks.factory || canOmit) {
     const args = (info.ctor?.params ?? []).map(() => "None").join(", ");
     impl("Default", `    fn default() -> Self {
-        ${hooks.factory ? "Self::__rust_ts_default()" : "Self::new(" + args + ")"}
+        ${hooks.factory ? "Self::__rust_ts_default()" : "Self::new(" + args + ")" + (info.ctor && fallible(info.ctor, ctx) ? ".unwrap_or_else(|error| error.uncaught())" : "")}
     }`);
   }
   return lines;

@@ -1,61 +1,98 @@
 // try/catch. A JavaScript error travels as `Err(RustTsError)`: inside a try block it
 // breaks out of the block (`break 'try_1 Err(error)`), and a function whose errors can
 // reach a try returns `Result<T, RustTsError>` so that `?` gives them to its caller.
-// Only those functions change: an error no try can catch ends the program as before
+// Methods and constructors do the same (methodErrors.ts). Only those functions change: an error no try can catch ends the program as before
 // (a panic for `throw`, a message and exit status 1 for JSON.parse, fetch, readFile, pg).
 
-import type { CallExpr, Expr, ThrowStmt, TryStmt } from "../ast.js";
-import { fail, type Ctx, type ErrorSite, type FnSig } from "./context.js";
+import type { Expr, ThrowStmt, TryStmt } from "../ast.js";
+import { fail, type Ctx, type ErrorFlow, type ErrorSite, type FnSig } from "./context.js";
 import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./expr.js";
+import { forEachNode } from "./lending.js";
 import { ERROR, STRING, ty, type Ty } from "./types.js";
+
+/** The declared signature: a generic method is specialized for each receiver. */
+export const declared = (sig: FnSig): FnSig => sig.origin ?? sig;
+
+/** The function or the method returns its errors: `Result<T, RustTsError>`. */
+export const fallible = (sig: FnSig, ctx: Ctx): boolean => ctx.errors.results.has(declared(sig));
 
 /** Which functions throw and which return a Result, once the ownership pass recorded every site. */
 export function analyzeErrors(ctx: Ctx): void {
-  const flow = ctx.errors;
-  const inTry = new Map<TryStmt, ErrorSite[]>();
-  for (const s of flow.sites) {
-    if (s.target === "try" && s.kind !== "value") inTry.set(s.tryNode!, [...(inTry.get(s.tryNode!) ?? []), s]);
+  followErrors([ctx]);
+  checkErrors(ctx);
+}
+
+function siteFails(s: ErrorSite, flow: ErrorFlow): boolean {
+  switch (s.kind) {
+    case "throw": case "rethrow": case "builtin": return true;
+    case "call": case "method": case "implicit": return flow.throwing.has(declared(s.callee!));
+    case "finally": return flow.sites.some(x => x.target === "try" && x.tryNode === s.node && x.kind !== "value" && siteFails(x, flow));
+    // A function used as a value does not throw where it is written.
+    case "value": return false;
   }
-  const bodyFails = (t: TryStmt): boolean => (inTry.get(t) ?? []).some(fails);
-  // A function used as a value does not throw where it is written.
-  function fails(s: ErrorSite): boolean {
-    switch (s.kind) {
-      case "throw": case "rethrow": case "builtin": return true;
-      case "call": case "method": return flow.throwing.has(s.callee!);
-      case "finally": return bodyFails(s.node as TryStmt);
-      case "value": return false;
-    }
-  }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const s of flow.sites) {
-      if (s.owner && s.target === "fn" && !flow.throwing.has(s.owner) && fails(s)) {
-        flow.throwing.add(s.owner);
-        changed = true;
+}
+
+/** The methods of an interface with those of its classes, which share one Rust signature. */
+function sameSignature(ctxs: Ctx[]): { spec: FnSig; impl: FnSig }[] {
+  const links: { spec: FnSig; impl: FnSig }[] = [];
+  for (const ctx of ctxs) {
+    for (const cls of ctx.types.values()) for (const trait of cls.isClass ? cls.traits : []) {
+      for (const [name, spec] of ctx.types.get(trait)?.methods ?? []) {
+        const impl = cls.methods.get(name);
+        if (impl && declared(impl) !== declared(spec)) links.push({ spec: declared(spec), impl: declared(impl) });
       }
     }
+    for (const rule of ctx.blankets) for (const fn of rule.functions) {
+      const spec = ctx.types.get(rule.target)?.methods.get(fn.name), impl = ctx.fns.get(fn.name);
+      if (spec && impl) links.push({ spec: declared(spec), impl });
+    }
+  }
+  return links;
+}
+
+/** The modules given are analyzed together. `open`: what other programs may call in a try. */
+export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
+  const throwing = new Set<FnSig>(), results = new Set<FnSig>();
+  for (const ctx of ctxs) Object.assign(ctx.errors, { throwing, results });
+  const links = sameSignature(ctxs);
+  let changed = true;
+  const add = (set: Set<FnSig>, f: FnSig) => {
+    if (!set.has(f)) { set.add(f); changed = true; }
+  };
+  while (changed) {
+    changed = false;
+    for (const { errors: flow } of ctxs) for (const s of flow.sites)
+      if (s.owner && s.target === "fn" && !throwing.has(s.owner) && siteFails(s, flow)) add(throwing, s.owner);
+    // A call through the interface may reach any of its classes.
+    for (const { spec, impl } of links) if (throwing.has(impl)) add(throwing, spec);
   }
   // Calls inside a try, then the calls their functions make outside any try.
-  const result = (f: FnSig) => {
-    if (!flow.results.has(f)) { flow.results.add(f); changed = true; }
-  };
-  for (const s of flow.sites) if (s.kind === "call" && s.target === "try" && fails(s)) result(s.callee!);
+  const calls = ctxs.flatMap(({ errors: flow }) => flow.sites.filter(s => (s.kind === "call" || s.kind === "method") && siteFails(s, flow)));
+  for (const s of calls) if (s.target === "try") add(results, declared(s.callee!));
+  for (const f of open ?? []) if (throwing.has(f)) add(results, f);
   changed = true;
   while (changed) {
     changed = false;
-    for (const s of flow.sites) {
-      if (s.kind === "call" && s.target === "fn" && s.owner && flow.results.has(s.owner) && fails(s)) result(s.callee!);
+    for (const s of calls) if (s.target === "fn" && s.owner && results.has(s.owner)) add(results, declared(s.callee!));
+    for (const { spec, impl } of links) if (results.has(spec) || results.has(impl)) {
+      add(results, spec);
+      add(results, impl);
     }
   }
-  for (const t of inTry.keys()) if (bodyFails(t)) flow.fallibleTries.add(t);
+  for (const { errors: flow } of ctxs) for (const s of flow.sites)
+    if (s.target === "try" && s.kind !== "value" && siteFails(s, flow)) flow.fallibleTries.add(s.tryNode!);
+}
+
+/** The errors that a try cannot catch yet are refused. */
+export function checkErrors(ctx: Ctx): void {
+  const flow = ctx.errors;
   for (const s of flow.sites) {
     const reachesTry = s.lexicalTry || (!!s.owner && flow.results.has(s.owner));
-    const thrown = s.kind === "value" ? flow.throwing.has(s.callee!) : fails(s);
-    if (!thrown) continue;
-    if (s.kind === "method" && (s.target === "try" || (s.target === "fn" && s.owner && flow.results.has(s.owner))))
-      fail("errors thrown by methods and constructors cannot be caught yet", s.pos, "move the code into a function, or catch the error inside the method");
-    if ((s.target === "callback" || s.kind === "value") && reachesTry)
+    const thrown = s.kind === "value" ? flow.throwing.has(declared(s.callee!)) : siteFails(s, flow);
+    if (!thrown || !reachesTry) continue;
+    if (s.kind === "implicit")
+      fail("errors thrown by the next() of an iterator, or by the toString() of a value put in a text, cannot be caught yet", s.pos, "catch the error inside that method");
+    if (s.target === "callback" || s.kind === "value")
       fail("an error thrown in a callback cannot be caught yet", s.pos, "catch it inside the callback, or use a for...of loop");
   }
 }
@@ -63,7 +100,7 @@ export function analyzeErrors(ctx: Ctx): void {
 /** Where the error of a site goes: to the try block around it, to the caller through `?`, or nowhere. */
 function destination(node: object, ctx: Ctx): "try" | "return" | undefined {
   const site = ctx.errors.byNode.get(node);
-  if (!site || site.target === "callback" || site.kind === "value") return undefined;
+  if (!site || site.target === "callback" || site.kind === "value" || site.kind === "implicit") return undefined;
   if (site.target === "try") return ctx.errors.fallibleTries.has(site.tryNode!) ? "try" : undefined;
   return ctx.resultMode ? "return" : undefined;
 }
@@ -78,6 +115,16 @@ function tryLabel(node: object, ctx: Ctx) {
 /** Whether a fallible operation gives its error to a try or a caller here (its Result form is needed). */
 export function catches(node: object, ctx: Ctx): boolean {
   return destination(node, ctx) !== undefined;
+}
+
+/** Part of the expression gives its error to a try or to the caller: it cannot be written in a Rust closure. */
+export function leaves(e: Expr, ctx: Ctx): boolean {
+  let found = false;
+  forEachNode(e, n => {
+    if (catches(n, ctx)) found = true;
+    return n.kind !== "ArrowExpr" && !found;
+  });
+  return found;
 }
 
 /** A `Result<T, RustTsError>` expression as the value T: the error goes to the try block or the caller. */
@@ -113,8 +160,8 @@ function raise(error: string, node: object, ctx: Ctx): string {
 }
 
 /** A call to a function that returns a Result: its error goes on, or ends the program when nothing catches it. */
-export function callResult(code: string, e: CallExpr, sig: FnSig, ctx: Ctx): string {
-  if (sig.ret.generatorName || !ctx.errors.results.has(sig)) return code;
+export function callResult(code: string, e: Expr, sig: FnSig, ctx: Ctx): string {
+  if (sig.ret.generatorName || !fallible(sig, ctx)) return code;
   return catches(e, ctx) ? propagate(code, e, ctx) : `${code}.unwrap_or_else(|error| error.uncaught())`;
 }
 

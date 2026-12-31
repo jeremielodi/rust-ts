@@ -6,7 +6,7 @@ const scalars = new Map(Object.entries({
   float: "f32", double: "f64", boolean: "bool", bool: "bool", void: "()",
 }));
 
-export function wasmBindings(program: Program) {
+export function wasmBindings(program: Program, rust = "") {
   const wrappers: string[] = [];
   const methods: string[] = [];
   for (const fn of program.body) {
@@ -25,6 +25,8 @@ export function wasmBindings(program: Program) {
       return type;
     };
     const result = scalar(fn.returnType);
+    if (new RegExp(`\\bfn ${rustName(fn.name)}\\([^{]*-> Result<`).test(rust))
+      throw new Error(`the errors of the WebAssembly export ${fn.name} reach a try/catch: throw them from another function that it calls`);
     const types = fn.params.map(p => scalar(p.type));
     const names = types.map((_, i) => "a" + i);
     const params = types.map((t, i) => names[i] + ": " + (t === "bool" ? "i32" : t));
