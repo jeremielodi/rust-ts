@@ -13,6 +13,7 @@ import { readLayout } from "./layout.js";
 import { SourceComments } from "./sourceComments.js";
 import { syntaxError } from "./oxcDiagnostics.js";
 import { lowerOptionalChain } from "./optionalChain.js";
+import { expandPromises } from "./promiseExecutors.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
 import { expandNamespaceImports, namespaceMember, referencedNames } from "./namespaceImports.js";
@@ -33,6 +34,7 @@ export function parse(source: string, file = "input.ts", deferPatterns = false):
   const error = result.errors[0];
   if (error) throw syntaxError(source, error);
   expandNamespaceImports(result.program);
+  if (source.includes("new Promise")) expandPromises(result.program);
   return lowerDestructuring(new Lowering(source, result.comments, dirname(resolve(file)), result.program, deferPatterns).program());
 }
 

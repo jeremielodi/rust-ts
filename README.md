@@ -269,7 +269,43 @@ tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 - `await new Promise(r => setTimeout(r, ms))` attend avec la minuterie de Tokio. Un délai négatif attend comme 0.
 - Les erreurs des appels atteignent un `try` ou l'appelant : `try { const [a, b] = await Promise.all([f(), g()]); } catch (e) { ... }`. Le `catch` reçoit la première erreur survenue. Rust attend d'abord la fin des autres appels, alors que Node.js entre tout de suite dans le `catch` et laisse les autres finir derrière. Un argument qui lève une erreur (`f(check(n))`) est évalué avant le départ des appels. Voir [promiseErrors.ts](examples/async/promiseErrors.ts).
 - La fonction fléchée peut ne rien renvoyer : `await Promise.all(items.map(async item => { await save(item); }))`.
-- Ne sont pas encore pris en charge : une promesse rangée dans une variable, `Promise.allSettled` / `race`, et `new Promise` hors de l'attente.
+- Ne sont pas encore pris en charge : une promesse rangée dans une variable, et `Promise.allSettled` / `race`.
+
+#### new Promise
+
+`new Promise((resolve, reject) => { ... })` attend une valeur qu'un callback ou une minuterie donne plus tard :
+
+```ts
+function read(id: int): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (id < 0) return reject(new Error("negative id"));
+    load(id, resolve, reject);
+  });
+}
+```
+
+```rust
+async fn read(id: i32) -> Result<String, crate::RustTsError> {
+    let promise = crate::RustTsPromise::<String>::new();
+    let resolve = promise.resolve();
+    let reject = promise.reject();
+    if id < 0 {
+        reject.call(crate::RustTsError::new("Error", String::from("negative id")));
+    } else {
+        load(id, |value: &str| resolve.call(value.to_owned()), |error: &crate::RustTsError| reject.call(error.clone()));
+    }
+    Ok(promise.settled().await?)
+}
+```
+
+- Une promesse s'attend ou se renvoie dans une instruction à elle : `const x = await new Promise<string>(...)`, `x = await new Promise<string>(...)`, `await new Promise<void>(...)` ou `return new Promise(...)`. Une fonction qui renvoie `new Promise` n'a pas besoin de `async`.
+- Le type vient de `new Promise<string>`, du type de la variable ou du type de retour `Promise<string>`.
+- `resolve` et `reject` s'appellent dans la fonction, dans une minuterie ou dans un callback, et se passent comme des fonctions : `bus.on(resolve)`. Seul le premier appel compte. `reject` prend une `Error`.
+- Un `reject`, ou une erreur lancée par la fonction, atteint le `try` autour du `await`, ou l'appelant.
+- Une promesse dont personne n'appelle `resolve` ni `reject` attend sans fin : le programme ne s'arrête pas, alors que Node.js se termine quand il n'a plus rien à faire.
+- `return` est accepté dans les `if` de la fonction, pas encore dans ses boucles, ses `switch` et ses `try`.
+
+Essaie `rust-ts run examples/async/newPromise.ts`.
 
 #### setTimeout et setInterval
 
@@ -324,7 +360,7 @@ crate::RustTsTimer::new().interval(std::time::Duration::from_millis(60000), move
 - Le rappel peut arrêter son propre minuteur (`clearInterval(poll)` devient `poll.clear()`). Un minuteur gardé dans une variable `T | undefined` est arrêté par `crate::rust_ts_clear_timer(t)`.
 - Un rappel async (`setTimeout(async () => { ... }, ms)`, ou une fonction async donnée par son nom) s'exécute jusqu'au bout. Les tours d'un `setInterval` async se chevauchent, comme dans Node.js ; ils ne peuvent donc pas modifier une variable capturée.
 - Le délai vaut au moins 1 ms, comme dans Node.js. Les minuteurs sont écrits dans `rust_ts/timers.rs`.
-- Ne sont pas encore pris en charge : les arguments après le délai, `new Promise((resolve, reject) => ...)` en général, et un état partagé modifié par plusieurs rappels.
+- Ne sont pas encore pris en charge : les arguments après le délai, et un état partagé modifié par plusieurs rappels.
 
 Essaie `rust-ts run examples/promises.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/promises.ts`. `examples/http/dashboard.ts` charge ses chiffres ensemble dans des routes Express ; `tests/promises.test.ts` compare les deux exemples à Node.js.
 

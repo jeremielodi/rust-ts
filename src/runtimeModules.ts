@@ -59,7 +59,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "auth", about: "JWT and bcrypt", code: features => authRuntime(features) },
   { name: "hash", about: "node:crypto createHash", code: f => f.has("sha2") ? hashRuntime : undefined },
   { name: "socket_pg", about: "Socket.IO broadcasts over PostgreSQL", code: f => f.has("socketPg") ? socketPgRuntime : undefined },
-  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\brust_ts_try_(?:fixed|radix)\b|\bRustTsRegExp::parse\b|\bRustTs(?:Locale|Zone|Currency)::(?:try_)?of\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws") || features.has("jwt") || features.has("bcrypt")
+  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsPromise\b|\brust_ts_try_(?:fixed|radix)\b|\bRustTsRegExp::parse\b|\bRustTs(?:Locale|Zone|Currency)::(?:try_)?of\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws") || features.has("jwt") || features.has("bcrypt")
     || features.has("sha2") ? withErrorFields(errorRuntime(features.has("json"), features.has("fs")), errorFieldsOf(rust)) : undefined },
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? expressRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },

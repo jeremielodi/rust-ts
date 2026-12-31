@@ -57,6 +57,7 @@ import { RESPONSE_METHODS, isResponse } from "./express.js";
 import { arrayFrom } from "./expr.js";
 import { dateSetter, localeCall } from "./dates.js";
 import { accumulatorType } from "./accumulators.js";
+import { settles } from "./promiseHandles.js";
 import { numberFormatCall } from "./numberLocales.js";
 import { regexCallbackTypes } from "./regex.js";
 import { regExpNewFails } from "./regexNew.js";
@@ -710,6 +711,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const spawnDepth = depth;
             spawnStack.push({ depth: spawnDepth, crossing: spawn.crossing });
           }
+          if (settles(e, ctx)) visit((e as CallExpr).callee, "ref");
           const locale = localeCall(e, ctx) ?? numberFormatCall(e, ctx);
           locale?.reads.forEach(x => visit(x, "ref"));
           if (!locale) e.args.forEach((a, i) => {

@@ -13,6 +13,7 @@ import { SLEEP } from "../promises.js";
 import { propagate } from "./errors.js";
 import { fail, forEachExpr, type Ctx, type FnSig } from "./context.js";
 import { UNARY, emitExpr, inferType, wrap } from "./expr.js";
+import { promiseHandleRuntime } from "./promiseHandles.js";
 import { emitJoin, joinedFails, promiseErrorRuntime } from "./promiseErrors.js";
 import { F64, UNIT, isCopy, isFloat, isInt, ty } from "./types.js";
 
@@ -151,6 +152,8 @@ pub async fn rust_ts_join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F:
   const arities = [...new Set([...rust.matchAll(/\brust_ts_join(\d+)\b/g)].map(m => Number(m[1])))].sort((a, b) => a - b);
   for (const n of arities) parts.push(joinTuple(n));
   parts.push(...promiseErrorRuntime(rust));
+  const handles = promiseHandleRuntime(rust);
+  if (handles) parts.push(handles);
   return parts.length ? parts.join("\n\n") : undefined;
 }
 

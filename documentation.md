@@ -2252,6 +2252,8 @@ Output:
 The runtime is Tokio, on one thread. Declare `Promise<T>` as the return type and await each call. The calls of `Promise.all` overlap, as on the event loop of Node.js.
 
 - Functions, methods, static methods and Express handlers may be async. `await` at the top level is refused: use an async `main`.
+- `new Promise<T>((resolve, reject) => { ... })` waits for a value that a callback or a timer gives later. Await it or return it in a statement of its own. Call `resolve` and `reject`, or pass them as functions: `bus.on(resolve)`. Only the first call counts, and `reject` takes an `Error`. A function that returns `new Promise(...)` needs no `async`. See [newPromise.ts](examples/async/newPromise.ts).
+- A promise that nobody settles waits forever, where Node.js ends a program that has nothing left to do.
 - A promise stored in a variable, `Promise.race`, `Promise.allSettled` and async methods of interfaces are not supported.
 
 #### Errors in `Promise.all`

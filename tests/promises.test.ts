@@ -73,7 +73,7 @@ describe("promises: errors", () => {
     ["  const p = Promise.all([count()]);", "Promise.all must be awaited"],
     ["  const n = 1;\n  await Promise.all([n]);", "Promise.all expects calls of async functions"],
     ["  await Promise.all([]);", "Promise.all of an empty array"],
-    ["  await new Promise((resolve, reject) => resolve(1));", "new Promise is only supported as a wait for now"],
+    ["  await new Promise((resolve, reject) => resolve(1));", "this promise has no value"],
     ["  const p = new Promise(r => setTimeout(r, 5));", "a wait must be awaited"],
   ])("%s", (body, message) => {
     expect(() => main(body)).toThrow(message);
