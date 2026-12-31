@@ -550,6 +550,8 @@ export interface MethodDecl extends Commented {
   async?: boolean;
   /** `*walk(): Generator<T> { ... }`, until codegen/iterables.ts makes a generator function of it. */
   generator?: boolean;
+  /** `get total(): int { ... }` (codegen/getters.ts). */
+  getter?: boolean;
   pos: number;
 }
 

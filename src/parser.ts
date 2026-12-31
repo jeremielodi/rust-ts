@@ -879,7 +879,10 @@ class Lowering {
         fields.push(field);
         prev = field;
       } else {
-        if (!("kind" in m) || m.kind === "get" || m.kind === "set" || m.optional) return unsupported(m);
+        if ("kind" in m && m.kind === "set") fail(m, `a setter is not supported: \`${name}\``, "write a method: setTotal(value: int): void { ... }");
+        const getter = "kind" in m && m.kind === "get";
+        if (getter && m.static) fail(m, "a static getter is not supported", "write a static method");
+        if (!("kind" in m) || m.optional) return unsupported(m);
         // constructor(private n: int): fields and assignments (parameterProperties.ts).
         const plain = m.kind === "constructor" && m.type === "MethodDefinition" ? plainConstructor(m.value) : undefined;
         for (const p of plain?.properties ?? []) {
@@ -919,7 +922,8 @@ class Lowering {
         }
         if (plain?.assignments.length && body) body = { ...body, body: [...plain.assignments, ...body.body] };
         // Calling an async generator creates a stream immediately. Only advancing it awaits.
-        const method: MethodDecl = { name, ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && !generator && { async: true }), ...(generator && { generator: true }),
+        if (getter && !sig.returnType) fail(m, `the getter \`${name}\` needs a type`, `get ${name}(): int { ... }`);
+        const method: MethodDecl = { name, ...(getter && { getter: true }), ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && !generator && { async: true }), ...(generator && { generator: true }),
           body: body ? this.block(body, true) : undefined, comments, pos };
         if (m.type === "MethodDefinition" && !method.body) fail(m, "method body expected");
         if (m.kind === "constructor") {

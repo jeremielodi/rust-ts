@@ -1909,6 +1909,8 @@ Les fonctions, méthodes et constructeurs acceptent des paramètres facultatifs 
 
 `constructor(private path: string, readonly size: int = 10) {}` déclare les champs et leur donne leur valeur, sans rien écrire dans le corps ([parameterProperties.ts](examples/parameterProperties.ts)). Un paramètre ou un champ peut être un `readonly T[]` ou un `ReadonlyArray<T>` : c'est TypeScript qui vérifie qu'on n'y écrit pas. `Number.isInteger(x)` teste un `double`.
 
+`get total(): int { ... }` déclare une valeur calculée à chaque lecture : `order.total`, sans parenthèses ([getters.ts](examples/getters.ts)). En Rust, c'est une méthode. Une classe abstraite peut en déclarer un. Il faut écrire son type. Les setters et les getters statiques sont refusés.
+
 Le ternaire exige un booléen et évalue uniquement la branche choisie. Hors d'un bloc `try`, `throw new Error(message)` produit un `panic!` Rust et arrête le programme. Pour une erreur que l’appelant doit traiter, utilise `Result<T, E>` ou `try/catch`. Voir [defaults.ts](examples/defaults.ts).
 
 ### Valeurs optionnelles

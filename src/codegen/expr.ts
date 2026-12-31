@@ -127,6 +127,7 @@ import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
 import { emitFromEntries, fromEntriesSig } from "./entries.js";
 import { STATS, emitFiles, emitStatsCall, emitStatsMember, filesSig, statsCallSig, statsMember } from "./files.js";
+import { resolveGetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
 import { emitJsonText, jsonTextSig } from "./jsonText.js";
 import { collectionLoopSig, emitCollectionLoop } from "./collectionLoops.js";
@@ -375,6 +376,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return constructorInstance(e, ctx).sig.ret;
     }
     case "MemberExpr":
+      if (resolveGetter(e, ctx, inferType)) return inferType(e, ctx);
       if (mathConstant(e, ctx) || floatConstant(e, ctx)) return F64; // Math.PI (math.ts)
       return memberType(e, ctx);
     case "CallExpr":
@@ -862,6 +864,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "AssignExpr":
       return fail("an assignment cannot be used as a value", e.pos, "write it as a separate statement");
     case "MemberExpr":
+      if (resolveGetter(e, ctx, inferType)) return emitExpr(e, ctx, expected);
       { const constant = floatConstant(e, ctx); if (constant) return constant; }
       // Math.PI → std::f64::consts::PI (math.ts)
       if (mathConstant(e, ctx)) return mathConstant(e, ctx)!;

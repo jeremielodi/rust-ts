@@ -67,6 +67,7 @@ import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeof
 import { collectionCallbackTypes } from "./collectionLoops.js";
 import { markCopied } from "./entries.js";
 import { filesFail } from "./files.js";
+import { checkGetterUse, resolveGetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
 
 
@@ -487,6 +488,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "MemberExpr":
+          if (resolveGetter(e, ctx, inferType)) { visit(e, mode); break; }
           if (mode === "mut") refuseSharedChange(e, ctx);
           readsBorrow(e.object, e, ctx);
           if (isNonNull(e.object)) ctx.readInPlace.add(e.object);
@@ -537,6 +539,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         }
         case "AssignExpr":
+          checkGetterUse(e, ctx, inferType);
           if (e.target.kind === "Identifier" && e.op === "=") {
             const b = bindings.get(ctx.lookup(e.target.name)!), decl = b?.decl as LetDecl | undefined;
             if (b && decl?.kind === "LetDecl") {
@@ -598,6 +601,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "CastExpr": visit(e.value, isTypedValue(e, ctx) ? "owned" : isErrorCast(e, ctx) ? mode : !isNonNull(e) ? undefined : mode === "mut" ? "mut" : ctx.readInPlace.has(e) ? "ref" : "owned"); break;
         case "NewExpr":
         case "CallExpr": {
+          checkGetterUse(e, ctx, inferType);
           if (mode === "ref" && e.kind === "CallExpr") wantLentMethod(e, ctx);
           // dotenv.config({ path }) reads its options (dotenv.ts).
           const options = e.kind === "CallExpr" ? dotenvOptions(e) : undefined;

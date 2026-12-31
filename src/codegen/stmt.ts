@@ -1,3 +1,4 @@
+import { readGetters } from "./getters.js";
 import { layoutAttribute } from "../layout.js";
 import { checkContractPurity } from "./contractPurity.js";
 import { checkTraits } from "./traits.js";
@@ -139,6 +140,7 @@ export function prepare(program: Program, ctx = new Ctx()): Ctx {
   ctx.tagUnion = e => tagAccess(e, ctx)?.union;
   setOrderedCollections(new Set());
   writeStored(undefined);
+  readGetters(program, ctx);
   liftGeneratorExpressions(program);
   liftArrows(program, ctx);
   collectDeclarations(program, ctx);
@@ -423,7 +425,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
           fail("a static generic method on a generic class is not supported yet", m.pos, "use a generic function or an instance method");
         enterGenerics(m.typeParams, ctx);
         info.methods.set(m.name, { ...sigOf(m.params, m.returnType), typeParams: m.typeParams,
-          ...(info.isTrait && m.body && { hasDefault: true }),
+          ...(info.isTrait && m.body && { hasDefault: true }), ...(m.getter && { getter: true }),
           receiver: m.isStatic ? "none" : "ref", ...methodAsync(m, s, ctx) });
         const generator = generatorMethods.get(m);
         if (generator) info.methods.get(m.name)!.ret.generatorName = generator;
