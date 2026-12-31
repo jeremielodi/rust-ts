@@ -12,14 +12,9 @@
 // of rust-ts for a few languages, chrono-tz for the time zones).
 import type { CallExpr, Expr, ObjectExpr } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
-import { catches, propagate } from "./errors.js";
-import { UNARY, emitExpr, inferType, rustStringLiteral, wrap } from "./expr.js";
-import { isString } from "./types.js";
+import { rustStringLiteral } from "./expr.js";
+import { LOCALES, forLocale, literalText as literal, localeVariant as variant, lookedUp, readText } from "./locales.js";
 
-/** The languages, in the order of the enum RustTsLocale. */
-const LOCALES = ["fr-FR", "fr-CA", "en-US", "en-GB", "en-CA", "sv-SE"] as const;
-/** A language alone is written as its main country. */
-const MAIN: Record<string, string> = { fr: "fr-FR", en: "en-US", sv: "sv-SE" };
 const METHODS: Record<string, string> = { toLocaleString: "any", toLocaleDateString: "date", toLocaleTimeString: "time" };
 const DATE_PARTS = ["weekday", "year", "month", "day"], TIME_PARTS = ["hour", "minute", "second"];
 const VALUES: Record<string, string[]> = {
@@ -31,7 +26,6 @@ const VALUES: Record<string, string[]> = {
 export const isLocaleMethod = (method: string): boolean => Object.hasOwn(METHODS, method);
 
 const optionsOf = (e: CallExpr): ObjectExpr | undefined => e.args[1]?.kind === "ObjectExpr" ? e.args[1] : undefined;
-const literal = (x: Expr | undefined): string | undefined => x?.kind === "Literal" && x.litKind === "string" ? String(x.value) : undefined;
 const zoneOf = (e: CallExpr): Expr | undefined => optionsOf(e)?.fields.find(f => f.name === "timeZone")?.value;
 
 /** What the call reads when it runs: the language and the time zone. */
@@ -101,27 +95,6 @@ function readOptions(e: CallExpr, method: string): Intl.DateTimeFormatOptions {
   return withDefaults(method, options as Intl.DateTimeFormatOptions);
 }
 
-function canonical(tag: string): (typeof LOCALES)[number] | undefined {
-  const known = MAIN[tag.toLowerCase()] ?? tag;
-  return LOCALES.find(l => l.toLowerCase() === known.toLowerCase());
-}
-
-const variant = (locale: string): string => locale[0]!.toUpperCase() + locale.slice(1, 2) + locale[3] + locale[4]!.toLowerCase();
-/** The special spaces of a pattern are written as escapes, to be seen. */
-const patternText = (pattern: string): string => rustStringLiteral(pattern).replace(/[\u00a0\u2009]/g, c => `\\u{${c.charCodeAt(0).toString(16)}}`);
-
-const readText = (x: Expr, what: string, hint: string, ctx: Ctx): string => {
-  const t = inferType(x, ctx);
-  if (t.name === "Option") fail(`${what} can be undefined`, x.pos, hint);
-  if (!isString(t)) fail(`${what} is a string`, x.pos, hint);
-  return x.kind === "Literal" ? emitText(x) : x.kind === "Identifier" && ctx.lookup(x.name)?.mode === "ref" ? emitExpr(x, ctx) : "&" + wrap(x, ctx, UNARY);
-};
-const emitText = (x: Expr & { kind: "Literal" }): string => rustStringLiteral(String(x.value));
-
-/** `crate::RustTsZone::of(name)`; where a try catches the RangeError, `match crate::RustTsZone::try_of(name) { ... }`. */
-const lookedUp = (type: string, text: string, e: CallExpr, known: boolean, ctx: Ctx): string =>
-  !known && catches(e, ctx) ? propagate(`crate::${type}::try_of(${text})`, e, ctx) : `crate::${type}::of(${text})`;
-
 function emitZone(e: CallExpr, zone: Expr, ctx: Ctx): string {
   const name = literal(zone);
   if (name !== undefined) {
@@ -133,25 +106,11 @@ function emitZone(e: CallExpr, zone: Expr, ctx: Ctx): string {
 }
 
 export function emitLocaleText(e: CallExpr, recv: string, method: string, ctx: Ctx): string {
-  const [language] = e.args;
-  if (!language || (language.kind === "Identifier" && language.name === "undefined"))
-    return fail(`${method} needs a language`, e.pos, `without it, Node.js uses the language of the machine: d.${method}("fr-FR")`);
   if (e.args.length > 2) fail(`${method} takes a language and options`, e.pos);
   const options = readOptions(e, method);
   const zone = zoneOf(e);
-  const written = (locale: string, pattern: string): string => zone
-    ? `${recv}.zone_text(${locale}, ${pattern}, &${emitZone(e, zone, ctx)})` : `${recv}.local_text(${locale}, ${pattern})`;
-  const tag = literal(language);
-  if (tag !== undefined) {
-    const locale = canonical(tag);
-    if (!locale) return fail(`the language ${JSON.stringify(tag)} is not supported yet`, language.pos, `supported: ${LOCALES.join(", ")}`);
-    return written(`crate::RustTsLocale::${variant(locale)}`, patternText(localePattern(locale, options)));
-  }
-  const name = ctx.freshName("locale");
-  const text = readText(language, "the language", 'give a default value: locale ?? "fr-FR"', ctx);
-  const patterns = LOCALES.map(locale => patternText(localePattern(locale, options)));
-  const value = written(name, `${name}.pick(&[${patterns.join(", ")}])`);
-  return `{\n${`let ${name} = ${lookedUp("RustTsLocale", text, e, false, ctx)};\n${value}`.split("\n").map(l => "    " + l).join("\n")}\n}`;
+  return forLocale(e, e.args[0], method, `d.${method}("fr-FR")`, ctx, locale => localePattern(locale, options), (locale, pattern) => zone
+    ? `${recv}.zone_text(${locale}, ${pattern}, &${emitZone(e, zone, ctx)})` : `${recv}.local_text(${locale}, ${pattern})`);
 }
 
 // ---------- rust_ts/date.rs ----------
@@ -166,13 +125,13 @@ function names(locale: string): string {
   };
   const period = (hour: number) => rustStringLiteral(new Intl.DateTimeFormat(locale, { hour: "numeric", hour12: true, timeZone: "UTC" })
     .formatToParts(Date.UTC(2023, 0, 1, hour)).find(p => p.type === "dayPeriod")!.value);
-  return `            RustTsLocale::${variant(locale)} => LocaleNames {
-                months: ${list("month", "long")},
-                short_months: ${list("month", "short")},
-                days: ${list("weekday", "long")},
-                short_days: ${list("weekday", "short")},
-                periods: [${period(3)}, ${period(15)}],
-            },`;
+  return `        RustTsLocale::${variant(locale)} => LocaleNames {
+            months: ${list("month", "long")},
+            short_months: ${list("month", "short")},
+            days: ${list("weekday", "long")},
+            short_days: ${list("weekday", "short")},
+            periods: [${period(3)}, ${period(15)}],
+        },`;
 }
 
 const zoneLookup = `
@@ -208,16 +167,10 @@ fn zone_offset(name: &str) -> Option<RustTsZone> {
 
 /** The Rust code of the dates written for a language. */
 export function localeRuntime(rust: string): string {
-  if (!/\bRustTsLocale\b/.test(rust)) return "";
-  const named = /\bRustTsZone::(?:try_)?of\b/.test(rust), zones = /\bRustTsZone\b/.test(rust), looked = /\bRustTsLocale::(?:try_)?of\b/.test(rust);
-  const tags = [...LOCALES.map(l => [l.toLowerCase(), l]), ...Object.entries(MAIN)];
+  if (!/\bRustTsLocale\b/.test(rust) || !/\.(?:local|zone)_text\(/.test(rust)) return "";
+  const named = /\bRustTsZone::(?:try_)?of\b/.test(rust), zones = /\bRustTsZone\b/.test(rust);
   return `
-/// The languages of toLocaleString, toLocaleDateString and toLocaleTimeString.
-#[allow(dead_code)]
-#[derive(Clone, Copy)]
-pub enum RustTsLocale {
-${LOCALES.map(l => `    ${variant(l)},`).join("\n")}
-}
+use super::locale::RustTsLocale;
 
 struct LocaleNames {
     months: [&'static str; 12],
@@ -227,29 +180,10 @@ struct LocaleNames {
     periods: [&'static str; 2],
 }
 
-impl RustTsLocale {${looked ? `
-    /// The language of a tag known when the program runs: "fr-FR", or "fr".
-    #[allow(dead_code)]
-    pub fn of(tag: &str) -> RustTsLocale {
-        RustTsLocale::try_of(tag).unwrap_or_else(|error| error.uncaught())
-    }
-
-    pub fn try_of(tag: &str) -> Result<RustTsLocale, super::error::RustTsError> {
-        match tag.to_ascii_lowercase().as_str() {
-${LOCALES.map(l => `            ${tags.filter(([, to]) => to === l).map(([from]) => JSON.stringify(from)).join(" | ")} => Ok(RustTsLocale::${variant(l)}),`).join("\n")}
-            _ => Err(super::error::RustTsError::new("RangeError", format!("rust-ts has no dates for the language {tag} yet"))),
-        }
-    }
-
-    /// The pattern of this language, among those of all of them.
-    pub fn pick<'a>(self, patterns: &[&'a str; ${LOCALES.length}]) -> &'a str {
-        patterns[self as usize]
-    }
-` : ""}
-    fn names(self) -> LocaleNames {
-        match self {
+/// The names of a language.
+fn locale_names(locale: RustTsLocale) -> LocaleNames {
+    match locale {
 ${LOCALES.map(names).join("\n")}
-        }
     }
 }
 ${zones ? `
@@ -294,7 +228,7 @@ fn localized(time: f64, offset: f64, locale: RustTsLocale, pattern: &str) -> Str
     if time.is_nan() {
         return String::from("Invalid Date");
     }
-    let (names, parts) = (locale.names(), decompose(time + offset));
+    let (names, parts) = (locale_names(locale), decompose(time + offset));
     let [year, month, day, hour, minute, second] = [0, 1, 2, 3, 4, 5].map(|i| parts[i] as i64);
     let year = if year > 0 { year } else { 1 - year };
     let week_day = (((time + offset) / DAY).floor() as i64 + 4).rem_euclid(7) as usize;

@@ -37,7 +37,7 @@ export function runRust(rust: string, profile: "release" | "debug" = "release", 
     const flags = profile === "release" ? ["-O"] : ["-C", "debug-assertions=yes"];
     const build = spawnSync("rustc", [rs, ...(edition ? ["--edition=" + edition] : []), ...flags, "-o", exe], { encoding: "utf8", cwd: dir });
     if (build.status !== 0) throw new Error(`rustc failed:\n${build.stderr}\n--- generated code ---\n${rust}`);
-    const run = spawnSync(exe, [], { encoding: "utf8" });
+    const run = spawnSync(exe, [], { encoding: "utf8", maxBuffer: 1 << 26 });
     return { rust, stdout: run.stdout, stderr: run.stderr, code: run.status ?? -1, warnings: build.stderr };
   } finally {
     rmSync(dir, { recursive: true, force: true });

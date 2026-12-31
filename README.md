@@ -2513,6 +2513,26 @@ d.toLocaleString(user.language, { timeZone: user.zone });                    // 
 
 Essaie `rust-ts run examples/dateTexts.ts`. `tests/dateLocales.test.ts` compare à Node.js toutes ces options dans les six langues.
 
+#### Nombres dans une langue
+
+`toFixed`, `toLocaleString` et `Intl.NumberFormat` écrivent le même texte que Node.js :
+
+```ts
+total.toFixed(2);                                                          // 1234.50
+total.toLocaleString("fr-FR");                                             // 1 234,5
+total.toLocaleString("en-US", { style: "currency", currency: "USD" });     // $1,234.50
+const amount = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 2 });
+amount.format(total);                                                      // 1 234,50
+```
+
+- Les langues sont celles des dates, avec les mêmes règles.
+- Les options s'écrivent dans l'appel : `style` (`decimal`, `percent`, `currency`), `currency`, `currencyDisplay` (`symbol`, `narrowSymbol`, `code`), `minimumIntegerDigits`, `minimumFractionDigits`, `maximumFractionDigits`, `useGrouping` et `signDisplay` (`auto`, `always`, `exceptZero`, `never`). Seules la langue et `currency` peuvent être des variables.
+- Un code de devise invalide est un `RangeError` que `try` attrape. Si la devise n'est connue qu'à l'exécution, le programme contient la table des symboles, et `minimumFractionDigits` et `maximumFractionDigits` s'écrivent ensemble ou pas du tout.
+- Comme en JavaScript, `toFixed` arrondit la valeur exacte du `double`, alors que `toLocaleString` arrondit son texte le plus court : pour `1.005`, `toFixed(2)` donne `1.00` et `toLocaleString` avec deux décimales donne `1.01` en anglais.
+- `toPrecision`, `toExponential`, `formatToParts` et `notation: "compact"` sont refusés avec un message.
+
+Essaie `rust-ts run examples/numberTexts.ts`. `tests/numberLocales.test.ts` compare à Node.js les options, toutes les devises et les arrondis.
+
 ### Expressions régulières
 
 ```ts

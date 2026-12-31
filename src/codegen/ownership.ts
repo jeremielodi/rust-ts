@@ -56,6 +56,7 @@ import { isWs } from "./ws.js";
 import { RESPONSE_METHODS, isResponse } from "./express.js";
 import { arrayFrom } from "./expr.js";
 import { dateSetter, localeCall } from "./dates.js";
+import { numberFormatCall } from "./numberLocales.js";
 import { regexCallbackTypes } from "./regex.js";
 import { regExpNewFails } from "./regexNew.js";
 import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeofOperands, typeofRewrite } from "./typeofCheck.js";
@@ -708,7 +709,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const spawnDepth = depth;
             spawnStack.push({ depth: spawnDepth, crossing: spawn.crossing });
           }
-          const locale = localeCall(e, ctx);
+          const locale = localeCall(e, ctx) ?? numberFormatCall(e, ctx);
           locale?.reads.forEach(x => visit(x, "ref"));
           if (!locale) e.args.forEach((a, i) => {
             // ws.on(event, listener): the listener's parameters have their declared types (see ws.ts).

@@ -30,7 +30,7 @@ import { emitFileMethod, emitOpenFile, fileMethod, openFileSig } from "./mappedF
 import { emitProcess, emitSignalWait, processField, processSig } from "./processes.js";
 import { rawSig, emitRaw, pointerSig, emitPointer } from "./rawPointers.js";
 import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Array } from "./binaryData.js";
-import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
+import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, NUMBER_FORMAT, REGEXP, RESPONSE } from "./types.js";
 import { errorFields, isErrorCast } from "./errorFields.js";
 import { emitCallbackLoop, throwsOut } from "./fallibleCallbacks.js";
 import { failingFuture, isWholeCall, joinedFails } from "./promiseErrors.js";
@@ -78,6 +78,7 @@ import { floatConstant, emitNumberTest, floatArithmetic, isLiteralArithmetic, nu
 import { emitIntegerMethod, emitShift, integerConstant, integerMethod, shiftCode, shifts } from "./integers.js";
 import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js";
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
+import { emitNumberFormatCall, emitNumberFormatNew, isNumberFormatNew, numberFormatSig } from "./numberLocales.js";
 import { emitValueOr, isValueOr, valueOrType } from "./valueOr.js";
 import { emitEnvRead, emitEnvWrite, envType } from "./processEnv.js";
 import { dotenvSig, emitDotenvConfig } from "./dotenv.js";
@@ -345,6 +346,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (e.className === "Volatile" && ctx.unbound(e.className)) return volatileType(e, ctx);
       if (isDateNew(e, ctx)) return DATE;
       if (isRegExpNew(e, ctx)) return REGEXP;
+      if (isNumberFormatNew(e, ctx)) return NUMBER_FORMAT;
       if (isPgNew(e)) return resolveType({ kind: "TypeRef", name: "pg:Pool", args: [], pos: e.pos }, ctx.types);
       if (isCollectionNew(e, ctx)) return collectionNewType(e, ctx);
       if (isMutexNew(e, ctx)) return mutexNewType(e, ctx);
@@ -862,6 +864,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (e.className === "Volatile" && ctx.unbound(e.className)) return emitVolatile(e, ctx);
       if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
       if (isRegExpNew(e, ctx)) return emitRegExpNew(e, ctx);
+      if (isNumberFormatNew(e, ctx)) return emitNumberFormatNew(e, ctx);
       if (isPgNew(e)) return emitPgNew(e, ctx, value => inferType(value, ctx),
         value => value.kind === "Literal" ? rustStringLiteral(String(value.value)) : "&" + wrap(value, ctx, UNARY),
         value => emitExpr(value, ctx),
@@ -1353,7 +1356,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
-  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
+  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1766,7 +1769,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
   // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts. re.test(s): regex.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
+  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (target?.sig?.foreignC && !ctx.unsafeBlock)

@@ -575,6 +575,8 @@ export function literalType(e: Expr): TypeNode | undefined {
   if (e.kind === "NewExpr" && e.className === "pg:Pool") return typeRef("pg:Pool", e.pos);
   // const ID = /^\d+$/: a RegExp (regex.ts).
   if (e.kind === "RegexExpr" || (e.kind === "NewExpr" && e.className === "RegExp")) return typeRef("RegExp", e.pos);
+  // const PRICE = new Intl.NumberFormat(...) (numberLocales.ts).
+  if (e.kind === "NewExpr" && e.className === "Intl.NumberFormat") return typeRef("Intl.NumberFormat", e.pos);
   // const NAME = process.env.NAME || "api", const DEBUG = process.env.DEBUG === "1" (processEnv.ts).
   if (e.kind === "BinaryExpr" && readsEnv(e.left)) {
     if (e.op === "||" || e.op === "??") return literalType(e.right);

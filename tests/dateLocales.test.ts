@@ -150,7 +150,7 @@ describe.skipIf(!hasRustc())("dates in a language: Node and native", () => {
   it("stops the program for an unknown language that nothing catches", () => {
     const result = compileAndRun('function show(l: string): string { return new Date(0).toLocaleDateString(l); }\nconsole.log(show("de-DE"));\n');
     expect(result.code).toBe(101);
-    expect(result.stderr).toContain("rust-ts has no dates for the language de-DE yet");
+    expect(result.stderr).toContain("rust-ts has no tables for the language de-DE yet");
   }, 120_000);
 
   it.each([["example", ""], ["zones", ZONES], ["async", ASYNC]])("prints what Node.js prints, with time zones: %s", async (name, source) => {
