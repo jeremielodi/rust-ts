@@ -74,7 +74,6 @@ describe("errors of callbacks given to a module used by several programs", () =>
 describe("errors of callbacks given to functions: refused programs", () => {
   const callback = "an error thrown in a callback cannot be caught yet";
   const value = "the errors of a function kept in a variable, or given to a method that cannot stop, cannot be caught yet";
-  const arrow = "an error thrown in an arrow function kept in a variable cannot be caught yet";
   it.each([
     ["a returned function", "function make(f: (n: int) => int): (n: int) => int { return x => f(x) + 1; }" + tried("const h = make(n => check(n)); console.log(h(1));"), callback],
     ["a callback that runs later", "function later(f: (n: int) => int): void { setTimeout(() => { f(-1); }, 5); }" + tried("later(n => check(n));"), callback],
@@ -84,8 +83,6 @@ describe("errors of callbacks given to functions: refused programs", () => {
     ["a callback called by sort", "function low(f: (n: int) => int): int { let xs = [2, 1]; xs.sort((a, b) => f(a) - b); return xs[0]; }\nfunction k(): int { return low(check); }" + tried("console.log(k());"), callback],
     ["a callback given to sort", "function low(f: (a: int, b: int) => int): int { let xs = [2, 1]; xs.sort(f); return xs[0]; }\nfunction k(): int { return low((a, b) => check(a) - b); }" + tried("console.log(k());"), value],
     ["a function given another name", "function k(): int { const g = check; return g(-1); }" + tried("console.log(k());"), value],
-    ["a kept arrow", "function call(f: (n: int) => int): int { return f(-1); }\nfunction k(): int { const g = (n: int): int => check(n); return call(g); }" + tried("console.log(k());"), arrow],
-    ["a kept arrow that calls the callback", "function call(f: (n: int) => int): int { const g = (n: int): int => f(n); return g(-1); }\nfunction k(): int { return call(check); }" + tried("console.log(k());"), arrow],
   ])("%s", (_, source, message) => {
     expect(() => rust(CHECK + source)).toThrow(message);
   });

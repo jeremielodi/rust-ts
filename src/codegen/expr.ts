@@ -33,7 +33,7 @@ import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Arra
 import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { emitCallbackLoop, throwsOut } from "./fallibleCallbacks.js";
 import { callResult, catches, emitInstanceof, errorMemberType, fallible, fallibleGenerator, generatorStep, propagate } from "./errors.js";
-import { callbackFails, callbackOf } from "./callbackParams.js";
+import { callbackFails, givenTo, heldFails, heldFunction } from "./callbackParams.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { unhandledErrors } from "./expressErrors.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
@@ -670,7 +670,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "TemplateExpr": return numberText(e, ctx) ?? orderFormat(concatParts(e, ctx), ctx, parts => `format!(${buildFormat(parts, ctx)})`);
     case "ObjectExpr": return emitIteratorResult(e, expected, ctx) ?? emitObject(e, ctx, expected);
     case "ObjectSpreadExpr": return emitObjectSpread(e, ctx, expected);
-    case "ArrowExpr": return emitClosure(e, ctx, expected);
+    case "ArrowExpr": return emitClosure(e, ctx, expected, undefined, undefined, ctx.errors.results.has(givenTo(e)!), true);
     case "RegexExpr": return emitRegexValue(e, ctx);
     case "IndexExpr": {
       const env = emitEnvRead(e, ctx) ?? emitRecordRead(e, ctx);
@@ -1875,7 +1875,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
       const call = `${path}(${emitArgs(values, instance.sig, label, e.pos, ctx)})` +
         (e.awaited ? ".await" : "");
       if (target.symbol.kind !== "local") return callResult(call, e, declared, ctx);
-      const callback = c.kind === "Identifier" && callbackOf(ctx.lookup(c.name)?.decl as ParamInfo | undefined);
+      const callback = c.kind === "Identifier" && heldFunction(ctx.lookup(c.name)?.decl);
       return callback ? callResult(call, e, callback, ctx) : call;
     });
   }
@@ -2237,13 +2237,13 @@ export function closureSig(t: Ty): FnSig | undefined {
 function givenFails(a: Expr, ctx: Ctx): boolean {
   if (a.kind !== "Identifier") return false;
   const local = ctx.lookup(a.name);
-  if (local) return callbackFails(local.decl as ParamInfo | undefined, ctx.errors);
+  if (local) return heldFails(local.decl, ctx.errors);
   const sig = ctx.fns.get(a.name);
   return !!sig && fallible(sig, ctx);
 }
 
-/** `declared`: the callback type of a generic function, before its type parameters are known. `fails`: it returns its errors. */
-export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?: Ty, futureCaptures?: string[], fails = false): string {
+/** `declared`: the callback type of a generic function, before its type parameters are known. `fails`: it returns its errors. `alone`: kept in a variable, nothing gives its type. */
+export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?: Ty, futureCaptures?: string[], fails = false, alone = false): string {
   if (arrow.async && !futureCaptures) fail("async callbacks are not supported yet", arrow.pos, "use an async function stored in a typed field or list");
   const sig = expected && closureSig(expected);
   const types = sig ? sig.params.map(p => p.ty) : arrow.params.map(p =>
@@ -2278,6 +2278,11 @@ export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?
   if (futureCaptures) {
     const future = `Box::pin(async move { ${body} })`;
     return `|${params.join(", ")}| {\n${indent([...futureCaptures, future].join("\n"))}\n}`;
+  }
+  if (fails && alone) {
+    // const g = (n: int): int => check(n);  →  |n: i32| -> Result<i32, crate::RustTsError> { Ok(check(n)?) }
+    const block = views.length || !/^\{\n/.test(body) ? `{\n${indent([...views, body].join("\n"))}\n}` : body;
+    return `|${params.join(", ")}| -> Result<${renderType(result, ctx.uses)}, crate::RustTsError> ${block}`;
   }
   if (views.length) return `|${params.join(", ")}| {\n${indent([...views, body].join("\n"))}\n}`;
   return "|" + params.join(", ") + "| " + body;

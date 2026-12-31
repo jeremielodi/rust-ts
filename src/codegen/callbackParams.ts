@@ -13,7 +13,7 @@
 //
 // A callback that is kept (a field, a list, a returned function) or that runs later is not
 // followed: its errors stay refused where a try could catch them.
-import type { ArrowExpr, Program } from "../ast.js";
+import type { ArrowExpr, LetDecl, Program } from "../ast.js";
 import type { Ctx, ErrorFlow, ErrorSite, FnSig, ParamInfo } from "./context.js";
 import { ERROR, ty, UNKNOWN, type Ty } from "./types.js";
 
@@ -49,6 +49,31 @@ export function giveArrow(arrow: ArrowExpr, sig: FnSig | undefined): void {
   else given.delete(arrow);
 }
 
+/**
+ * P8-9h: `const parse = (text: string): int => ...;` owns the errors of its body, as a function does:
+ *     →  let parse = |text: &str| -> Result<i32, crate::RustTsError> { ... };
+ * A variable that may receive another function, and an async arrow function, stay refused.
+ */
+export function nameArrow(s: LetDecl): void {
+  const arrow = s.init;
+  if (arrow?.kind !== "ArrowExpr" || s.mutable || s.pattern || arrow.async || given.has(arrow)) return;
+  const sig: FnSig = { params: [], ret: UNKNOWN };
+  signatures.add(sig);
+  given.set(arrow, sig);
+}
+
+/** The signature of the function that a variable holds: a callback parameter, or an arrow function. */
+export function heldFunction(decl: object | undefined): FnSig | undefined {
+  const d = decl as Partial<LetDecl> | undefined;
+  return d?.kind !== "LetDecl" ? callbackOf(decl as ParamInfo | undefined) : d.init?.kind === "ArrowExpr" ? given.get(d.init) : undefined;
+}
+
+/** The function that a variable holds returns its errors. */
+export const heldFails = (decl: object | undefined, flow: ErrorFlow): boolean => {
+  const sig = heldFunction(decl);
+  return !!sig && flow.results.has(sig);
+};
+
 /** `f?: (n: int) => int`: called during the call too, but its errors are refused. */
 const optional = new WeakSet<object>();
 export function giveOptional(value: object, p: ParamInfo | undefined): void {
@@ -71,13 +96,13 @@ export function linkedCallbacks(spec: FnSig, impl: FnSig): { spec: FnSig; impl: 
 export function escapingCallbacks(sites: ErrorSite[], links: { spec: FnSig; impl: FnSig }[]): Set<FnSig> {
   const escaping = new Set<FnSig>();
   for (const s of sites)
-    if (isCallback(s.callee) && (s.kind === "kept" || (s.target === "callback" && !s.runsNow))) escaping.add(s.callee!);
+    if (isCallback(s.callee) && (s.kind === "kept" || s.kind === "value" || (s.target === "callback" && !s.runsNow))) escaping.add(s.callee!);
   let size = -1;
   while (size !== escaping.size) {
     size = escaping.size;
     for (const { spec, impl } of links) if (escaping.has(impl)) escaping.add(spec);
-    // function outer(f) { apply(f); }
-    for (const s of sites) if (s.kind === "given" && isCallback(s.callee) && escaping.has(s.owner!)) escaping.add(s.callee!);
+    // function outer(f) { apply(f); }, and what a kept arrow function calls.
+    for (const s of sites) if (isCallback(s.callee) && s.owner && escaping.has(s.owner)) escaping.add(s.callee!);
   }
   return escaping;
 }

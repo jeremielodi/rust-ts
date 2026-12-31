@@ -27,7 +27,7 @@ import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { noteImplArgs } from "./implArgs.js";
-import { callbackOf, giveArrow, giveOptional, givenOptional, givenTo, isCallback, nameCallbacks } from "./callbackParams.js";
+import { callbackOf, giveArrow, giveOptional, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
 import { noteSelfArgs } from "./selfViews.js";
 import { lendSlices, usedAsValue } from "./lentSlices.js";
 import { isNonNull } from "./nonNull.js";
@@ -354,7 +354,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const b = v && bindings.get(v);
           if (!b) return;
           const kept = (b.decl as Partial<LetDecl>).kind === "LetDecl" ? (b.decl as LetDecl).init : undefined;
-          if (kept?.kind === "ArrowExpr") if (gives) give(e, "arrow", e.pos, arrowSig(kept)); else site(e, "value", e.pos, arrowSig(kept));
+          const own = heldFunction(b.decl);
+          if (kept?.kind === "ArrowExpr" && own) {
+            if (gives) give(e, "given", e.pos, own);
+            else site(e, called === e ? "call" : renamed === e || givenOptional(e) ? "kept" : "value", e.pos, own);
+          } else if (kept?.kind === "ArrowExpr") if (gives) give(e, "arrow", e.pos, arrowSig(kept)); else site(e, "value", e.pos, arrowSig(kept));
           const callback = callbackOf(b.param);
           if (callback) if (gives) give(e, "given", e.pos, callback); else site(e, called === e ? "call" : "kept", e.pos, callback);
           markRead(b.decl, false);
@@ -584,7 +588,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const bound = bindings.get(ctx.lookup(e.callee.name)!);
             const decl = bound?.decl as Partial<LetDecl> | undefined;
             if (callbackOf(bound?.param)) failing = ["call", callbackOf(bound?.param)];
-            if (decl?.kind === "LetDecl" && decl.init?.kind === "ArrowExpr") failing = ["arrow", arrowSig(decl.init)];
+            if (decl?.kind === "LetDecl" && decl.init?.kind === "ArrowExpr") failing = givenTo(decl.init) ? ["call", givenTo(decl.init)] : ["arrow", arrowSig(decl.init)];
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
             const { object, property } = e.callee;
@@ -693,11 +697,13 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               return;
             }
             storing = passing === "owned" && a.kind === "Identifier" && e.kind === "CallExpr" ? factoryRecord(e, ctx) : undefined;
-            if (a.kind === "Identifier" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && (ctx.lookup(a.name) ? callbackOf(from) : ctx.fns.has(a.name)) &&
+            if (a.kind === "Identifier" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && (ctx.lookup(a.name) ? heldFunction(bindings.get(ctx.lookup(a.name)!)?.param ?? bindings.get(ctx.lookup(a.name)!)?.decl) : ctx.fns.has(a.name)) &&
                 loopCallback(e.callee.property, inferType(e.callee.object, ctx), a)) called = a;
+            // xs.sort(compare): called now, by a method that cannot stop.
+            if (!called && !consumesArg && a.kind === "Identifier" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && runsNow(inferType(e.callee.object, ctx))) renamed = a;
             giving = takes && { arg: a, to: takes };
             visit(a, passing);
-            called = giving = undefined;
+            called = giving = renamed = undefined;
             storing = undefined;
             // A shared reference remains live through evaluation of sibling arguments.
             if (passing === "ref" || (passing === "mut" && lentParts.size)) {
@@ -839,6 +845,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           const outer = result;
           result = s.mutable ? undefined : s;
           if (s.init?.kind === "ArrowExpr") storedArrows.add(s.init);
+          nameArrow(s);
           const source = s.init && !s.pattern && s.mutable && !s.using ? sourceOf(s.init, ctx) : undefined;
           const alias: Alias | undefined = source && isAlias(s) ? { name: s.name, decl: s, path: source.path, loops: loopStack.length, inLoops: new Set() } : undefined;
           if (source) candidates.push({ decl: s, init: s.init!, local: source.root === s.init && s.init!.kind === "Identifier" && !bindings.get(ctx.lookup(s.init!.name)!)?.param });

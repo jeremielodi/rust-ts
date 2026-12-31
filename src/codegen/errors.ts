@@ -105,7 +105,7 @@ export function checkErrors(ctx: Ctx): void {
     if (s.kind === "implicit")
       fail("errors thrown by the next() of an iterator, or by the toString() of a value put in a text, cannot be caught yet", s.pos, "catch the error inside that method");
     if (s.kind === "arrow")
-      fail("an error thrown in an arrow function kept in a variable cannot be caught yet", s.pos, "declare it as a function: function name(...) { ... }");
+      fail("an error thrown in an arrow function kept in a variable cannot be caught yet", s.pos, "declare it with const and without async, or as a function: function name(...) { ... }");
     if (s.target === "callback" || s.kind === "value")
       fail("an error thrown in a callback cannot be caught yet", s.pos, "catch it inside the callback, or use a for...of loop");
   }
