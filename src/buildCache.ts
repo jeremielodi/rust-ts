@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, homedir } from "node:os";
 import { join } from "node:path";
+import { ownLock, removeStaleLock } from "./buildLock.js";
 
 const compilerVersion: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -32,29 +33,14 @@ export function withCargoTarget<T>(build: (target: string) => T): T {
         continue;
       }
       if (code !== "EEXIST") throw error;
-      if (staleLock(lock)) rmSync(lock, { recursive: true, force: true });
-      else Atomics.wait(pause, 0, 0, 200);
+      if (!removeStaleLock(lock)) Atomics.wait(pause, 0, 0, 200);
     }
   }
   try {
-    writeFileSync(join(lock, "pid"), String(process.pid));
+    ownLock(lock);
     return build(join(dir, "target"));
   } finally {
     rmSync(lock, { recursive: true, force: true });
-  }
-}
-
-/** A lock left by a process that ended, or older than an hour. */
-function staleLock(lock: string): boolean {
-  try {
-    if (Date.now() - statSync(lock).mtimeMs > 3600_000) return true;
-    const pid = Number(readFileSync(join(lock, "pid"), "utf8"));
-    if (!pid) return false;
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    // ESRCH: no such process. A lock without its pid file yet is being taken.
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
   }
 }
 
