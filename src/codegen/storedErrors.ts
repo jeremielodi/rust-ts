@@ -27,6 +27,7 @@ const storedSigs = new WeakSet<FnSig>();
 const written = new WeakMap<FnSig, FnSig>();
 /** The program being written. */
 let current: ErrorFlow | undefined;
+let futuresSend = false;
 
 /** `async`: the box gives a future, whose type is another one. */
 const shapeName = (t: Ty): string => (t.asyncFn ? "async " : "") + (t.args.length ? `${t.name}<${t.args.map(shapeName).join()}>` : t.name);
@@ -62,9 +63,12 @@ export function storedArrowSig(arrow: object): FnSig {
 }
 
 /** Before a program is written: its stored types depend on its errors. */
-export function writeStored(flow: ErrorFlow | undefined): void {
+export function writeStored(flow: ErrorFlow | undefined, sends = false): void {
   current = flow;
+  futuresSend = sends;
 }
+/** The boxed async functions and their futures move between threads: `+ Send`. */
+export const storedSends = (): boolean => futuresSend;
 
 /** The boxed functions of this type return `Result<T, RustTsError>`, or a future of it. */
 export function storedFails(t: Ty): boolean {

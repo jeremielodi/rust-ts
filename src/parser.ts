@@ -338,8 +338,13 @@ function signature(n: FunctionLike, lower?: (e: O.Expression) => Expr, allowAsyn
   return { params, returnType: returnType(annotation(shortGenerator(n.returnType))) };
 }
 
+/** The methods of lists and texts whose callback is never async. */
+const CALLBACK_METHODS = new Set(["map", "filter", "forEach", "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "findLastIndex",
+  "flatMap", "sort", "toSorted", "replace", "replaceAll", "then", "catch", "finally"]);
+
 class Lowering {
   private hasGeneratorExpressions = false;
+  private readonly asyncArguments: number[] = [];
   private comments: SourceComments;
   private initializers = new Map<number, LetDecl>();
   private constant?: ReturnType<typeof patternLinker>;
@@ -408,7 +413,7 @@ class Lowering {
           body.push(stmt);
         }
         namespaces.push({ name: decl.id.name, exported: s.type === "ExportNamedDeclaration",
-          pos: decl.start, program: { kind: "Program", body, endComments: this.comments.take(decl.end) } });
+          pos: decl.start, program: { kind: "Program", body, endComments: this.comments.take(decl.end), ...this.takeAsyncArguments(decl.start) } });
         continue;
       }
       if (s.type === "ImportDeclaration") {
@@ -451,7 +456,7 @@ class Lowering {
           body: block, exported: false, pos: s.start, comments });
       } else if (s.type !== "EmptyStatement") body.push(this.statement(s));
     }
-    const program: Program = { kind: "Program", body, ...(imports.length && { imports }),
+    const program: Program = { kind: "Program", body, ...this.takeAsyncArguments(0), ...(imports.length && { imports }),
       ...(this.hasGeneratorExpressions && { hasGeneratorExpressions: true }),
       ...(namespaces.length && { namespaces }), ...(reexports.length && { reexports }),
       endComments: this.comments.take(this.source.length) };
@@ -1086,10 +1091,24 @@ class Lowering {
   private readonly topArrows = new Set<O.Node>();
   private socketIO = false;
 
-  private arguments(args: O.Argument[], storing = false): Expr[] {
+  /** Those written from this position on. */
+  private takeAsyncArguments(from: number): Pick<Program, "asyncArguments"> {
+    const taken = this.asyncArguments.filter(pos => pos >= from);
+    this.asyncArguments.splice(0, Infinity, ...this.asyncArguments.filter(pos => pos < from));
+    return taken.length ? { asyncArguments: taken } : {};
+  }
+
+  /** `bus.on(async s => ...)`: the type of the parameter decides (codegen/asyncArguments.ts). */
+  private asyncArgument(a: O.Expression, method?: string): Expr | undefined {
+    if (a.type !== "ArrowFunctionExpression" || !a.async || this.routeHandlers?.has(a) || (method && CALLBACK_METHODS.has(method))) return undefined;
+    this.asyncArguments.push(a.start);
+    return { ...this.arrow(a, true), asyncArgument: true };
+  }
+
+  private arguments(args: O.Argument[], storing = false, method?: string): Expr[] {
     return args.map(a => a.type === "SpreadElement" ? { kind: "SpreadExpr", value: this.expr(a.argument), pos: a.start }
       : a.type === "Identifier" && a.name === "undefined" ? { kind: "Identifier", name: a.name, pos: a.start }
-      : storing ? this.storedValue(a) : this.expr(a));
+      : storing ? this.storedValue(a) : this.asyncArgument(a, method) ?? this.expr(a));
   }
 
   private target(n: O.AssignmentTarget): Expr {
@@ -1203,7 +1222,7 @@ class Lowering {
         // Promise.all(items.map(async (item) => ...)): promises.ts.
         this.routeHandlers = route || property === "run" || (this.socketIO && property === "on")
           ? new Set(handlers) : property === "use" ? new Set(n.arguments) : promiseArrows(n, outer);
-        const args = this.arguments(n.arguments, property === "push" || property === "set");
+        const args = this.arguments(n.arguments, property === "push" || property === "set", property);
         this.routeHandlers = outer;
         // xs.map(String) → xs.map(x => String(x)).
         const only = args[0];

@@ -161,6 +161,8 @@ export interface ArrowExpr extends Commented {
   generatorExpression?: { name?: string; typeParams?: TypeParam[] };
   /** `async (req, res) => ...`: route handlers, and the top-level arrows. */
   async?: boolean;
+  /** Given to a call: refused when its parameter takes no async function (codegen/asyncArguments.ts). */
+  asyncArgument?: boolean;
   /** A top-level arrow that only a Rust function can hold: async, or with optional parameters. */
   lifted?: boolean;
   params: Param[];
@@ -425,6 +427,8 @@ export interface ImportDecl extends Commented {
 
 export interface Program {
   hasGeneratorExpressions?: boolean;
+  /** Where async arrow functions are given to calls (codegen/asyncArguments.ts). */
+  asyncArguments?: number[];
   noStd?: boolean;
   namespaces?: { name: string; exported: boolean; pos: number; program: Program }[];
   imports?: ImportDecl[];

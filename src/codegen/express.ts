@@ -928,6 +928,7 @@ function lowerConnection(sockets: Sockets, reserved: Set<string>, top: Map<strin
     if (!spec) fail(`the ${event.value} event is not supported yet`, event.pos, "supported events: message, close and error");
     if (events.some(other => other.kind === kind)) fail(`a ${kind} listener is already registered`, call.pos, "handle the event in one listener");
     if (listener?.kind !== "ArrowExpr") fail("a listener is an arrow function written in place", listener?.pos ?? call.pos);
+    if (listener.async) fail("async callbacks are not supported yet", listener.pos, "a WebSocket listener cannot be async");
     if (listener.params.length > spec.params.length)
       fail(`a ${kind} listener takes (${spec.params.map(p => p.name).join(", ")})`, listener.params[spec.params.length]!.pos);
     listener.params.forEach((p, i) => {

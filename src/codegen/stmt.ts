@@ -146,13 +146,13 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   // Iterated Map/Set keep the JavaScript insertion order (found by the ownership pass).
   const ordered = options.ordered ?? ctx.iterated;
   setOrderedCollections(ordered);
-  writeStored(ctx.errors);
+  // setTimeout / setInterval: main runs in Tokio and waits for the timers (timers.ts).
+  ctx.timers ||= usesTimers(program.body);
+  writeStored(ctx.errors, ctx.sendsFutures || ctx.timers);
   declareRestStructs(program, ctx);
   prepareDerives(program, ctx);
   dropUnread(program, ctx);
   lendBlankets(program, ctx);
-  // setTimeout / setInterval: main runs in Tokio and waits for the timers (timers.ts).
-  ctx.timers ||= usesTimers(program.body);
 
   const items: string[][] = [];
   const topLevel: Stmt[] = [];
@@ -1231,7 +1231,7 @@ function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
   }
   const borrowed = emitWritableReturn(value, ctx) ?? emitBorrowedReturn(value, ret, ctx) ?? emitLentReturn(value, ctx);
   if (borrowed) return borrowed;
-  if (ret.name === "Fn" && value.kind === "ArrowExpr") return returnedArrow(value, ret, ctx) ?? "move " + emitOwned(value, ctx, ret);
+  if (ret.name === "Fn" && !ret.asyncFn && value.kind === "ArrowExpr") return returnedArrow(value, ret, ctx) ?? "move " + emitOwned(value, ctx, ret);
   const made = emitReturnedFunction(value, ret, ctx);
   if (made !== undefined) return made;
   if (ret.name === "()") fail("this function returns nothing (`void`)", pos, "remove the value, or declare a return type");

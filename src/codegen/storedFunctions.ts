@@ -14,7 +14,7 @@ import { fieldType, requireBound } from "./generics.js";
 import { checkKept, path } from "./lending.js";
 import { givenTo, heldFails, keepArrow } from "./callbackParams.js";
 import { adaptMade, arrowFails, madeBy } from "./returnedFunctions.js";
-import { storedArrowSig, storedFails, writeAs } from "./storedErrors.js";
+import { storedArrowSig, storedFails, storedSends, writeAs } from "./storedErrors.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { isThreadLocal } from "./sharedTypes.js";
 import { sharedValue } from "./mutableReturns.js";
@@ -282,7 +282,8 @@ export function returnedArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx): string 
 /** `returned`: an `impl Fn`, without the box, and the last use of what it captures. */
 function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): string {
   if (!!arrow.async !== !!expected.asyncFn)
-    fail("stored async functions require a matching Promise<T> callback type", arrow.pos);
+    fail("stored async functions require a matching Promise<T> callback type", arrow.pos,
+      expected.asyncFn ? "write async and await: async x => await f(x)" : undefined);
   if (arrow.async && ctx.mutated.has(arrow)) fail("an async stored function cannot modify captures", arrow.pos);
   if (!returned) writeAs(givenTo(arrow), expected);
   const fails = returned ? arrowFails(arrow, ctx) : storedFails(expected);
@@ -322,7 +323,7 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): s
     }))) fail("a stored function cannot modify a variable of the program", arrow.pos,
       "share the state: const n = new Rc(new RefCell<int>(0)), then n.value.set(n.value.get() + 1)");
     for (const [name, v] of read) {
-      if (expected.send && isThreadLocal(v.ty))
+      if ((expected.send || (arrow.async && storedSends())) && isThreadLocal(v.ty))
         fail(`a stored function sent to a thread cannot capture \`${name}\``, arrow.pos, "use Arc or Mutex for shared state");
       if (v.decl && writes?.has(v.decl) && !isCopy(v.ty) && !isString(v.ty) &&
           !(v.ty.name === "Vec" && (isCopy(v.ty.args[0]!) || isString(v.ty.args[0]!)))) {

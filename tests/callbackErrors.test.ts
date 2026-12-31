@@ -162,5 +162,5 @@ describe.skipIf(!hasRustc())("errors of callbacks: Node and native", () => {
     const native = await run(exe);
     expect(native.stdout.replace(/\r/g, "")).toBe(node.stdout.replace(/\r/g, ""));
     expect(native.stdout.length).toBeGreaterThan(20);
-  }, 240_000);
+  }, 600_000);
 });

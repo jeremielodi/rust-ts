@@ -301,6 +301,8 @@ export class Ctx {
   pgDateText = false;
   readonly asyncStores = new Map<string, { key: string; type: import("../ast.js").TypeNode; exported?: boolean; imported?: boolean }>();
   readonly requestStoreKeys = new Set<string>();
+  /** The futures of the stored async functions move between threads (modules.ts). */
+  sendsFutures = false;
   captureTimerStores = false;
   /** The Express application of main, when the file imports express. */
   express?: import("./express.js").ExpressApp;

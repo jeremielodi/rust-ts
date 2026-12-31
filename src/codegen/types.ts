@@ -6,7 +6,7 @@ import { checkTypeBounds } from "./boundArgs.js";
 import { isKindTy, renderApply, resolveKind } from "./kinds.js";
 import { resolveFixed, resolveSize } from "./constGenerics.js";
 import { resolveReturnType } from "./projections.js";
-import { storedFails } from "./storedErrors.js";
+import { storedFails, storedSends } from "./storedErrors.js";
 import { closedName } from "./closedNames.js";
 import { satisfies } from "./closedTraits.js";
 import { lentType } from "./lending.js";
@@ -166,7 +166,7 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
     const args = node.args.map(a => resolveType(a, userTypes));
     const ret = node.result;
     if (ret.kind === "TypeRef" && ret.name === "Promise" && ret.args.length === 1)
-      return { ...ty("Fn", ...args, resolveType(ret.args[0]!, userTypes)), asyncFn: true };
+      return { ...ty("Fn", ...args, resolveType(ret.args[0]!, userTypes)), asyncFn: true, stored: true };
     return ty("Fn", ...args, resolveType(ret, userTypes));
   }
   if (node.kind === "TupleType") return ty("Tuple", ...node.elems.map(e => resolveType(e, userTypes)));
@@ -422,9 +422,9 @@ export function renderType(t: Ty, uses?: Set<string>): string {
     if (t.asyncFn) {
       const params = t.args.slice(0, -1).map(a => renderType(a, uses)).join(", ");
       const output = renderType(t.args.at(-1)!, uses);
-      const future = `std::pin::Pin<Box<dyn std::future::Future<Output = ${t.stored && storedFails(t) ? `Result<${output}, crate::RustTsError>` : output}>>>`;
+      const future = `std::pin::Pin<Box<dyn std::future::Future<Output = ${t.stored && storedFails(t) ? `Result<${output}, crate::RustTsError>` : output}>${t.stored && storedSends() ? " + Send" : ""}>>`;
       const signature = `Fn(${params}) -> ${future}`;
-      return t.stored ? `Box<dyn ${signature}${t.send ? " + Send" : ""}>` : "impl " + signature;
+      return t.stored ? `Box<dyn ${signature}${storedSends() ? " + Send + Sync" : t.send ? " + Send" : ""}>` : "impl " + signature;
     }
     const args = t.args.slice(0, -1).map(a => a.lentArg ? "&" + renderType(a, uses) : isCopy(a) ? renderType(a, uses) : isString(a) ? "&str" : lentValue(a, uses));
     const ret = t.args.at(-1)!;

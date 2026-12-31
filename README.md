@@ -2925,6 +2925,23 @@ Voir [storedFunctions.ts](examples/storedFunctions.ts).
 
 Un champ, une liste ou une `Map` peut stocker des fonctions asynchrones de type `(n: int) => Promise<int>`. Chaque appel avec `await` crée un nouveau futur Rust. Une fonction fléchée peut lire ses captures, mais elle ne peut pas les modifier. Voir [stored.ts](examples/async/stored.ts).
 
+Tu peux aussi donner une fonction asynchrone à une fonction, à une méthode ou à un constructeur, et en renvoyer une :
+
+```ts
+class Bus {
+  listeners: ((id: int) => Promise<void>)[] = [];
+  on(listener: (id: int) => Promise<void>): void { this.listeners.push(listener); }
+}
+
+export async function main(): Promise<void> {
+  let bus = new Bus();
+  bus.on(async id => { console.log("commande", id); });
+  await bus.listeners[0](7);
+}
+```
+
+Un `try` autour de l'appel attrape ses erreurs. Écris `async x => await f(x)`, et non `x => f(x)`. Dans un serveur Express ou un programme avec des minuteries, la fonction passe d'un thread à l'autre : elle ne peut pas lire un `Rc`. Voir [callbacks.ts](examples/async/callbacks.ts).
+
 ### Fonctions fléchées en haut du fichier
 
 Une fonction fléchée déclarée en haut du fichier peut être appelée depuis une autre fonction, exportée ou importée : elle devient une fonction Rust.

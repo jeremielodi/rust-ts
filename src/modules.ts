@@ -184,9 +184,10 @@ const STREAMS = ["RustTsGenerator", "RustTsStream", "RustTsExchange", "RustTsAsy
  * to the entry (`#[path = "http/users.rs"] mod users;`); without it, the modules are inline.
  * `sharedModules`: other programs compile the same modules, whose Rust cannot depend on this one
  * (the enums of closedTraits.ts have a module of their own, exported results are not hidden types).
+ * `sendsFutures`: one of them is a server or has timers.
  */
 export function compileModules(source: string, file: string, program: Program, entryTestsOnly = false,
-  modulePath?: (source: string) => string, sharedModules = false) {
+  modulePath?: (source: string) => string, sharedModules = false, sendsFutures = false) {
   const moduleFiles: ModuleFile[] = [];
   // Scope Oxc's filesystem cache to one compilation so edits to manifests are visible.
   const resolver = new ResolverFactory({
@@ -527,6 +528,9 @@ export function compileModules(source: string, file: string, program: Program, e
   if (startup) for (const unit of emission) unit.ctx.startup = startup;
   // A module schedules timers: the main of the entry waits for them (codegen/timers.ts).
   root.ctx.timers = emission.some(unit => usesTimers(unit.program.body));
+  // The requests of a server and the timers run on several threads, with the async functions that they call.
+  sendsFutures ||= !!application || root.ctx.timers;
+  if (sendsFutures) for (const unit of emission) unit.ctx.sendsFutures = true;
   let timerWork = "work";
   if (root.ctx.timers) for (const unit of emission) {
     if (![...unit.ctx.asyncStores.values()].some(store => !store.imported)) continue;
@@ -581,5 +585,5 @@ export function compileModules(source: string, file: string, program: Program, e
     });
 }`);
   for (const unit of emission) for (const feature of unit.ctx.features) root.ctx.features.add(feature);
-  return { rust: rust + "\n" + modules.join("\n\n") + "\n", root: rust, files: [...units.keys()], testCount, program, features: root.ctx.features, ordered, moduleFiles };
+  return { rust: rust + "\n" + modules.join("\n\n") + "\n", root: rust, files: [...units.keys()], testCount, program, features: root.ctx.features, ordered, moduleFiles, sendsFutures };
 }

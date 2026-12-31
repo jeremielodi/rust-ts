@@ -28,6 +28,7 @@ import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { noteImplArgs } from "./implArgs.js";
 import { callbackOf, giveArrow, keepArrow, giveOptional, holdFunction, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
+import { checkAsyncArguments, ownAsyncParameters } from "./asyncArguments.js";
 import { boxedShape, expectFunctions, isStoredArrow, shapeOf, storedArrowSig } from "./storedErrors.js";
 import { giveReturned, leaves, madeBy, markLeaving, returnedParts } from "./returnedFunctions.js";
 import { noteSelfArgs } from "./selfViews.js";
@@ -77,6 +78,8 @@ function analyzeAgain(program: Program, ctx: Ctx): void {
 
 // Follow calls until mutation and ownership requirements stop changing.
 export function analyzeOwnership(program: Program, ctx: Ctx): void {
+  checkAsyncArguments(program, ctx);
+  ownAsyncParameters(ctx);
   recordDeclarations(program, ctx);
   recordMethods(program, ctx);
   nameCallbacks(program, ctx);
@@ -948,7 +951,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (s.kind === "ThrowStmt") {
             visit(s.message, s.rethrow ? "owned" : "ref");
             site(s, s.rethrow ? "rethrow" : "throw", s.pos);
-          } else if (s.value?.kind === "ArrowExpr") {
+          } else if (s.value?.kind === "ArrowExpr" && (closures.length || !sig?.ret.asyncFn)) {
             returnedArrows.add(s.value);
             giveReturned(s.value, closures.length ? undefined : sig?.returns);
             visit(s.value, "owned");

@@ -276,7 +276,8 @@ describe.skipIf(!hasRustc())("errors of stored async functions: Node and native"
   beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "rust-ts-async-errors-")); });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  it.concurrent.each(["example", ...Object.keys(PROGRAMS)])("prints what Node.js prints: %s", async name => {
+  // One at a time: the Cargo builds of the whole suite wait for one lock (src/buildCache.ts).
+  it.each(["example", ...Object.keys(PROGRAMS)])("prints what Node.js prints: %s", async name => {
     const own = join(dir, name), exe = join(own, "main.exe");
     mkdirSync(own);
     const file = name === "example" ? "examples/async/storedErrors.ts" : join(own, "main.ts");
@@ -288,5 +289,5 @@ describe.skipIf(!hasRustc())("errors of stored async functions: Node and native"
     const native = await run(exe);
     expect(native.stdout.replace(/\r/g, "")).toBe(node.stdout.replace(/\r/g, ""));
     expect(native.stdout.length).toBeGreaterThan(20);
-  }, 240_000);
+  }, 600_000);
 });
