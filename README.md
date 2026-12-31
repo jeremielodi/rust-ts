@@ -2000,7 +2000,7 @@ let lyon = customer.address.as_ref().is_some_and(|address| address.city == "Lyon
 - `a?.city === "Lyon"` compare dans la chaîne (`is_some_and`) ; `!==` en est la négation, car `undefined` diffère de toute valeur.
 - Un appel optionnel en instruction (`cb?.(1);`, `logger?.info("x");`) devient `if let Some(cb) = ...`. Un callback facultatif omis s'écrit `None::<fn(i32) -> ()>`, un type que rustc sait nommer.
 - `?.` sur une valeur qui n'est jamais `undefined` (`u.name?.trim()`) lit simplement la chaîne.
-- Une valeur optionnelle se teste aussi dans une condition (`if (u?.active)`), voir la section suivante. Utilise `??` pour donner une valeur par défaut. `x ??= valeur` n'est pas encore pris en charge.
+- Une valeur optionnelle se teste aussi dans une condition (`if (u?.active)`), voir la section suivante. Utilise `??` pour donner une valeur par défaut. `x ??= valeur` affecte `x` s'il est absent, `x ||= valeur` s'il est faux, et `x &&= valeur` s'il est vrai ([smallForms.ts](examples/smallForms.ts)). Ce sont des instructions : écris-les sur leur propre ligne, avec une cible sans appel de fonction.
 
 Essaie `rust-ts run examples/optionalChain.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/optionalChain.ts`. `examples/http/profiles.ts` lit des clients et des adresses qui peuvent manquer dans des routes Express ; `tests/optionalChain.test.ts` compare les deux exemples à Node.js.
 

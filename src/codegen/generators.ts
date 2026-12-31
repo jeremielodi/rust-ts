@@ -5,6 +5,7 @@ import { emitExprStmt, emitLet, type Out } from "./stmt.js";
 import { isExchange, isReceived, machineHead, receivedType } from "./sentValues.js";
 import { emitCondition } from "./truthiness.js";
 import { isNumeric, renderType, ty, resolveType, type Ty } from "./types.js";
+import { lastTest } from "../doWhile.js";
 
 // Scalars live directly in the iterator. Owned values use Option fields so
 // a move can leave an empty slot without requiring Default on the value.
@@ -174,8 +175,9 @@ export function emitMachine(fn: FnDecl, sig: FnSig, ctx: Ctx, out: Out): boolean
       case "LoopStmt": {
         ctx.pushScope();
         const start = s.init ? build(s.init, id, loop) : id;
-        const update = s.update && emitExprStmt(s.update, ctx);
-        const step = update ? states.push(() => update + "; " + jump(id)) - 1 : id;
+        const last = lastTest(s), again = last && emitCondition(last, ctx); // do...while (doWhile.ts)
+        const update = !last && s.update && emitExprStmt(s.update, ctx);
+        const step = again ? states.push(() => `self.pc = if ${again} { ${target(id)} } else { ${target(next)} };`) - 1 : update ? states.push(() => update + "; " + jump(id)) - 1 : id;
         const body = build(s.body, step, { break: next, continue: step });
         const test = s.test && emitCondition(s.test, ctx);
         states[id] = test ? () => `self.pc = if ${test} { ${target(body)} } else { ${target(next)} };` : body;

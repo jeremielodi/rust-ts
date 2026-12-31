@@ -103,6 +103,7 @@ import { catchAllLayer, withCatchAll } from "./expressCatchAll.js";
 import { emitStatementDelete } from "./records.js";
 import { typeofBranch, typeofField, typeofOnlyName } from "./typeofCheck.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
+import { hidesTested, lastTest } from "../doWhile.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
 export class Out {
@@ -1222,7 +1223,7 @@ function alwaysReturns(stmts: Stmt[], ctx: Ctx): boolean {
   if (last.kind === "IfStmt") return !!last.else && alwaysReturns([last.then], ctx) && alwaysReturns([last.else], ctx);
   // Exhaustive switch (as TypeScript checks it) where every case returns.
   if (last.kind === "SwitchStmt") return switchCovers(last, ctx) && last.cases.every(c => alwaysReturns(caseBody(c), ctx));
-  return false;
+  return neverEnds(last); // while (true) without a break
 }
 
 /** In a function returning Result<T, RustTsError>, its values are Ok(value). */
@@ -1515,7 +1516,7 @@ function emitBlockBody(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
 /** `return`, `break` or `continue` that leaves the statements (not those of their own loops). */
 /** `for (;;) { ... }` without a break: only an error or a return leaves it. */
 function neverEnds(last: Stmt | undefined): boolean {
-  return last?.kind === "LoopStmt" && (!last.test || (last.test.kind === "Literal" && last.test.value === true)) && !exitOf([last.body], false);
+  return last?.kind === "LoopStmt" && !lastTest(last) && (!last.test || (last.test.kind === "Literal" && last.test.value === true)) && !exitOf([last.body], false);
 }
 
 function exitOf(stmts: Stmt[], returns: boolean, inLoop = false, inSwitch = false): Stmt | undefined {
@@ -1814,7 +1815,11 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
         loop.declare();
       }
       if (tagged?.guard) loopGuard = withNarrowing(loopTag, ctx, () => emitTagGuard(tagged.guard!, ctx));
-      if (s.update) update = withNarrowing(loopTag, ctx, () => emitExprStmt(s.update!, ctx));
+      // do { ... } while (test): the test runs after the body (doWhile.ts).
+      const last = lastTest(s);
+      if (last && inferType(last, ctx).name !== "bool" && !isTruthyCondition(last, ctx)) fail("the loop condition must be a boolean", last.pos);
+      if (last) update = `if ${emitCondition({ kind: "UnaryExpr", op: "!", operand: last, pos: last.pos }, ctx)} { break; }`;
+      else if (s.update) update = withNarrowing(loopTag, ctx, () => emitExprStmt(s.update!, ctx));
     }
   }
   const loop = { armDepth: ctx.armDepth, update, needsLabel: false, hasBreak: false, tries: ctx.tryLabels.length, stream: closes };
@@ -1823,16 +1828,20 @@ function emitLoop(s: import("../ast.js").LoopStmt | import("../ast.js").ForOfStm
   withNarrowing(loopTag, ctx, () => emitBlockBody(s.body, ret, body, ctx));
   out.line((loop.hasBreak ? "'outer_" + ctx.loops.length + ": " : "") + header + " {");
   if (loopGuard) out.line(`    if !(${loopGuard}) { break; }`);
-  if (loop.needsLabel) {
-    out.line("    'step_" + ctx.loops.length + ": {");
+  const apart = s.kind === "LoopStmt" && !!lastTest(s) && hidesTested(s);
+  if (loop.needsLabel || apart) {
+    out.line(loop.needsLabel ? "    'step_" + ctx.loops.length + ": {" : "    {");
     out.indent();
   }
   for (const line of body.lines) out.line(line);
-  if (loop.needsLabel) {
+  if (loop.needsLabel || apart) {
     out.dedent();
     out.line("    }");
   }
-  if (update) out.line("    " + update + ";");
+  const leaves = s.kind === "LoopStmt" && lastTest(s);
+  // The test of a do...while that no iteration reaches is left out.
+  const end = s.body.kind === "Block" ? s.body.body : [s.body];
+  if (update && !(leaves && !loop.needsLabel && (alwaysReturns(end, ctx) || end.at(-1)?.kind === "LoopControl"))) out.line("    " + update + (leaves ? "" : ";"));
   ctx.loops.pop();
   if (narrowing) ctx.popScope();
   out.line("}");

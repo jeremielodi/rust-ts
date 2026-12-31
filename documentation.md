@@ -416,7 +416,7 @@ Output:
 
 *Node.js: same output.*
 
-- Loops: `while`, `for`, `for...of`, `break`, `continue`. `do...while` is not supported. `i++` and `i--` are statements.
+- Loops: `while`, `do...while`, `for`, `for...of`, `break`, `continue`. `i++` and `i--` are statements.
 - `switch` becomes a `match`. Consecutive cases share a branch; falling through after statements is refused.
 - Parameters may be optional, have a default value, be destructured, or collect the rest (`...values: int[]`).
 - A condition follows JavaScript: `""`, `0`, `0n`, NaN and `undefined` are false. `if (!name)`, `while (list.length)`, `!!n`, `Boolean(x)` and `xs.filter(Boolean)` work on ordinary values too. An array or an object that is not optional is always true, so `if (list)` is refused: write `if (list.length)`. See [plainConditions.ts](examples/plainConditions.ts).
@@ -1537,7 +1537,8 @@ LYON unknown nobody
 - Tests narrow local variables and fields as in TypeScript: `x !== undefined`, `if (x)`, `!x`, `x && ...`, a ternary, and an early `return`. After `if (!req.user) return;`, `req.user.id` reads the value.
 - Truthiness follows JavaScript: `0`, NaN and `""` are false. `name || "anonymous"` replaces an empty name, `name ?? "anonymous"` does not.
 - When a field changes after the test, the reads before the change use a copy of its value. After `this.cache = value;`, or `if (this.cache === undefined) { this.cache = load(); }`, `this.cache` is read as its value again. A field is not narrowed inside an arrow function, as in TypeScript.
-- `T | null` and `x ??= value` are not supported.
+- `x ??= value` assigns when `x` is undefined, `x ||= value` when it is false, `x &&= value` when it is true. They are statements, and the target holds no call. See [smallForms.ts](examples/smallForms.ts).
+- `T | null` is not supported.
 
 ### Result and Option
 
@@ -3954,7 +3955,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 
 | Area | Missing |
 |---|---|
-| Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, `do...while`, top-level `await`, `null`, `any`, `x ??= y`, unions of literals (`"a" \| "b"`) |
+| Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, top-level `await`, `null`, `any`, unions of literals (`"a" \| "b"`) |
 | Arrays and strings | `normalize` |
 | Node.js | writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |

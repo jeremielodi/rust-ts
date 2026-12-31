@@ -16,6 +16,8 @@ import { lowerOptionalChain } from "./optionalChain.js";
 import { expandPromises } from "./promiseExecutors.js";
 import { lowerBoolean } from "./booleanCalls.js";
 import { stringifyArguments } from "./jsonCalls.js";
+import { isAssignedDefault, lowerAssignedDefault } from "./assignedDefaults.js";
+import { doWhile } from "./doWhile.js";
 import { lowerEntries, lowerTupleCast } from "./entryPairs.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
 import { lowerDestructuring } from "./destructuring.js";
@@ -657,6 +659,11 @@ class Lowering {
           { kind: "Literal", litKind: "string", value: "", raw: '""', pos } };
       }
       case "ExpressionStatement":
+        // x ??= value; (assignedDefaults.ts)
+        if (s.expression.type === "AssignmentExpression" && isAssignedDefault(s.expression.operator)) {
+          const n = s.expression;
+          return lowerAssignedDefault(n, () => this.target(n.left), this.expr(n.right));
+        }
         // `yield value;` in an async generator (asyncStreams.ts).
         if (s.expression.type === "YieldExpression") return yieldStatement(s.expression, e => this.expr(e));
         // if (test) x = yield v: two statements (sentValues.ts).
@@ -664,6 +671,7 @@ class Lowering {
         return { kind: "ExprStmt", expr: this.expr(s.expression), pos };
       case "IfStatement": return { kind: "IfStmt", test: this.expr(s.test), then: this.statement(s.consequent),
         else: s.alternate ? this.statement(s.alternate) : undefined, pos };
+      case "DoWhileStatement": return doWhile(this.statement(s.body), this.expr(s.test), pos);
       case "WhileStatement": return { kind: "LoopStmt", test: this.expr(s.test), body: this.statement(s.body), pos };
       case "ForStatement": {
         // for (let i = 0, n = xs.length; ...): the other variables are declared before the loop.
@@ -1284,6 +1292,7 @@ class Lowering {
         if (!["!", "~", "+", "-", "delete", "typeof"].includes(n.operator)) return unsupported(n);
         return { kind: "UnaryExpr", op: n.operator, operand: this.expr(n.argument), pos };
       case "AssignmentExpression":
+        if (isAssignedDefault(n.operator)) return fail(n, `\`${n.operator}\` is a statement in rust-ts`, "write it on its own line, then read the variable");
         if (!assignments.has(n.operator)) return unsupported(n);
         return { kind: "AssignExpr", op: n.operator, target: this.target(n.left), value: this.expr(n.right), pos };
       case "UpdateExpression":
