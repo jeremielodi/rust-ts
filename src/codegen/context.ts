@@ -1,5 +1,6 @@
 // Generator context: symbol tables (functions, classes, interfaces), scopes, Rust naming.
 
+import type { CallbackReturn } from "./callbackReturns.js";
 import type { Block, CallExpr, Expr, IfStmt, LetDecl, Stmt, SwitchStmt, TryStmt, TypeParam } from "../ast.js";
 import type { SpawnInfo } from "./threads.js";
 import { CompileError } from "../diagnostics.js";
@@ -429,7 +430,9 @@ export class Ctx {
    * Emits a match arm block (provided by stmt.ts, to avoid a circular
    * dependency expr.ts ↔ stmt.ts). Returns unindented lines.
    */
-  emitArmBlock: ((block: Block, resultTy: Ty | undefined, fails?: boolean) => string[]) | undefined;
+  /** `callback`: the body of a callback, whose returns can come before the end; `label`: they leave a block of their own. */
+  emitArmBlock: ((block: Block, resultTy: Ty | undefined, fails?: boolean, callback?: { label: boolean }) => string[]) | undefined;
+  callbackReturn?: CallbackReturn;
 
 
   pushScope(): void {

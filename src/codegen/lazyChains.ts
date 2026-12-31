@@ -240,7 +240,7 @@ function closure(arrow: ArrowExpr, el: Element, viaRef: boolean, ctx: Ctx, outpu
     declareBoxes(box, ctx);
     if (acc && arrow.params[0]) ctx.lookup(arrow.params[0].name)!.mode = "owned";
     const body = arrow.body;
-    if (body.kind === "Block") lines.push(...ctx.emitArmBlock!(body, output ?? UNIT));
+    if (body.kind === "Block") lines.push(...ctx.emitArmBlock!(body, output ?? UNIT, false, { label: false }));
     else if (!output) lines.push((body.kind === "AssignExpr" ? emitAssign(body, ctx) : emitExpr(body, ctx)) + ";");
     else lines.push(emitOwned(body, ctx, output));
   });

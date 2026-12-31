@@ -257,6 +257,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       });
     }
     let armDepth = 0;
+    /** The armDepth of the arrow function visited: its returns leave it, unlike those of a match arm. */
+    let arrowArm = 0;
     let callbackDepth = 0;
     /** The depth of the predicate whose body is visited: its returns give tests. */
     let predicate = 0;
@@ -510,6 +512,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (takes) named.push({ sig: takes, later, closed });
           else if (storedArrows.has(e)) named.push({ sig: arrowSig(e), later });
           armDepth++;
+          const outerArm = arrowArm;
+          arrowArm = armDepth;
           e.params.forEach((p, i) => bind(p.name, p.type ? resolveType(p.type, ctx.types) : arrowTypes.get(e)?.[i] ?? UNKNOWN, p));
           flow.arrow(() => {
             if (e.body.kind === "Block") stmt(e.body);
@@ -518,6 +522,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (keptArrows.has(e) || storedArrows.has(e))
             uses.push(live => ctx.keptArrows.set(e, new Set([...live].map(b => (b as { name: string }).name).concat([...outer.get(e) ?? []]))));
           closures.pop();
+          arrowArm = outerArm;
           armDepth--;
           if (takes || storedArrows.has(e)) named.pop();
           later -= waits;
@@ -755,11 +760,14 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               const element = a.params[method === "reduce" || method === "reduceRight" ? 1 : 0];
               if (element && (!given || isJoined(a))) flow.rename(element.name, e.callee.object, true);
               const outside = predicate;
+              const outerArm = arrowArm;
+              arrowArm = armDepth;
               predicate = !given && isPredicate(method, list) ? callbackDepth : 0;
               if (predicate && a.body.kind !== "Block") a.body = testedValue(a.body, ctx);
               if (a.body.kind === "Block") stmt(a.body);
               else visit(a.body, "owned");
               predicate = outside;
+              arrowArm = outerArm;
               armDepth--;
               if (given) named.pop();
               later -= waits;
@@ -858,7 +866,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         foldTypeofIf(list, i, ctx, typeofRead);
         // `if (typeof id === "string") return ...;` narrows the code after it (primitiveUnions.ts).
         mergeTypeofExit(list, i, ctx);
-        if (!armDepth) mergeTagExit(list, i, ctx);
+        if (!armDepth || armDepth === arrowArm) mergeTagExit(list, i, ctx);
         const s = list[i];
         if (!s) break;
         if (s.kind === "LetDecl" || s.kind === "IfStmt" || s.kind === "ExprStmt") ctx.following.set(s, list.slice(i + 1));

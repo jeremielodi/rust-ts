@@ -2952,7 +2952,7 @@ console.log(scaled.join(", "));  // 6, 12, 18
 console.log(values.includes(3)); // true
 ```
 
-`filter` conserve les éléments qui satisfont une condition booléenne. `map` transforme chaque élément. Les deux méthodes acceptent une fonction fléchée en ligne avec au plus deux paramètres, la valeur et son indice. Tu peux utiliser une expression ou un bloc qui se termine par `return`. Voir [arrays.ts](examples/arrays.ts) pour un exemple avec des chaînes et un indice.
+`filter` conserve les éléments qui satisfont une condition booléenne. `map` transforme chaque élément. Les deux méthodes acceptent une fonction fléchée en ligne avec au plus deux paramètres, la valeur et son indice. Tu peux utiliser une expression ou un bloc. Un `return` peut venir avant la fin du bloc : `xs.forEach(x => { if (!x) return; ... })` passe à l'élément suivant (voir [earlyReturns.ts](examples/earlyReturns.ts)). Tous les `return` d'une fonction fléchée donnent le même type. Dans un `try` de cette fonction, garde la valeur dans une variable et renvoie-la après. Voir [arrays.ts](examples/arrays.ts) pour un exemple avec des chaînes et un indice.
 
 `includes(valeur, départ)` cherche une valeur primitive à partir d’un indice facultatif. Un indice négatif compte depuis la fin. `join()` assemble les chaînes, nombres ou booléens avec une virgule par défaut.
 

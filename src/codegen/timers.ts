@@ -216,7 +216,7 @@ function emitSetter(e: CallExpr, name: string, handle: string | undefined, ctx: 
     let body: string;
     try {
       const block = arrow.body.kind === "Block" ? arrow.body : { kind: "Block" as const, body: [{ kind: "ExprStmt" as const, expr: arrow.body, pos: arrow.body.pos }], pos: arrow.body.pos };
-      body = ctx.emitArmBlock!(block, UNIT).join("\n");
+      body = ctx.emitArmBlock!(block, UNIT, false, { label: false }).join("\n");
     } finally {
       ctx.inAsync = outer;
     }

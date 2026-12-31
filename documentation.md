@@ -421,6 +421,7 @@ Output:
 - Parameters may be optional, have a default value, be destructured, or collect the rest (`...values: int[]`).
 - A condition follows JavaScript: `""`, `0`, `0n`, NaN and `undefined` are false. `if (!name)`, `while (list.length)`, `!!n`, `Boolean(x)` and `xs.filter(Boolean)` work on ordinary values too. An array or an object that is not optional is always true, so `if (list)` is refused: write `if (list.length)`. See [plainConditions.ts](examples/plainConditions.ts).
 - The function of `filter`, `some`, `every` and `find` follows the same rule: `users.filter(u => u.name)`. An optional value can be compared with an ordinary one: `user.age === age`. See [predicates.ts](examples/predicates.ts).
+- A callback can return before its end: `xs.map(x => { if (x < 0) return 0; return x; })`, `xs.forEach(x => { if (!x) return; ... })`. All its returns give the same type, or `undefined`. A `return` inside a `try` of the callback is refused with a message. See [earlyReturns.ts](examples/earlyReturns.ts).
 
 ### Functions as values
 

@@ -80,6 +80,7 @@ import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
 import { accumulatorType, typedStart } from "./accumulators.js";
 import { emitRadix, radixSig } from "./radix.js";
+import { returnedType, returnsEarly, returnsValue } from "./callbackReturns.js";
 import { defaultSort } from "./defaultSort.js";
 import { emitOptionalEqual } from "./optionalEquality.js";
 import { emitTextOrder, textOrderSig } from "./textOrder.js";
@@ -2304,7 +2305,7 @@ export function emitClosure(arrow: ArrowExpr, ctx: Ctx, expected?: Ty, declared?
   const body = returningErrors(fails, ctx, () => callbackScope(arrow, types, ctx, () => {
     if (futureCaptures) arrow.params.forEach(p => { ctx.lookup(p.name)!.mode = undefined; });
     declareBoxes(boxes, ctx);
-    if (arrow.body.kind === "Block") return "{\n" + indent(ctx.emitArmBlock!(arrow.body, result, fails).join("\n")) + "\n}";
+    if (arrow.body.kind === "Block") return "{\n" + indent(ctx.emitArmBlock!(arrow.body, result, fails, { label: false }).join("\n")) + "\n}";
     const value = arrow.body.kind === "AssignExpr" ? emitAssign(arrow.body, ctx) : emitOwned(arrow.body, ctx, result);
     return !fails ? value : result.name === "()" ? `{\n${indent(value)};\n    Ok(())\n}` : `Ok(${value})`;
   }));
@@ -2354,6 +2355,8 @@ export function callbackType(arrow: ArrowExpr, types: Ty[], ctx: Ctx, allowVoid 
   return callbackScope(arrow, types, ctx, () => {
     let value: Expr;
     if (arrow.body.kind === "Block") {
+      // Several returns, or none at the end (callbackReturns.ts).
+      if (returnsEarly(arrow.body) && !(allowVoid && !returnsValue(arrow.body))) return returnedType(arrow, arrow.body, ctx);
       const tail = arrow.body.body.at(-1);
       if (allowVoid && (tail?.kind !== "ReturnStmt" || !tail.value)) return UNIT;
       if (tail?.kind !== "ReturnStmt" || !tail.value)
@@ -2551,7 +2554,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
         return;
       }
     }
-    if (body.kind === "Block") lines.push(...ctx.emitArmBlock!(body, output));
+    if (body.kind === "Block") lines.push(...ctx.emitArmBlock!(body, output, false, { label: sort || throwsOut(arrow, ctx) }));
     else if (each) lines.push((body.kind === "AssignExpr" ? emitAssign(body, ctx) : emitExpr(body, ctx)) + ";");
     else lines.push(emitOwned(body, ctx, output));
   });
@@ -2629,7 +2632,7 @@ function emitArrayCallback(e: CallExpr, arg: ArrowExpr, c: MemberExpr, recv: str
   const fails = joinedFails(arg, ctx); // Promise.all(...) in a try: the future gives its errors
   const body = returningErrors(fails, ctx, () => callbackScope(arg, [item, I32], ctx, () => {
     if (box) declareBoxes([first!.name], ctx);
-    if (arg.body.kind === "Block") return ctx.emitArmBlock!(arg.body, output, fails).join("\n");
+    if (arg.body.kind === "Block") return ctx.emitArmBlock!(arg.body, output, fails, { label: !arg.async && throwsOut(arg, ctx) }).join("\n");
     return emitOwned(arg.body, ctx, output);
   }));
   lines.push(fails && arg.body.kind !== "Block" ? `Ok(${body})` : body);

@@ -234,7 +234,7 @@ function replacer(arrow: ArrowExpr, groups: number | undefined, ctx: Ctx): strin
   applyComments(lines, arrow.comments);
   lines.push(...bindings);
   const body = callbackScope(arrow, types, ctx, () => arrow.body.kind === "Block"
-    ? ctx.emitArmBlock!(arrow.body, STRING).join("\n")
+    ? ctx.emitArmBlock!(arrow.body, STRING, false, { label: false }).join("\n")
     : emitOwned(arrow.body, ctx, STRING));
   lines.push(body);
   applyComments(lines, arrow.after);

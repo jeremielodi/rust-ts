@@ -69,6 +69,7 @@ import { emitStoreStatics, requestScope } from "./asyncLocal.js";
 import { absentGuard, noneTest, presentBranch } from "./optional.js";
 import { SKIP_UNDEFINED } from "./optionalOutput.js";
 import { timerVariable, usesTimers, withTimerName } from "./timers.js";
+import { callbackReturnCode, returnsEarly } from "./callbackReturns.js";
 import { emitCondition, emitTagGuard, isTruthyCondition, letElseFilter, receiver, truthyBranch, absentValues, truthyGuard } from "./truthiness.js";
 import { narrowAssigned, openFields, presentBranchFirst, splitBranch, splitGuard } from "./narrowing.js";
 import { INCOMING } from "./expressRequest.js";
@@ -133,7 +134,7 @@ export interface GenerateOptions {
 }
 
 export function prepare(program: Program, ctx = new Ctx()): Ctx {
-  ctx.emitArmBlock = (block, resultTy, fails) => emitArmBlock(block, resultTy, ctx, fails);
+  ctx.emitArmBlock = (block, resultTy, fails, callback) => emitArmBlock(block, resultTy, ctx, fails, callback);
   ctx.tagUnion = e => tagAccess(e, ctx)?.union;
   setOrderedCollections(new Set());
   writeStored(undefined);
@@ -1311,6 +1312,20 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
         out.line(labeled ? "continue 'events;" : "continue;");
         return;
       }
+      const callback = ctx.callbackReturn;
+      if (callback?.armDepth === ctx.armDepth) {
+        if (ctx.tryLabels.length > callback.tries)
+          fail("`return` inside a try of a callback is not supported yet", s.pos, "keep the value in a variable, and return it after the try");
+        if (!s.value) {
+          if (callback.type && callback.type.name !== "Option") fail("this return needs a value, like the others of the callback", s.pos);
+          out.line(callbackReturnCode(callback, callback.type ? "None" : undefined));
+        } else if (callback.type) out.line(callbackReturnCode(callback, emitOwned(s.value, ctx, callback.type)));
+        else {
+          emitStmt({ kind: "ExprStmt", expr: s.value, pos: s.pos }, ret, out, ctx);
+          out.line(callbackReturnCode(callback, undefined));
+        }
+        return;
+      }
       if (ctx.armDepth > 0) {
         fail("`return` in the middle of a match arm", s.pos, "in an arm, only a `return` on the last line is allowed: it gives the arm's value");
       }
@@ -1422,7 +1437,7 @@ function emitStmtCode(s: Stmt, ret: Ty, out: Out, ctx: Ctx): void {
  * Block of a match arm `(x) => { ...; return v; }`. As in TypeScript, the final `return`
  * gives the arm's value (a Rust tail expression). No `resultTy`: the match is a statement.
  */
-function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx, fails = false): string[] {
+function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx, fails = false, callback?: { label: boolean }): string[] {
   const out = new Out();
   const stmts = block.body;
   const last = stmts[stmts.length - 1];
@@ -1432,12 +1447,16 @@ function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx, fails = 
   if (tail?.value && !producesValue) {
     fail("this arm returns a value that is not used", tail.pos, "use the match value (const x = match(...)) or remove the `return`");
   }
-  if (producesValue && !tail?.value && last?.kind !== "ThrowStmt") {
+  if (producesValue && !tail?.value && last?.kind !== "ThrowStmt" && !(callback && alwaysReturns(stmts, ctx))) {
     fail("this arm must end with `return value`", last?.pos ?? 0, `the match produces a value of type \`${renderType(resultTy)}\``);
   }
 
   ctx.armDepth++;
   ctx.pushScope();
+  const outside = ctx.callbackReturn;
+  const own = callback && returnsEarly(block)
+    ? { armDepth: ctx.armDepth, tries: ctx.tryLabels.length, type: producesValue ? resultTy : undefined, fails, ...(callback.label && { label: "'" + ctx.freshName("callback") }) } : undefined;
+  ctx.callbackReturn = own;
   try {
     const body = tail ? stmts.slice(0, -1) : stmts;
     for (const s of body) emitStmt(s, ctx.currentRet ?? UNIT, out, ctx);
@@ -1447,9 +1466,11 @@ function emitArmBlock(block: Block, resultTy: Ty | undefined, ctx: Ctx, fails = 
     if (tail) out.comments(tail.after);
     out.comments(block.endComments, { blankLines: false });
   } finally {
+    ctx.callbackReturn = outside;
     ctx.popScope();
     ctx.armDepth--;
   }
+  if (own?.label) return [`${own.label}: {`, ...out.lines.map(l => l && l.split("\n").map(x => x && "    " + x).join("\n")), "}"];
   return out.lines;
 }
 
