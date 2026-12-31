@@ -78,6 +78,8 @@ import { floatConstant, emitNumberTest, floatArithmetic, isLiteralArithmetic, nu
 import { emitIntegerMethod, emitShift, integerConstant, integerMethod, shiftCode, shifts } from "./integers.js";
 import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js";
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
+import { accumulatorType, typedStart } from "./accumulators.js";
+import { emitRadix, radixSig } from "./radix.js";
 import { emitNumberFormatCall, emitNumberFormatNew, isNumberFormatNew, numberFormatSig } from "./numberLocales.js";
 import { emitValueOr, isValueOr, valueOrType } from "./valueOr.js";
 import { emitEnvRead, emitEnvWrite, envType } from "./processEnv.js";
@@ -1356,7 +1358,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
-  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
+  const promise = promiseSig(e, ctx) ?? timerSig(e, ctx) ?? dateSig(e, ctx) ?? numberFormatSig(e, ctx) ?? radixSig(e, ctx) ?? numberTestSig(e, ctx) ?? regexSig(e, ctx) ?? bigIntSig(e, ctx) ?? dotenvSig(e) ?? numberParseSig(e, ctx) ?? objectSig(e, ctx);
   if (promise) return promise;
   const c = e.callee;
   const target = boundCall(c, ctx, e.args.length);
@@ -1448,7 +1450,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
     if (c.property === "find" || c.property === "findLast") return { params: [], ret: ty("Option", innerOf(recvTy)) };
     if (c.property === "findIndex" || c.property === "findLastIndex") return { params: [], ret: I32 };
     if (c.property === "forEach") return { params: [], ret: UNIT };
-    if (c.property === "reduce" || c.property === "reduceRight") return { params: [], ret: e.args[1] ? inferType(e.args[1], ctx) : innerOf(recvTy) };
+    if (c.property === "reduce" || c.property === "reduceRight") return { params: [], ret: accumulatorType(e, innerOf(recvTy), ctx) };
     if (c.property === "map" && e.args[0]) {
       const result = e.args[0].kind === "ArrowExpr" ? callbackType(e.args[0], [innerOf(recvTy), I32], ctx, e.args[0].async)
         : closureSig(inferType(e.args[0], ctx))?.ret ?? UNKNOWN;
@@ -1769,7 +1771,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // setTimeout(...), setInterval(...), clearTimeout(...), timer.unref(): timers.ts.
   // Date.now(), d.toISOString(), d.setDate(...): dates.ts. Number.isNaN(x): numbers.ts. re.test(s): regex.ts.
-  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
+  const promise = emitPromiseCall(e, ctx) ?? emitTimerCall(e, ctx) ?? emitDateCall(e, ctx) ?? emitNumberFormatCall(e, ctx) ?? emitRadix(e, ctx) ?? emitNumberTest(e, ctx) ?? emitRegexCall(e, ctx) ?? emitDotenvConfig(e, ctx) ?? emitBigIntCall(e, ctx) ?? emitNumberParse(e, ctx) ?? emitObjectCall(e, ctx);
   if (promise) return promise;
   const target = boundCall(c, ctx, e.args.length);
   if (target?.sig?.foreignC && !ctx.unsafeBlock)
@@ -2482,7 +2484,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
   const method = last ? c.property.replace(/Last|Right/, "") : c.property;
   const reduce = method === "reduce", sort = method === "sort", each = method === "forEach";
   const seed = e.args[1];
-  const acc = seed ? inferType(seed, ctx) : item;
+  const acc = reduce ? accumulatorType(e, item, ctx) : item;
   const types = reduce ? [acc, item, I32] : sort ? [item, item] : [item, I32];
   const output = each ? UNIT : callbackType(arrow, types, ctx);
   if (sort) {
@@ -2553,7 +2555,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
       name: names[reduce ? 1 : 0] ?? "_", ...(indexed && { index }) };
     if (reduce) {
       const total = names[0] ?? "_";
-      if (seed) return emitCallbackLoop(e, { ...loop, acc: { name: total, start: emitOwned(seed, ctx, acc) } }, ctx);
+      if (seed) return emitCallbackLoop(e, { ...loop, acc: { name: total, start: typedStart(emitOwned(seed, ctx, acc), total, block, acc) } }, ctx);
       const values = ctx.freshName("__values");
       requireBound(item, "Clone", ctx);
       const first = `${values}.${last ? "last" : "first"}().expect("reduce of empty array without initial value")`;
@@ -2571,7 +2573,7 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
   const steps = ".iter()" + (indexed ? ".enumerate()" : "") + (last ? ".rev()" : "");
   const iter = recv + steps;
   if (reduce) {
-    if (seed) return `${iter}.fold(${emitOwned(seed, ctx, acc)}, ${callback})`;
+    if (seed) return `${iter}.fold(${typedStart(emitOwned(seed, ctx, acc), names[0] ?? "_", block, acc)}, ${callback})`;
     const values = ctx.freshName("__values");
     requireBound(item, "Clone", ctx);
     const first = values + `.${last ? "last" : "first"}()` + '.expect("reduce of empty array without initial value")' + (isCopy(item) ? "" : ".clone()");

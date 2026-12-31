@@ -56,6 +56,7 @@ import { isWs } from "./ws.js";
 import { RESPONSE_METHODS, isResponse } from "./express.js";
 import { arrayFrom } from "./expr.js";
 import { dateSetter, localeCall } from "./dates.js";
+import { accumulatorType } from "./accumulators.js";
 import { numberFormatCall } from "./numberLocales.js";
 import { regexCallbackTypes } from "./regex.js";
 import { regExpNewFails } from "./regexNew.js";
@@ -742,7 +743,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               closed += closes;
               later += waits;
               if (given) named.push({ sig: given, later, closed });
-              const types = given && !isJoined(a) ? takenTypes ?? [] : method === "reduce" || method === "reduceRight" ? [e.args[1] ? inferType(e.args[1], ctx) : item, item, I32]
+              const types = given && !isJoined(a) ? takenTypes ?? [] : method === "reduce" || method === "reduceRight" ? [accumulatorType(e, item, ctx), item, I32]
                 : method === "sort" || method === "toSorted" ? [item, item] : regexCallbackTypes(e, ctx) ?? textCallbackTypes(e, ctx) ?? [item, I32];
               a.params.forEach((p, j) => bind(p.name, types[j] ?? UNKNOWN, p));
               const element = a.params[method === "reduce" || method === "reduceRight" ? 1 : 0];

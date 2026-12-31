@@ -2498,6 +2498,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Dates | ISO parsing, local and UTC getters, setters, `toISOString` | [dates.ts](examples/dates.ts) |
 | Dates in a language | `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` in `fr-FR`, `fr-CA`, `en-US`, `en-GB`, `en-CA` and `sv-SE`, with `timeZone` | [dateTexts.ts](examples/dateTexts.ts) |
 | Numbers as text | `toFixed`, `toLocaleString` and `Intl.NumberFormat` in the same languages: decimals, percentages and currencies | [numberTexts.ts](examples/numberTexts.ts) |
+| Totals and bases | `reduce` with a first value of `0` for ints, longs and doubles; `n.toString(16)` | [totals.ts](examples/totals.ts) |
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |
 | Timers | `setTimeout`, `setInterval`, `clear...`, `unref`, `ref` | [timers.ts](examples/timers.ts) |
 
@@ -2573,6 +2574,8 @@ Output:
 - A `timeZone` other than `"UTC"` uses the chrono-tz crate, so the program goes through Cargo. The order of the parts comes from the `Intl` of the Node.js that runs the compiler.
 - `x.toLocaleString(language, options)` and `new Intl.NumberFormat(language, options).format(x)` follow the same rules for numbers: only the language and `currency` can be variables. An invalid currency code is a `RangeError`. When the currency is a variable, write both `minimumFractionDigits` and `maximumFractionDigits`, or neither.
 - `x.toFixed(2)` rounds the exact value of the double, and `toLocaleString` its shortest text, as in JavaScript: `1.005` gives `1.00` and `1.01`. `toPrecision`, `toExponential` and `formatToParts` are refused.
+- `n.toString(16)` writes an int or a double in a base from 2 to 36. A base known only at run time can throw a `RangeError`.
+- In `prices.reduce((sum, p) => sum + p, 0)`, the `0` takes the type that the callback gives back. An int multiplied by a double still needs a cast: `sum + line.price * (line.count as double)`.
 - Regular expressions run in linear time with the `regex` crate. Lookaheads, lookbehinds and backreferences are refused, and so are `matchAll` and `test` with the `g` flag.
 
 ### Files and JSON

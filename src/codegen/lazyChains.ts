@@ -18,6 +18,7 @@ import type { ArrowExpr, Block, CallExpr, Expr, ForOfStmt, MemberExpr, Stmt } fr
 import { applyComments } from "./comments.js";
 import { isIterator, iteratorSource, readIterator } from "./classIterators.js";
 import { fail, rustName, type Ctx } from "./context.js";
+import { accumulatorType, typedStart } from "./accumulators.js";
 import { ATOM, arrayArrow, callbackScope, callbackType, emitAssign, emitExpr, emitOwned, inferType, usesName, wrap } from "./expr.js";
 import { leaves } from "./errors.js";
 import { requireBound } from "./generics.js";
@@ -116,7 +117,7 @@ export function lazyCallType(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx): 
       return c.property === "map" ? ty(ITERATOR, result) : ty(ITERATOR, result.name === "Vec" ? inner(result) : UNKNOWN);
     }
     case "toArray": return ty("Vec", item);
-    case "reduce": return e.args[1] ? inferType(e.args[1], ctx) : item;
+    case "reduce": return accumulatorType(e, item, ctx);
     case "forEach": return UNIT;
     case "some": case "every": return BOOL;
     case "find": return ty("Option", item);
@@ -317,12 +318,12 @@ function emitTerminal(e: CallExpr, m: string, code: string, el: Element, ctx: Ct
   if (m === "reduce") {
     if (e.args.length > 2) fail("reduce takes a callback and an initial value", e.pos);
     const seed = e.args[1];
-    const acc = seed ? inferType(seed, ctx) : el.item;
+    const acc = accumulatorType(e, el.item, ctx);
     const output = callbackType(arrow, [acc, el.item, I32], ctx);
     if (!isKnown(acc) || renderType(output) !== renderType(acc)) fail("reduce must return the accumulator type", arrow.pos);
     if (seed) {
       const f = closure(arrow, el, false, ctx, acc, acc);
-      return `${code}${f.enumerate ? ".enumerate()" : ""}.fold(${emitOwned(seed, ctx, acc)}, ${f.code})`;
+      return `${code}${f.enumerate ? ".enumerate()" : ""}.fold(${typedStart(emitOwned(seed, ctx, acc), rustName(arrow.params[0]?.name ?? "_"), f.code, acc)}, ${f.code})`;
     }
     // Without a seed, the first element is the accumulator, and the indices of the others start at 1.
     const owned: Element = { item: el.item, owned: true };

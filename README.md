@@ -2531,6 +2531,9 @@ amount.format(total);                                                      // 1 
 - Comme en JavaScript, `toFixed` arrondit la valeur exacte du `double`, alors que `toLocaleString` arrondit son texte le plus court : pour `1.005`, `toFixed(2)` donne `1.00` et `toLocaleString` avec deux décimales donne `1.01` en anglais.
 - `toPrecision`, `toExponential`, `formatToParts` et `notation: "compact"` sont refusés avec un message.
 
+- `n.toString(16)` écrit un nombre dans une base de 2 à 36, comme `(0.1).toString(3)`. Une base hors limites est un `RangeError`.
+- Dans `prices.reduce((sum, p) => sum + p, 0)`, le `0` prend le type que renvoie le callback : `0.0` pour des `double`. Voir [totals.ts](examples/totals.ts).
+
 Essaie `rust-ts run examples/numberTexts.ts`. `tests/numberLocales.test.ts` compare à Node.js les options, toutes les devises et les arrondis.
 
 ### Expressions régulières
