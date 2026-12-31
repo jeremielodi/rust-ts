@@ -23,11 +23,16 @@ const given = new WeakMap<object, FnSig>();
 
 /** Gives a signature to each function-typed parameter of the program. */
 export function nameCallbacks(program: Program, ctx: Ctx): void {
-  const name = (sig: FnSig | undefined): void => sig?.params.forEach(p => {
-    if (p.calls || p.input || p.ty.name !== "Fn" || p.ty.asyncFn) return;
-    p.calls = { params: [], ret: UNKNOWN };
-    signatures.add(p.calls);
-  });
+  const name = (sig: FnSig | undefined): void => {
+    sig?.params.forEach(p => {
+      if (p.calls || p.input || p.ty.name !== "Fn" || p.ty.asyncFn) return;
+      p.calls = { params: [], ret: UNKNOWN };
+      signatures.add(p.calls);
+    });
+    if (!sig || sig.returns || sig.async || sig.ret.name !== "Fn" || sig.ret.asyncFn || sig.ret.stored) return;
+    sig.returns = { params: [], ret: UNKNOWN };
+    signatures.add(sig.returns);
+  };
   for (const s of program.body) {
     // The body of a generator runs later, between the turns of a loop.
     if (s.kind === "FnDecl" && !s.generator && !s.cAbi) name(ctx.fns.get(s.name));
@@ -62,8 +67,16 @@ export function nameArrow(s: LetDecl): void {
   given.set(arrow, sig);
 }
 
-/** The signature of the function that a variable holds: a callback parameter, or an arrow function. */
+/** `const read = above(3);`: the function that a call returned (returnedFunctions.ts). */
+const held = new WeakMap<object, FnSig>();
+export function holdFunction(decl: object, sig: FnSig | undefined): void {
+  if (sig) held.set(decl, sig);
+  else held.delete(decl);
+}
+
+/** The signature of the function that a variable holds: a callback parameter, an arrow function, or a returned one. */
 export function heldFunction(decl: object | undefined): FnSig | undefined {
+  if (decl && held.has(decl)) return held.get(decl);
   const d = decl as Partial<LetDecl> | undefined;
   return d?.kind !== "LetDecl" ? callbackOf(decl as ParamInfo | undefined) : d.init?.kind === "ArrowExpr" ? given.get(d.init) : undefined;
 }
@@ -83,6 +96,11 @@ export function giveOptional(value: object, p: ParamInfo | undefined): void {
 export const givenOptional = (value: object): boolean => optional.has(value);
 
 export const givenTo = (arrow: object): FnSig | undefined => given.get(arrow);
+
+/** An interface method and its class return functions with one Rust type. */
+export function linkedReturns(spec: FnSig, impl: FnSig): { spec: FnSig; impl: FnSig }[] {
+  return spec.returns && impl.returns && spec.returns !== impl.returns ? [{ spec: spec.returns, impl: impl.returns }] : [];
+}
 
 /** The parameters of an interface method and of its class: the callbacks of one reach the other. */
 export function linkedCallbacks(spec: FnSig, impl: FnSig): { spec: FnSig; impl: FnSig }[] {

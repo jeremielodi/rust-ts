@@ -27,7 +27,8 @@ import { iterSource, markIterated, patternTypes } from "./iteration.js";
 import { hasMutableNext, iteratorMode } from "./classIterators.js";
 import { ASYNC_EXCHANGE } from "./streamTypes.js";
 import { noteImplArgs } from "./implArgs.js";
-import { callbackOf, giveArrow, giveOptional, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
+import { callbackOf, giveArrow, giveOptional, holdFunction, givenOptional, givenTo, heldFunction, isCallback, nameArrow, nameCallbacks } from "./callbackParams.js";
+import { giveReturned, leaves, madeBy, markLeaving, returnedParts } from "./returnedFunctions.js";
 import { noteSelfArgs } from "./selfViews.js";
 import { lendSlices, usedAsValue } from "./lentSlices.js";
 import { isNonNull } from "./nonNull.js";
@@ -251,6 +252,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     /** `apply(check)`: the function given to a callback parameter (callbackParams.ts). */
     /** `const g = check;`: the function given another name. */
     let renamed: Expr | undefined;
+    /** `const h = make();`, `return make();`, `apply(make())`: where the function made by the call goes. */
+    const making = new WeakSet<object>();
+    /** The kept arrow function is read by a function that leaves this one: it leaves too. */
+    function leaving(b: { decl: object; depth: number }): void {
+      if (closures.some(c => b.depth < c.depth && returnedArrows.has(c.arrow)) && markLeaving(b.decl)) changed = true;
+    }
     let giving: { arg: Expr; to: FnSig } | undefined;
     /** `xs.map(check)`: the name of a function that the method calls. */
     let called: Expr | undefined;
@@ -355,9 +362,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (!b) return;
           const kept = (b.decl as Partial<LetDecl>).kind === "LetDecl" ? (b.decl as LetDecl).init : undefined;
           const own = heldFunction(b.decl);
-          if (kept?.kind === "ArrowExpr" && own) {
+          leaving(b);
+          if (own && !callbackOf(b.param)) {
             if (gives) give(e, "given", e.pos, own);
-            else site(e, called === e ? "call" : renamed === e || givenOptional(e) ? "kept" : "value", e.pos, own);
+            else if (!assigning) site(e, called === e ? "call" : renamed === e || givenOptional(e) ? "kept" : "value", e.pos, own);
           } else if (kept?.kind === "ArrowExpr") if (gives) give(e, "arrow", e.pos, arrowSig(kept)); else site(e, "value", e.pos, arrowSig(kept));
           const callback = callbackOf(b.param);
           if (callback) if (gives) give(e, "given", e.pos, callback); else site(e, called === e ? "call" : "kept", e.pos, callback);
@@ -496,7 +504,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           quiet = e.op === "=";
           visit(e.target, "mut");
           assigning = quiet = false;
+          // h = above(4): Rust accepts only the same function, whose errors h already has.
+          const holder = e.target.kind === "Identifier" ? heldFunction(bindings.get(ctx.lookup(e.target.name)!)?.decl) : undefined;
+          if (holder) making.add(e.value);
           visit(e.value, e.op === "=" ? "owned" : "ref");
+          if (holder && madeBy(e.value, ctx) && madeBy(e.value, ctx) !== holder) site({}, "value", e.pos, madeBy(e.value, ctx));
           flow.assign(e.target, e.value, e.op, e.pos);
           if (throwsRangeError(e, ctx)) site(e, "builtin", e.pos);
           break;
@@ -589,6 +601,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const decl = bound?.decl as Partial<LetDecl> | undefined;
             if (callbackOf(bound?.param)) failing = ["call", callbackOf(bound?.param)];
             if (decl?.kind === "LetDecl" && decl.init?.kind === "ArrowExpr") failing = givenTo(decl.init) ? ["call", givenTo(decl.init)] : ["arrow", arrowSig(decl.init)];
+            else if (heldFunction(decl)) failing = ["call", heldFunction(decl)];
+            if (bound) leaving(bound);
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
             const { object, property } = e.callee;
@@ -702,8 +716,17 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             // xs.sort(compare): called now, by a method that cannot stop.
             if (!called && !consumesArg && a.kind === "Identifier" && e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && runsNow(inferType(e.callee.object, ctx))) renamed = a;
             giving = takes && { arg: a, to: takes };
+            // apply(make()): the errors of the function made are those of the parameter.
+            const makes = takes && a.kind === "CallExpr" ? takes : undefined;
+            if (makes) making.add(a);
             visit(a, passing);
             called = giving = renamed = undefined;
+            const made = makes && madeBy(a, ctx);
+            if (made) {
+              giving = { arg: a, to: makes! };
+              give({}, "given", a.pos, made);
+              giving = undefined;
+            }
             storing = undefined;
             // A shared reference remains live through evaluation of sibling arguments.
             if (passing === "ref" || (passing === "mut" && lentParts.size)) {
@@ -736,6 +759,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (e.kind === "CallExpr") flow.call(e, fn, writesReceiver, consumesArg);
           if (!failing && throwsRangeError(e, ctx)) failing = ["builtin"];
           if (failing) site(e, failing[0], e.pos, failing[1]);
+          // list.push(make()): the function made by the call is kept.
+          const made = e.kind === "CallExpr" ? madeBy(e, ctx) : undefined;
+          if (made && !making.has(e)) site({}, givenOptional(e) ? "kept" : "value", e.pos, made);
           break;
         }
         case "MatchExpr": {
@@ -846,6 +872,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           result = s.mutable ? undefined : s;
           if (s.init?.kind === "ArrowExpr") storedArrows.add(s.init);
           nameArrow(s);
+          if (s.init && leaves(s)) returnedArrows.add(s.init);
+          if (s.init && !s.pattern) making.add(s.init);
           const source = s.init && !s.pattern && s.mutable && !s.using ? sourceOf(s.init, ctx) : undefined;
           const alias: Alias | undefined = source && isAlias(s) ? { name: s.name, decl: s, path: source.path, loops: loopStack.length, inLoops: new Set() } : undefined;
           if (source) candidates.push({ decl: s, init: s.init!, local: source.root === s.init && s.init!.kind === "Identifier" && !bindings.get(ctx.lookup(s.init!.name)!)?.param });
@@ -853,6 +881,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           renamed = s.init?.kind === "Identifier" ? s.init : undefined;
           if (s.init) visit(s.init, alias ? "mut" : place ? "ref" : "owned");
           if (alias) uses.push(live => { if (alias.binding) live.delete(alias.binding); });
+          if (!s.pattern) holdFunction(s, madeBy(s.init, ctx));
           result = outer;
           let t = bytes ? DATA_VIEW : s.type ? resolveType(s.type, ctx.types) : s.init ? inferType(s.init, ctx) : UNKNOWN;
           if (s.type && s.init && hasMutableNext(t, ctx)) {
@@ -877,7 +906,26 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             site(s, s.rethrow ? "rethrow" : "throw", s.pos);
           } else if (s.value?.kind === "ArrowExpr") {
             returnedArrows.add(s.value);
+            giveReturned(s.value, closures.length ? undefined : sig?.returns);
             visit(s.value, "owned");
+          } else if (s.value && sig?.returns && !closures.length) {
+            const to = sig.returns, parts = returnedParts(s.value);
+            for (const part of parts) {
+              giveReturned(part, to);
+              if (part.kind === "ArrowExpr") returnedArrows.add(part);
+              if (part.kind === "Identifier" && markLeaving(bindings.get(ctx.lookup(part.name)!)?.decl)) changed = true;
+            }
+            if (parts.length === 1) {
+              giving = { arg: s.value, to };
+              making.add(s.value);
+            }
+            visit(s.value, "owned");
+            const made = parts.length === 1 ? madeBy(s.value, ctx) : undefined;
+            if (made) {
+              giving = { arg: s.value, to };
+              give({}, "given", s.value.pos, made);
+            }
+            giving = undefined;
           } else if (s.value) visit(s.value, lentForWriting(s.value) ? "mut" : "owned");
           // A throw caught here goes on in the catch block.
           if (!armDepth && s.kind === "ReturnStmt" && s.value) flow.result(s.value);

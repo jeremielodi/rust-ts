@@ -75,7 +75,6 @@ describe("errors of callbacks given to functions: refused programs", () => {
   const callback = "an error thrown in a callback cannot be caught yet";
   const value = "the errors of a function kept in a variable, or given to a method that cannot stop, cannot be caught yet";
   it.each([
-    ["a returned function", "function make(f: (n: int) => int): (n: int) => int { return x => f(x) + 1; }" + tried("const h = make(n => check(n)); console.log(h(1));"), callback],
     ["a callback that runs later", "function later(f: (n: int) => int): void { setTimeout(() => { f(-1); }, 5); }" + tried("later(n => check(n));"), callback],
     ["a callback kept in a field", "class Box { f: (n: int) => int; constructor(f: (n: int) => int) { this.f = f; } }" + tried("const b = new Box(n => check(n)); console.log(b.f(1));"), callback],
     ["a generator", "function* values(f: (n: int) => int): Generator<int> { yield f(-1); }" + tried("for (const x of values(n => check(n))) console.log(x);"), callback],

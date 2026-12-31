@@ -44,7 +44,6 @@ describe("errors of kept arrow functions: refused programs", () => {
     ["a function given to sort", "function order(a: int, b: int): int { return check(a) - b; }\nfunction k(): int { let xs = [2, 1]; xs.sort(order); return xs[0]; }" + caught, value],
     ["called by sort", "function k(): int { let xs = [2, 1]; const g = (a: int): int => check(a); xs.sort((a, b) => g(a) - b); return xs[0]; }" + caught, callback],
     ["stored in a list", "try { let l: ((n: int) => int)[] = []; const g = (n: int): int => check(n); l.push(g); console.log(l[0](-1)); } catch { console.log(0); }", callback],
-    ["called by a returned function", "function make(f: (n: int) => int): (n: int) => int { const g = (n: int): int => f(n); return x => g(x); }\ntry { const h = make(n => check(n)); console.log(h(-1)); } catch { console.log(0); }", callback],
   ])("%s", (_, source, message) => {
     expect(() => rust(CHECK + source)).toThrow(message);
   });

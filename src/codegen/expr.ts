@@ -33,6 +33,7 @@ import { binaryValue, DATA_VIEW, dataViewMethod, emitDataViewCall, emitUint8Arra
 import { ARRAY_BUFFER, BYTES, UINT8_ARRAY, DATE, ERROR, ERROR_TYPES, isBytes, REGEXP, RESPONSE } from "./types.js";
 import { emitCallbackLoop, throwsOut } from "./fallibleCallbacks.js";
 import { callResult, catches, emitInstanceof, errorMemberType, fallible, fallibleGenerator, generatorStep, propagate } from "./errors.js";
+import { adaptMade, madeBy, movesFunction } from "./returnedFunctions.js";
 import { callbackFails, givenTo, heldFails, heldFunction } from "./callbackParams.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
 import { unhandledErrors } from "./expressErrors.js";
@@ -1516,16 +1517,19 @@ export function emitArgs(args: Expr[], sig: FnSig, what: string, pos: number, ct
       // A function that takes an i32, where the callback receives a `&A`.
       // Both return their errors, or neither does; otherwise the closure adds or ends them.
       const returns = givenFails(a, ctx);
-      if (returns !== fails && a.kind !== "Identifier" && a.kind !== "MemberExpr") fail("the errors of this callback reach a try/catch: keep it in a const first", a.pos);
+      const made = returns !== fails ? madeBy(a, ctx) : undefined;
+      if (returns !== fails && !made && a.kind !== "Identifier" && a.kind !== "MemberExpr") fail("the errors of this callback reach a try/catch: keep it in a const first", a.pos);
       if (returns !== fails || p.ty.args.slice(0, -1).some((_, i) => lends(p.ty, p.genericFn, i) !== lends(actual, undefined, i))) {
         const params = p.ty.args.slice(0, -1).map((_, i) => ({ name: "arg" + i, type: undefined, pos: a.pos }));
         const args = params.map(({ name, pos }): Expr => ({ kind: "Identifier", name, pos }));
-        const call: Expr = { kind: "CallExpr", callee: a, args, pos: a.pos };
+        const body = (callee: Expr): Expr => ({ kind: "CallExpr", callee, args, pos: a.pos });
+        if (made) return adaptMade(a, made, ctx, callee => "move " + emitClosure({ kind: "ArrowExpr", pos: a.pos, params, returnType: undefined, body: body(callee) }, ctx, p.ty, p.genericFn, undefined, fails));
+        const call = body(a);
         const site = ctx.errors.byNode.get(a);
         if (site?.kind === "given") ctx.errors.byNode.set(call, { ...site, kind: "call" });
         return emitClosure({ kind: "ArrowExpr", pos: a.pos, params, returnType: undefined, body: call }, ctx, p.ty, p.genericFn, undefined, fails);
       }
-      return "&" + (returns && a.kind === "Identifier" ? ctx.lookup(a.name)?.rustName ?? ctx.functionPath(a.name) : emitExpr(a, ctx));
+      return (movesFunction(a, sig, ctx) ? "" : "&") + (returns && a.kind === "Identifier" ? ctx.lookup(a.name)?.rustName ?? ctx.functionPath(a.name) : emitExpr(a, ctx));
     }
     const root = rootVar(a, ctx);
     if (p.genericRef !== undefined) checkFieldValue(a, p.ty, p.name, ctx);
@@ -2235,6 +2239,8 @@ export function closureSig(t: Ty): FnSig | undefined {
 
 /** `apply(check)`: the function given returns its errors. */
 function givenFails(a: Expr, ctx: Ctx): boolean {
+  const made = madeBy(a, ctx);
+  if (made) return ctx.errors.results.has(made);
   if (a.kind !== "Identifier") return false;
   const local = ctx.lookup(a.name);
   if (local) return heldFails(local.decl, ctx.errors);

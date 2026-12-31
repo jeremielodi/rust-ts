@@ -12,6 +12,7 @@ import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { ATOM, callbackType, closureSig, emitClosure, emitExpr, inferType, wrap } from "./expr.js";
 import { fieldType, requireBound } from "./generics.js";
 import { checkKept, path } from "./lending.js";
+import { arrowFails } from "./returnedFunctions.js";
 import { moduleConstants } from "./moduleConstants.js";
 import { isThreadLocal } from "./sharedTypes.js";
 import { sharedValue } from "./mutableReturns.js";
@@ -328,7 +329,7 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): s
     try {
       if (arrow.async) ctx.inAsync = true;
       ctx.callbackState = read.some(([, v]) => !!v.decl && !!writes?.has(v.decl) && sharedValue(v.ty, ctx));
-      closure = (read.length ? "move " : "") + emitClosure(quiet(arrow, expected, ctx), ctx, expected, declared, futureCaptures);
+      closure = (read.length ? "move " : "") + emitClosure(quiet(arrow, expected, ctx), ctx, expected, declared, futureCaptures, arrowFails(arrow, ctx), true);
     } finally {
       ctx.inAsync = before;
       ctx.callbackState = state;

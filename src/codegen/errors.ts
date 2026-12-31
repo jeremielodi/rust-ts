@@ -5,7 +5,7 @@
 // (a panic for `throw`, a message and exit status 1 for JSON.parse, fetch, readFile, pg).
 
 import type { Expr, ThrowStmt, TryStmt } from "../ast.js";
-import { escapingCallbacks, givenTo, isCallback, linkedCallbacks } from "./callbackParams.js";
+import { escapingCallbacks, givenTo, isCallback, linkedCallbacks, linkedReturns } from "./callbackParams.js";
 import { fail, type Ctx, type ErrorFlow, type ErrorSite, type FnSig } from "./context.js";
 import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./expr.js";
 import { forEachNode } from "./lending.js";
@@ -60,7 +60,7 @@ export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
   const callbacks = links.flatMap(({ spec, impl }) => linkedCallbacks(spec, impl));
   const escaping = escapingCallbacks(ctxs.flatMap(ctx => ctx.errors.sites), callbacks);
   for (const ctx of ctxs) ctx.errors.escaping = escaping;
-  links.push(...callbacks.map(({ spec, impl }) => ({ spec: impl, impl: spec })));
+  links.push(...links.flatMap(({ spec, impl }) => linkedReturns(spec, impl)), ...callbacks.map(({ spec, impl }) => ({ spec: impl, impl: spec })));
   // Other programs may give a callback that throws to what they call.
   for (const f of open ?? []) for (const p of f.params) if (p.calls && !p.ty.stored && !escaping.has(p.calls)) throwing.add(p.calls);
   let changed = true;
@@ -77,7 +77,7 @@ export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
   // Calls inside a try, then the calls their functions make outside any try.
   const calls = ctxs.flatMap(({ errors: flow }) => flow.sites.filter(s => (s.kind === "call" || s.kind === "method" || s.kind === "given") && siteFails(s, flow)));
   for (const s of calls) if (s.target === "try") add(results, declared(s.callee!));
-  for (const f of open ?? []) if (throwing.has(f)) add(results, f);
+  for (const f of open ?? []) for (const own of [f, f.returns]) if (own && throwing.has(own)) add(results, own);
   changed = true;
   while (changed) {
     changed = false;

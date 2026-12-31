@@ -35,6 +35,8 @@ export interface FnSig {
   typeParams?: TypeParam[];
   params: ParamInfo[];
   ret: Ty;
+  /** `(k: int): (n: int) => int`: the function returned, as the owner of its errors (returnedFunctions.ts). */
+  returns?: FnSig;
 }
 
 export type Receiver = "none" | "ref" | "mut"; // associated function, &self, &mut self

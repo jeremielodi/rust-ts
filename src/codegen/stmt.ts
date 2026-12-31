@@ -30,6 +30,7 @@ import { receiverHeader } from "./sync.js";
 import { analyzeOwnership } from "./ownership.js";
 import { tailValue } from "./fallibleCallbacks.js";
 import { callbackTy } from "./callbackParams.js";
+import { emitReturnedFunction, leavingArrow, returnedTy } from "./returnedFunctions.js";
 import { checkFallible, computesFields } from "./methodErrors.js";
 import { lendBlankets, lentMethod } from "./lentReturns.js";
 import { borrowedParam, borrowedReturnType, emitBorrowedLet, emitBorrowedReturn, inferBorrows, type BorrowedReturn } from "./borrows.js";
@@ -579,7 +580,7 @@ function emitFunction(fn: FnDecl, ctx: Ctx, comments?: Comment[]): string[] {
     const kind = borrow && (borrow.param === i || lifetime) ? borrow.kind : undefined;
     return writableParam(sig, i, declareParam(p.name, sig.params[i]!, ctx, kind, lifetime));
   });
-  const result = writableResult(sig, renderType(ret, ctx.uses)) ?? renderType(ret, ctx.uses);
+  const result = writableResult(sig, renderType(ret, ctx.uses)) ?? renderType(returnedTy(sig, ctx.errors, ret), ctx.uses);
   const retCode = borrowedReturnType(borrow, ret, ctx) ?? (ctx.resultMode ? ` -> Result<${result}, crate::RustTsError>`
     : ret.name === "()" ? "" : ` -> ${result}`);
   const texts = constTextHeader(fn, sig, params);
@@ -1228,6 +1229,8 @@ function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
   const borrowed = emitWritableReturn(value, ctx) ?? emitBorrowedReturn(value, ret, ctx) ?? emitLentReturn(value, ctx);
   if (borrowed) return borrowed;
   if (ret.name === "Fn" && value.kind === "ArrowExpr") return returnedArrow(value, ret, ctx) ?? "move " + emitOwned(value, ctx, ret);
+  const made = emitReturnedFunction(value, ret, ctx);
+  if (made !== undefined) return made;
   if (ret.name === "()") fail("this function returns nothing (`void`)", pos, "remove the value, or declare a return type");
   return emitOwned(value, ctx, ret);
 }
@@ -2241,7 +2244,7 @@ export function emitLet(s: LetDecl, ctx: Ctx): string {
   const view = emitStoredLet(s, ctx, declared) ?? emitConstLet(s, ctx) ?? emitAliasLet(s, ctx.reassigned.has(s), ctx) ?? emitDataViewLet(s, declared, ctx) ?? emitBorrowedLet(s, declared, ctx) ?? emitViewLet(s, declared, ctx) ?? emitLentLet(s, declared, ctx);
   if (view) return view;
   // const timer = setInterval(...): the callback may clear the timer it is in (timers.ts).
-  const init = s.init ? withTimerName(s, () => emitOwned(s.init!, ctx, declared)) : undefined;
+  const init = s.init ? leavingArrow(s, withTimerName(s, () => emitOwned(s.init!, ctx, declared)), ctx) : undefined;
   const inferred = s.init ? inferType(s.init, ctx) : UNKNOWN;
   if (declared && inferred.generatorName && declared.name === inferred.name)
     declared = { ...declared, generatorName: inferred.generatorName };
@@ -2545,7 +2548,7 @@ function emitMethod(m: MethodDecl, info: TypeInfo, exported: boolean, out: Out, 
   ctx.currentLent = lent;
   const returnsErrors = fallible(mi, ctx);
   if (returnsErrors) checkFallible(m, info, mi);
-  const value = mi.lends ? "" : writableResult(mi, renderType(mi.ret, ctx.uses)) ?? renderType(generatorOutput(mi.ret, ctx), ctx.uses);
+  const value = mi.lends ? "" : writableResult(mi, renderType(mi.ret, ctx.uses)) ?? renderType(returnedTy(mi, ctx.errors, generatorOutput(mi.ret, ctx)), ctx.uses);
   const retCode = returnsErrors ? ` -> Result<${value}, crate::RustTsError>` : lent ? borrowedReturnType(lent, mi.ret, ctx)!.replace("&'a ", "&") : mi.lends ? lentReturnType(mi.lends, mi.ret, info.isTrait || !!info.typeParams, ctx) : mi.ret.name === "()" ? "" : ` -> ${value}`;
   out.comments(m.comments, { doc: true });
   if (writtenThrough(mi) && !info.isTrait) out.line("#[allow(dead_code)]");

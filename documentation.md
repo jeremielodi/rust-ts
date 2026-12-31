@@ -1710,7 +1710,8 @@ rejected: retries must not be negative
 - An error thrown in the callback of `map`, `filter`, `forEach`, `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `reduce` or `reduceRight` reaches the `try` too. In Rust the method becomes a loop that stops at the first error. See [callbackErrors.ts](examples/callbackErrors.ts).
 - So does an error thrown in a callback given to your own functions, methods and constructors: `total(lines, line => check(line))` or `total(lines, check)`. The parameter then takes a function that returns a `Result`. See [functionCallbacks.ts](examples/functionCallbacks.ts).
 - So does an error thrown in an arrow function kept in a `const`: `const check = (n: int): int => ...`. See [arrowErrors.ts](examples/arrowErrors.ts).
-- An error thrown in another callback (`sort`, an iterator chain, `Map.forEach`), in an arrow function that is kept in a `let`, `async` or given another name (`const h = g`), or in a callback that your function keeps, returns, calls later or takes as optional (`f?: ...`), cannot yet reach a `try` outside of it. The same limit applies to the methods that Rust calls itself: a declared operator, `next()`, `toString()`, `equals()` and `compareTo()`.
+- So does an error thrown in a function returned by another one: `const check = between(1, 10); check(12);`. See [returnedErrors.ts](examples/returnedErrors.ts).
+- An error thrown in another callback (`sort`, an iterator chain, `Map.forEach`), in an arrow function that is kept in a `let`, `async` or given another name (`const h = g`), or in a callback that your function keeps, calls later or takes as optional (`f?: ...`), cannot yet reach a `try` outside of it. The same limit applies to the methods that Rust calls itself: a declared operator, `next()`, `toString()`, `equals()` and `compareTo()`.
 
 ## 9. Pattern matching
 
