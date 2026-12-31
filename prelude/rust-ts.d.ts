@@ -204,10 +204,11 @@ declare class Buffer {
   private constructor();
   readonly length: number;
   [index: number]: number;
-  static from(value: string, encoding?: "utf8" | "utf-8" | "hex"): Buffer;
+  static from(value: string, encoding?: "utf8" | "utf-8" | "hex" | "base64" | "base64url" | "latin1" | "binary"): Buffer;
   static from(value: number[] | Buffer): Buffer;
   static byteLength(value: string | Buffer, encoding?: "utf8" | "utf-8"): number;
-  toString(encoding?: "utf8" | "utf-8" | "hex"): string;
+  static concat(list: Buffer[]): Buffer;
+  toString(encoding?: "utf8" | "utf-8" | "hex" | "base64" | "base64url" | "latin1" | "binary"): string;
 }
 declare module "node:buffer" {
   export type Buffer = globalThis.Buffer;

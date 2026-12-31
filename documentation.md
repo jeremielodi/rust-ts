@@ -2481,7 +2481,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Environment | `process.env`, `dotenv.config()`, `import "dotenv/config"` | [settings.ts](examples/env/settings.ts) |
 | Files | `readFile` from `node:fs/promises`, as text or `Buffer` | [words.ts](examples/cli/words.ts) |
 | Files, synchronous | `existsSync`, `readFileSync`, `writeFileSync`, `appendFileSync`, `mkdirSync`, `readdirSync`, `statSync`, `unlinkSync`, `rmSync`, `copyFileSync`, `renameSync` from `node:fs`, with the errors of Node.js | [fileSystem.ts](examples/fileSystem.ts) |
-| Binary data | `Buffer.from`, `byteLength`, `toString` in UTF-8 and hexadecimal | [bytes.ts](examples/cli/bytes.ts) |
+| Binary data | `Buffer.from`, `Buffer.concat`, `byteLength`, `toString` in UTF-8, hexadecimal, base64, base64url and latin1 | [bytes.ts](examples/cli/bytes.ts), [base64.ts](examples/base64.ts) |
 | Read-only files and memory maps | Native `openReadOnly(path)`, `size()` and borrowed `descriptor()` (Unix fd or Windows HANDLE). Use `using` for cleanup. Inside a documented unsafe block, `mapReadOnly()` exposes `byteLength()` and checked `byteAt(index)`. Keep the file unchanged for the entire mapping lifetime. Open, mapping and bounds errors panic. | [mappedFiles.ts](examples/mappedFiles.ts) |
 | Allocation control | Standalone system or counting allocator, fixed-capacity `Arena<T>` with reusable indices, permanent `leakStatic<T>` references for Copy values, and a fixed `@noStd` bump heap with up to 64-byte alignment and no individual reclamation. `--allocations` lists potential sites in generated Rust. | [allocations.ts](examples/allocations.ts), [embeddedHeap.ts](examples/embeddedHeap.ts) |
 | Bare-metal targets | A standalone synchronous `@noStd` module with `@entry`, optional `@panicHandler`, exported `@interrupt` hooks and documented unsafe `Volatile<T>` reads and writes. Cross-build with `--target thumbv7em-none-eabi` or `--target riscv32imac-unknown-none-elf`. Supply board startup, memory layout and interrupt dispatch separately. | [embedded.ts](examples/embedded.ts) |
@@ -3958,7 +3958,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 |---|---|
 | Language | inheritance between concrete classes, `super.method()`, constructor parameter properties (`private x: int`), static fields, accessors, top-level `await`, `null`, `any`, unions of literals (`"a" \| "b"`) |
 | Arrays and strings | `normalize` |
-| Node.js | writing files, streams, `fetch` options, Base64 with `Buffer`, most npm packages |
+| Node.js | writing files with `node:fs/promises`, streams, `fetch` options, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, Cargo features of an imported derive crate, `break` or an export in a function with any number of arguments, other uses of `macro_rules!` |
 | Systems programming | escaping or partially initialized `MaybeUninit`, non-Copy pointer reads and writes, C macro expansion and custom typedefs, streaming child processes, sending signals and raw sockets, SIMD beyond f32x4, board-specific startup and vector tables, user-defined allocator implementations |

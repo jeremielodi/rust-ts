@@ -951,9 +951,9 @@ console.log(Buffer.from("c3a9", "hex").toString()); // é
 console.log(Buffer.byteLength("é🌍")); // 6
 ```
 
-`Buffer` est disponible globalement ou via un import nommé sans alias. `Buffer.from` accepte une chaîne UTF-8 ou hexadécimale, un tableau d’entiers ou un autre Buffer. La copie est indépendante. Les entiers gardent leurs huit bits de poids faible. En hexadécimal, le décodage s’arrête à la première paire invalide et ignore un dernier chiffre isolé.
+`Buffer` est disponible globalement ou via un import nommé sans alias. `Buffer.from` accepte une chaîne UTF-8, hexadécimale (`"hex"`), `"base64"`, `"base64url"` ou `"latin1"`, un tableau d’entiers ou un autre Buffer. La copie est indépendante. Les entiers gardent leurs huit bits de poids faible. En hexadécimal, le décodage s’arrête à la première paire invalide et ignore un dernier chiffre isolé.
 
-`toString()` décode les octets en UTF-8 avec remplacement des séquences invalides. `toString("hex")` produit des chiffres minuscules. Les indices suivent les règles des tableaux Rust, avec une panique hors limites. Base64 et les vues mémoire partagées restent hors périmètre.
+`toString()` décode les octets en UTF-8 avec remplacement des séquences invalides. `toString("hex")` produit des chiffres minuscules. Les indices suivent les règles des tableaux Rust, avec une panique hors limites. `toString("base64")`, `toString("base64url")` et `toString("latin1")` donnent les mêmes textes que Node.js, et `Buffer.concat([a, b])` réunit des Buffers ([base64.ts](examples/base64.ts)). Les vues mémoire partagées restent hors périmètre.
 
 ### Requêtes HTTP avec fetch
 

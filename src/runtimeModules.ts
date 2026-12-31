@@ -28,6 +28,7 @@ import { textRuntime } from "./codegen/textMethods.js";
 import { envRuntime } from "./codegen/processEnv.js";
 import { numberParseRuntime } from "./codegen/numberParse.js";
 import { recordRuntime } from "./codegen/records.js";
+import { base64Runtime } from "./codegen/base64.js";
 import { filesRuntime } from "./codegen/files.js";
 import { jsonTextRuntime } from "./codegen/jsonText.js";
 import { sendRuntime } from "./codegen/expressSend.js";
@@ -83,6 +84,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "regex", about: "regular expressions on the regex crate, as JavaScript matches them", code: (_, __, rust) => regexRuntime(rust) },
   { name: "text", about: "replace, padStart and padEnd as in JavaScript", code: (_, __, rust) => textRuntime(rust) },
   { name: "search", about: "text positions in UTF-16 units: charCodeAt, substring, indexOf(text, start)...", code: (_, __, rust) => searchRuntime(rust) },
+  { name: "base64", about: "the base64 texts of a Buffer", code: (_, __, rust) => base64Runtime(rust) },
   { name: "fs", about: "the files of node:fs, with the errors of Node.js", code: (_, __, rust) => filesRuntime(rust, errorFieldsOf(rust).get("code") === "Option<String>") },
   { name: "json", about: "JSON.stringify", code: (_, __, rust) => jsonTextRuntime(rust) },
   { name: "record", about: "Record<string, T>, with the key order of JavaScript", code: (features, _, rust) => recordRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },

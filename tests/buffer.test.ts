@@ -25,7 +25,7 @@ it.skipIf(!hasRustc())("measures UTF-8 bytes separately from UTF-16 units", () =
 });
 
 it.each([
-  ['Buffer.from("x", "base64");', /encoding/],
+  ['Buffer.from("x", "ucs2");', /encoding/],
   ['Buffer.from(123);', /integer array/],
   ['Buffer.from([1]).toString("utf16le");', /encoding/],
   ['import type {Buffer} from "node:buffer"; Buffer.from("a");', /type only/],
