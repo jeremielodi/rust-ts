@@ -12,7 +12,7 @@ import type { Expr, OptionalExpr } from "../ast.js";
 import { emitSearchRef, storedSearch } from "./storedFunctions.js";
 import { rustName, type Ctx } from "./context.js";
 import { leaves } from "./errors.js";
-import { ATOM, UNARY, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
+import { ATOM, UNARY, emitExpr, emitOwned, emitRecordRef, inferType, wrap } from "./expr.js";
 import { isCopy, isInt, renderType, ty, UNKNOWN, type Ty } from "./types.js";
 
 export type OptionalRoute =
@@ -73,7 +73,7 @@ function source(e: OptionalExpr, route: Exclude<OptionalRoute, { kind: "plain" }
     const found = emitExpr(e.value, ctx);
     return found.endsWith(".cloned()") ? found.slice(0, -".cloned()".length) : found;
   }
-  if (route.borrowed) return `${wrap(e.value, ctx, ATOM)}.as_ref()`;
+  if (route.borrowed) return emitRecordRef(e.value, ctx) ?? `${wrap(e.value, ctx, ATOM)}.as_ref()`;
   return wrap(e.value, ctx, ATOM);
 }
 

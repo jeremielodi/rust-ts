@@ -12,7 +12,7 @@ import { isNonNull } from "../nonNull.js";
 import { isCollection } from "./collectionTypes.js";
 import { forEachNode } from "./lending.js";
 import { fail, forEachExpr, rustName, type Ctx, type FnSig, type MethodInfo, type TypeInfo } from "./context.js";
-import { ATOM, emitCall, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
+import { ATOM, emitCall, emitExpr, emitOwned, emitRecordPlace, emitRecordRef, inferType, isRecordPlace, wrap } from "./expr.js";
 import { isCopy, isInt, isString, renderType, ty, type Ty } from "./types.js";
 
 interface Home { program: Program; ctx: Ctx; decl: FnDecl | MethodDecl; cls?: TypeInfo; owner?: { methods: MethodDecl[] } }
@@ -394,7 +394,8 @@ function returnElements(body: Block, home: Home, sig: FnSig): void {
 // ---------- find, at and get ----------
 
 /** `xs.find(f)`, `xs.at(i)`, `m.get(k)` whose value is changed: `xs.find(f)!.n = 5`. */
-export function chosenPlace(e: Expr, ctx: Ctx): e is CallExpr {
+export function chosenPlace(e: Expr, ctx: Ctx): e is CallExpr | Expr & { kind: "MemberExpr" | "IndexExpr" } {
+  if (isRecordPlace(e, ctx)) return !isString(inferType(e, ctx).args[0]!); // r[key] (recordValues.ts)
   if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || !CHOSEN.has(e.callee.property)) return false;
   const t = inferType(e.callee.object, ctx);
   const item = t.name === "Vec" && e.callee.property !== "get" ? t.args[0] : t.name === "HashMap" && e.callee.property === "get" ? t.args[1] : undefined;
@@ -402,7 +403,8 @@ export function chosenPlace(e: Expr, ctx: Ctx): e is CallExpr {
 }
 
 /** The `Option<&mut T>` of such a call. */
-export function emitChosen(e: CallExpr, ctx: Ctx): string {
+export function emitChosen(e: Expr, ctx: Ctx): string {
+  if (e.kind !== "CallExpr") return emitRecordPlace(e, ctx);
   const c = e.callee as Expr & { kind: "MemberExpr" };
   let root: Expr = c.object;
   while (root.kind === "MemberExpr" || root.kind === "IndexExpr") root = root.object;
@@ -448,7 +450,7 @@ export function emitNonNullPlace(e: Expr & { kind: "CastExpr" }, message: string
   if (value.kind !== "Identifier" && value.kind !== "MemberExpr" && value.kind !== "IndexExpr") return undefined;
   if (ctx.types.get(t.args[0]!.name)?.nativeType) return undefined;
   if (value.kind === "MemberExpr" && ctx.types.get(inferType(value.object, ctx).name)?.fields.get(value.property)?.boxedLink) return undefined;
-  if (!write) return `${wrap(value, ctx, ATOM)}.as_ref()${message}`;
+  if (!write) return `${emitRecordRef(value, ctx) ?? wrap(value, ctx, ATOM) + ".as_ref()"}${message}`;
   let root: Expr = value;
   while (root.kind === "MemberExpr" || root.kind === "IndexExpr") root = root.object;
   if (root.kind === "Identifier" && !ctx.lookup(root.name)?.mutable) fail(`cannot modify \`${root.name}\`: it is a constant`, e.pos, `declare it with \`let ${root.name}\``);

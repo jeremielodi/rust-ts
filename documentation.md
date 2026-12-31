@@ -931,6 +931,7 @@ name,id ok
 
 - `Map` and `Set` have `get`, `set`, `add`, `has`, `delete`, `clear`, `size`, `keys`, `values` and `forEach`. Iteration follows insertion order. Changing a collection while iterating over it is refused.
 - A list of `[key, value]` pairs fills a `Map` or an object: `new Map(users.map(u => [u.id, u]))`, `Object.fromEntries(users.map(u => [u.name, u.age]))`. The keys of `Object.fromEntries` are strings or integers. `new Map(m)` and `new Set(s)` copy a collection. Elsewhere, write a pair as `[a, b] as const`. See [entries.ts](examples/entries.ts).
+- Groups: `(groups[key] ??= []).push(x)`, `Object.groupBy(users, u => u.city)` and `Map.groupBy(users, u => u.age)`. The value of a key can be changed in place: `r[key].push(x)`, `r[key].name = "a"`, `r[key] += 1`; the program stops when the key is not set. `reduce` can change its accumulator and return it. See [grouping.ts](examples/grouping.ts).
 - `for (const key in record)` goes through the keys. `{ ...others, [key]: value }` is a `Record`: its values have one type. `[a, b] = [b, a];` exchanges variables, fields or elements. See [objectForms.ts](examples/objectForms.ts).
 - Keys may be integers, strings, booleans, enums, or classes with `equals`. Two equal objects are then the same key, while Node.js compares identities.
 - A `Record` has string keys and supports `key in r`, `delete r[key]`, `Object.keys`, `values` and `entries`.

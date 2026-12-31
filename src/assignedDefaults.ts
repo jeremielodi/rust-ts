@@ -14,6 +14,10 @@ const OPERATORS = new Set(["??=", "||=", "&&="]);
 
 export const isAssignedDefault = (operator: string): boolean => OPERATORS.has(operator);
 
+/** A value that costs nothing to make when it is not used: [], {}, 0, "", new Map(). */
+export const isFresh = (n: O.Expression): boolean => n.type === "Literal" || (n.type === "ArrayExpression" && !n.elements.length) ||
+  (n.type === "ObjectExpression" && !n.properties.length) || (n.type === "NewExpression" && !n.arguments.length && n.callee.type === "Identifier" && ["Map", "Set"].includes(n.callee.name));
+
 /** A place that can be read twice without an effect. */
 function steady(e: Expr): boolean {
   switch (e.kind) {

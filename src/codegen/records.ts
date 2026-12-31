@@ -15,25 +15,9 @@ import { ATOM, emitExpr, emitOwned, inferType, rustStringLiteral, wrap } from ".
 import { regexText } from "./regex.js";
 import { emitErrorAssign } from "./errorFields.js";
 import { ERROR, RECORD, STRING, UNIT, isCopy, isKnown, isString, renderType, ty, type Ty } from "./types.js";
+import { RECORD_PLACES, emitRecordUpdate, isRecord, recordAccess, recordKey, valueOf } from "./recordValues.js";
 
-export const isRecord = (t: Ty): boolean => t.name === RECORD;
-const valueOf = (t: Ty): Ty => t.args[0] ?? ty("_");
-
-/** The key of `r[key]` or `r.key`, when `r` is a record. */
-function access(e: Expr, ctx: Ctx): { record: Expr; key: Expr | string; value: Ty } | undefined {
-  if (e.kind !== "IndexExpr" && e.kind !== "MemberExpr") return undefined;
-  const t = inferType(e.object, ctx);
-  if (!isRecord(t)) return undefined;
-  if (e.kind === "MemberExpr") return { record: e.object, key: e.property, value: valueOf(t) };
-  const k = inferType(e.index, ctx);
-  if (isKnown(k) && !isString(k)) fail(`the keys of a Record are strings, not \`${renderType(k)}\``, e.index.pos, "use a template: `${n}`");
-  return { record: e.object, key: e.index, value: valueOf(t) };
-}
-
-/** The key as a &str. */
-function keyText(key: Expr | string, ctx: Ctx): string {
-  return typeof key === "string" ? rustStringLiteral(key) : regexText(key, ctx);
-}
+export { isRecord };
 
 /** The key as a String. */
 function keyOwned(key: Expr | string, ctx: Ctx): string {
@@ -42,29 +26,31 @@ function keyOwned(key: Expr | string, ctx: Ctx): string {
 
 /** `r[key]`: the value, absent when the record has no such key. */
 export function recordReadType(e: Expr, ctx: Ctx): Ty | undefined {
-  const a = access(e, ctx);
+  const a = recordAccess(e, ctx);
   return a ? ty("Option", a.value) : undefined;
 }
 
 export function emitRecordRead(e: Expr, ctx: Ctx): string | undefined {
-  const a = access(e, ctx);
+  const a = recordAccess(e, ctx);
   if (!a) return undefined;
-  return `${wrap(a.record, ctx, ATOM)}.get(${keyText(a.key, ctx)}).${isCopy(a.value) ? "copied" : "cloned"}()`;
+  return `${wrap(a.record, ctx, ATOM)}.get(${recordKey(a.key, ctx)}).${isCopy(a.value) ? "copied" : "cloned"}()`;
 }
 
 /** `r[key] = value`. */
 export function emitRecordWrite(e: AssignExpr, ctx: Ctx): string | undefined {
-  const a = access(e.target, ctx);
+  const a = recordAccess(e.target, ctx);
   if (!a) return undefined;
-  if (e.op !== "=") fail(`\`${e.op}\` on a key of a Record is not supported`, e.pos, "r[key] = (r[key] ?? 0) + 1");
+  const update = emitRecordUpdate(e, a.value, ctx);
+  if (update) return update;
+  if (e.op !== "=") fail(`\`${e.op}\` on a key of a Record is not supported here`, e.pos, "r[key] = (r[key] ?? 0) + 1");
   return `${wrap(a.record, ctx, ATOM)}.set(${keyOwned(a.key, ctx)}, ${emitOwned(e.value, ctx, a.value)})`;
 }
 
 /** `delete r[key]`, `delete user.nickname`. */
 export function emitDelete(e: Expr, ctx: Ctx, statement = false): string | undefined {
   if (e.kind !== "UnaryExpr" || e.op !== "delete") return undefined;
-  const a = access(e.operand, ctx);
-  if (a) return `${wrap(a.record, ctx, ATOM)}.remove(${keyText(a.key, ctx)})`;
+  const a = recordAccess(e.operand, ctx);
+  if (a) return `${wrap(a.record, ctx, ATOM)}.remove(${recordKey(a.key, ctx)})`;
   const target = e.operand;
   if (target.kind === "MemberExpr") {
     const field = fieldsOf(inferType(target.object, ctx), ctx)?.get(target.property);
@@ -121,7 +107,7 @@ type ObjectFunction = "keys" | "values" | "entries" | "assign";
 function objectFunction(e: CallExpr, ctx: Ctx): ObjectFunction | undefined {
   const c = e.callee;
   if (c.kind !== "MemberExpr" || c.object.kind !== "Identifier" || c.object.name !== "Object" || !ctx.unbound("Object")) return undefined;
-  if (c.property === "fromEntries") return undefined; // entries.ts
+  if (c.property === "fromEntries" || c.property === "groupBy") return undefined; // entries.ts, groupBy.ts
   if (["keys", "values", "entries", "assign"].includes(c.property)) return c.property as ObjectFunction;
   return fail(`Object.${c.property} is not supported yet`, c.pos, "supported: Object.keys, Object.values, Object.entries, Object.fromEntries and Object.assign");
 }
@@ -385,5 +371,5 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for RustTsRecord<T
 /** `rust_ts/record.rs`, with serde when the program reads or writes JSON. */
 export function recordRuntime(rust: string, serde: boolean): string | undefined {
   if (!/\bRustTsRecord\b/.test(rust)) return undefined;
-  return RECORD_RUNTIME + (/collect::<crate::RustTsRecord</.test(rust) ? RECORD_ENTRIES : "") + (serde ? RECORD_SERDE : "");
+  return RECORD_RUNTIME + (/\.or_insert\(|\.get_mut\(/.test(rust) ? RECORD_PLACES : "") + (/collect::<crate::RustTsRecord</.test(rust) ? RECORD_ENTRIES : "") + (serde ? RECORD_SERDE : "");
 }

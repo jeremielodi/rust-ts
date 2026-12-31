@@ -815,6 +815,16 @@ interface MatchArms<V, R> extends NestedArms<V, R> {
   Some?: NestedArm<OptionValue<V> | (V extends Option<unknown> | Result<unknown, unknown> ? never : Exclude<V, undefined>), R>;
 }
 
+// ---------- Groups ----------
+
+/** Of TypeScript's lib.es2024: `Object.groupBy(users, u => u.city)["Goma"]` is a list, or undefined. */
+interface ObjectConstructor {
+  groupBy<K extends PropertyKey, T>(items: Iterable<T>, keySelector: (item: T, index: number) => K): Partial<Record<K, T[]>>;
+}
+interface MapConstructor {
+  groupBy<K, T>(items: Iterable<T>, keySelector: (item: T, index: number) => K): Map<K, T[]>;
+}
+
 // ---------- Lazy iterators ----------
 
 /**

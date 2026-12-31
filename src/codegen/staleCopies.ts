@@ -168,6 +168,7 @@ export class CopyFlow {
       case "MemberExpr": return inside(this.place(e.object), e.property);
       case "IndexExpr": return inside(this.place(e.object), indexPart(e.index), written(e.index));
       case "CastExpr": return this.place(e.value);
+      case "BinaryExpr": return e.op === "??=" ? this.place(e.left) : undefined; // (r[key] ??= []).push(x)
       case "CallExpr": {
         const kept = this.calledFunction(e);
         if (kept) return { key: this.holderOf(kept.place.key).result, name: kept.place.name, path: [] };

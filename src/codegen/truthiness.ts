@@ -10,7 +10,7 @@
 
 import type { BinaryExpr, Expr, IfStmt, Stmt } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx, type VarInfo } from "./context.js";
-import { ATOM, UNARY, emitExpr, inferType, wrap } from "./expr.js";
+import { ATOM, UNARY, emitExpr, emitRecordRef, inferType, wrap } from "./expr.js";
 import { binding, movesCallback, narrowed, noneTest, presentValue, writes, type OptionNarrowing } from "./optional.js";
 import { openFields } from "./narrowing.js";
 import { isBigInt, isCopy, isFloat, isInt, isKnown, isString, renderType, type Ty } from "./types.js";
@@ -63,7 +63,7 @@ function optionTest(e: Expr, inner: Ty, ctx: Ctx, negated: boolean): string {
   if (inner.name === "bool") return `${code} ${negated ? "!=" : "=="} Some(true)`;
   const p = parameter(e, ctx);
   const test = valueTest(inner, p, negated);
-  if (!test) return `${code}.${negated ? "is_none" : "is_some"}()`;
+  if (!test) return `${emitRecordRef(e, ctx) ?? code}.${negated ? "is_none" : "is_some"}()`;
   return `${isString(inner) ? code + ".as_deref()" : code}.${negated ? "is_none_or" : "is_some_and"}(|${p}| ${test})`;
 }
 

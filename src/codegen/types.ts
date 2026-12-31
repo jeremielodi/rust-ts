@@ -220,6 +220,9 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "express.Multipart" && !userTypes.has(name)) return ty("ExpressMultipart");
   if (name === "express.Body" && !userTypes.has(name)) return ty("ExpressBody");
   // { [fieldname: string]: T } outside the cast of req.files (expressMulter.ts reads it there).
+  // The result of Object.groupBy: r[key] is already optional.
+  const partial = args[0];
+  if (name === "Partial" && !userTypes.has(name) && args.length === 1 && partial?.kind === "TypeRef" && partial.name === "Record") return resolveType(partial, userTypes);
   // Record<string, T> and { [key: string]: T }: a dictionary with the key order of JavaScript (records.ts).
   if ((name === "Record" && !userTypes.has(name)) || name === INDEX_TYPE) {
     if (args.length !== 2) throw new CompileError("Record expects a key type and a value type", pos, "Record<string, T>");

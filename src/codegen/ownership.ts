@@ -67,6 +67,7 @@ import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeof
 import { collectionCallbackTypes } from "./collectionLoops.js";
 import { markCopied } from "./entries.js";
 import { filesFail } from "./files.js";
+import { assertRecordValue, checkDefaulted, isDefaulted, lowerRecordUpdate } from "./recordValues.js";
 import { checkGetterUse, resolveGetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
 
@@ -489,6 +490,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         case "MemberExpr":
           if (resolveGetter(e, ctx, inferType)) { visit(e, mode); break; }
+          assertRecordValue(e, ctx);
           if (mode === "mut") refuseSharedChange(e, ctx);
           readsBorrow(e.object, e, ctx);
           if (isNonNull(e.object)) ctx.readInPlace.add(e.object);
@@ -496,6 +498,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           visit(e.object, mode === "mut" ? "mut" : "ref");
           break;
         case "IndexExpr":
+          assertRecordValue(e, ctx);
+          if (isNonNull(e.object)) ctx.readInPlace.add(e.object);
           readsBorrow(e.object, e, ctx);
           trail = [indexPart(e.index), ...path];
           visit(e.object, mode === "mut" ? "mut" : "ref");
@@ -540,6 +544,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         }
         case "AssignExpr":
           checkGetterUse(e, ctx, inferType);
+          lowerRecordUpdate(e, ctx);
           if (e.target.kind === "Identifier" && e.op === "=") {
             const b = bindings.get(ctx.lookup(e.target.name)!), decl = b?.decl as LetDecl | undefined;
             if (b && decl?.kind === "LetDecl") {
@@ -575,6 +580,12 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           branches([() => visit(e.then, "owned"), () => visit(e.else, "owned")]);
           break;
         case "BinaryExpr":
+          if (isDefaulted(e)) {
+            checkDefaulted(e, mode);
+            visit(e.left, "mut");
+            visit(e.right, "owned");
+            break;
+          }
           if (e.op === "&&" || e.op === "||") {
             const test = tagBranches(e, ctx);
             const variant = test?.then ?? test?.otherwise;

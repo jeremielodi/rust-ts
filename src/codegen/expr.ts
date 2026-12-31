@@ -78,7 +78,7 @@ import { floatConstant, emitNumberTest, floatArithmetic, isLiteralArithmetic, nu
 import { emitIntegerMethod, emitShift, integerConstant, integerMethod, shiftCode, shifts } from "./integers.js";
 import { emitRegexCall, emitRegexValue, regexBorrow, regexSig } from "./regex.js";
 import { emitRegExpNew, isRegExpNew } from "./regexNew.js";
-import { accumulatorType, typedStart } from "./accumulators.js";
+import { accumulatorParam, accumulatorType, ownAccumulator, typedStart } from "./accumulators.js";
 import { emitRadix, radixSig } from "./radix.js";
 import { returnedType, returnsEarly, returnsValue } from "./callbackReturns.js";
 import { defaultSort } from "./defaultSort.js";
@@ -131,6 +131,10 @@ import { resolveGetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
 import { emitJsonText, jsonTextSig } from "./jsonText.js";
 import { collectionLoopSig, emitCollectionLoop } from "./collectionLoops.js";
+import { emitGroupBy, groupBySig } from "./groupBy.js";
+import { NO_KEY, assertRecordValue, defaultedType, emitDefaulted, emitRecordPlace, emitRecordRef, isDefaulted, isRecordAssertion, isRecordPlace } from "./recordValues.js";
+// Read from here by the modules loaded before recordValues.ts.
+export { NO_KEY, emitRecordPlace, emitRecordRef, isRecordAssertion, isRecordPlace };
 import { emitUriText, uriTextSig } from "./uriText.js";
 import { emitStructuredClone, structuredCloneSig } from "./structuredClones.js";
 
@@ -270,6 +274,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "ObjectSpreadExpr": return objectSpreadType(e, ctx);
     case "TemplateExpr": return STRING;
     case "IndexExpr": {
+      assertRecordValue(e, ctx);
       const env = envType(e, ctx) ?? recordReadType(e, ctx);
       if (env) return env;
       const t = inferType(e.object, ctx);
@@ -324,6 +329,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return fullyKnown(a) || !isKnown(b) ? a : b;
     }
     case "BinaryExpr": {
+      if (isDefaulted(e)) return defaultedType(e, ctx);
       // `text || "default"`: the value of `||` (valueOr.ts).
       const chosen = e.op === "||" ? valueOrType(e, ctx) : undefined;
       if (chosen) return chosen;
@@ -416,6 +422,7 @@ function processArgv(e: MemberExpr, ctx: Ctx): boolean {
 }
 
 function memberType(e: MemberExpr, ctx: Ctx): Ty {
+  assertRecordValue(e, ctx);
   const constant = integerConstant(e, ctx);
   if (constant) return constant.type;
   // process.env.PORT (processEnv.ts)
@@ -817,6 +824,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (ctx.ctorLocals) fail("bare `this` cannot be used in a constructor", e.pos, "access the fields: this.x");
       return "self";
     case "BinaryExpr":
+      if (isDefaulted(e)) return emitDefaulted(e, ctx);
       // 24 * 3600 * 1000 where a double is expected → 24.0 * 3600.0 * 1000.0 (numbers.ts).
       if (expected && isFloat(expected) && isLiteralArithmetic(e)) return floatArithmetic(e, x => emitLiteral(x, expected));
       return emitBinary(e, ctx, expected);
@@ -1118,7 +1126,7 @@ function emitBinaryCode(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: T
   const chained = emitOptionalComparison(e, ctx);
   if (chained) return chained;
   // `x === undefined` → `x.is_none()`
-  const none = emitNoneTest(e, ctx, x => wrap(x, ctx, ATOM), x => inferType(x, ctx));
+  const none = emitNoneTest(e, ctx, x => emitRecordRef(x, ctx) ?? wrap(x, ctx, ATOM), x => inferType(x, ctx));
   if (none) return none;
   const equal = emitOptionalEqual(e, ctx);
   if (equal) return equal;
@@ -1279,7 +1287,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
   const missing = `.expect("TypeError: Cannot read properties of undefined (reading '${e.property}')")`;
   // rules.find(...)!.name, where the elements hold functions: the element is borrowed.
   const search = nonNull && !ctx.writes.has(e) ? storedSearch(e.object, ctx) : undefined;
-  const obj = search ? emitSearchRef(e.object, search, ctx) + missing : nonNull && ctx.writes.has(e) && chosenPlace(e.object, ctx) ? emitChosen(e.object, ctx) + missing : nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` + missing : wrap(e.object, ctx, ATOM);
+  const obj = search ? emitSearchRef(e.object, search, ctx) + missing : nonNull && ctx.writes.has(e) && chosenPlace(e.object, ctx) ? emitChosen(e.object, ctx) + missing : nonNull && !ctx.writes.has(e) && isRecordPlace(e.object, ctx) ? emitRecordRef(e.object, ctx) + missing : nonNull ? `${wrap(e.object, ctx, ATOM)}.${ctx.writes.has(e) ? "as_mut" : "as_ref"}()` + missing : wrap(e.object, ctx, ATOM);
   if (objTy.name === processSig.ret.name) {
     if (ctx.writes.has(e)) fail("process output fields are read-only", e.pos);
     processField(e.property, e.pos);
@@ -1389,12 +1397,13 @@ function boundCall(c: Expr, ctx: Ctx, arity: number) {
 }
 
 export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
+  assertRecordValue(e.callee, ctx);
   const simd = simdCall(e, ctx);
   if (simd) return simd;
   const os = libcSig(e, ctx);
   if (os) return os;
   if (isCStrRead(e, ctx)) return { params: [{ name: "pointer", ty: ty("$Ptr", ty("i8")) }], ret: STRING };
-  const auth = builtinSig(e) ?? filesSig(e) ?? uriTextSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
+  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1817,7 +1826,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         "only user-defined generic class methods accept type arguments");
     }
   }
-  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitUriText(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
+  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   const dropped = emitDrop(e, ctx);
@@ -2581,14 +2590,15 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
     if (isString(item) || (isBoxed(item) && !boxes.includes(n))) lines.push(`let ${n} = ${n}.${item.trait ? "as_ref" : "as_str"}();`);
     return isCopy(item) ? "&" + n : n;
   };
+  const total = reduce ? accumulatorParam(arrow, names[0] ?? "_", acc, ctx) : "_";
   const x = element(names[reduce ? 1 : 0] ?? "_");
   const pair = indexed ? `(${index}, ${x})` : x;
   const pattern = sort ? x + ", " + element(names[1] ?? "_")
-    : reduce ? (names[0] ?? "_") + ", " + pair : method === "find" ? "&" + pair : pair;
+    : reduce ? total + ", " + pair : method === "find" ? "&" + pair : pair;
   let directOrder = false;
   callbackScope(arrow, types, ctx, () => {
     declareBoxes(arrow.params.map(p => p.name).filter(n => boxes.includes(rustName(n))), ctx);
-    if (reduce && arrow.params[0]) ctx.lookup(arrow.params[0].name)!.mode = "owned";
+    if (reduce) ownAccumulator(arrow, ctx);
     const body = arrow.body;
     // Only the sign of the final difference matters. Subtracting two valid
     // integers can overflow even when both operands have the same type.
@@ -2630,8 +2640,8 @@ function emitIterator(e: CallExpr, c: MemberExpr, arrow: ArrowExpr, recv: string
     const loop = { method, recv, steps: ".iter()" + (counted ? ".enumerate()" : "") + (last ? ".rev()" : ""), item, lines, simple: arrow.body.kind !== "Block" && !arrow.after,
       name: names[reduce ? 1 : 0] ?? "_", ...(indexed && { index }) };
     if (reduce) {
-      const total = names[0] ?? "_";
-      if (seed) return emitCallbackLoop(e, { ...loop, acc: { name: total, start: typedStart(emitOwned(seed, ctx, acc), total, block, acc) } }, ctx);
+      const name = names[0] ?? "_";
+      if (seed) return emitCallbackLoop(e, { ...loop, acc: { name: total, start: typedStart(emitOwned(seed, ctx, acc), name, block, acc) } }, ctx);
       const values = ctx.freshName("__values");
       requireBound(item, "Clone", ctx);
       const first = `${values}.${last ? "last" : "first"}().expect("reduce of empty array without initial value")`;

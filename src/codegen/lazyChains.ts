@@ -18,7 +18,7 @@ import type { ArrowExpr, Block, CallExpr, Expr, ForOfStmt, MemberExpr, NewExpr, 
 import { applyComments } from "./comments.js";
 import { isIterator, iteratorSource, readIterator } from "./classIterators.js";
 import { fail, rustName, type Ctx } from "./context.js";
-import { accumulatorType, typedStart } from "./accumulators.js";
+import { accumulatorParam, accumulatorType, ownAccumulator, typedStart } from "./accumulators.js";
 import { ATOM, UNARY, arrayArrow, arrayFrom, callbackScope, callbackType, emitAssign, emitExpr, emitOwned, inferType, usesName, wrap } from "./expr.js";
 import { leaves } from "./errors.js";
 import { requireBound } from "./generics.js";
@@ -268,7 +268,7 @@ function closure(arrow: ArrowExpr, el: Element, viaRef: boolean, ctx: Ctx, outpu
   const types = acc ? [acc, el.item, I32] : [el.item, I32];
   callbackScope(arrow, types, ctx, () => {
     declareBoxes(box, ctx);
-    if (acc && arrow.params[0]) ctx.lookup(arrow.params[0].name)!.mode = "owned";
+    if (acc) ownAccumulator(arrow, ctx);
     const body = arrow.body;
     if (body.kind === "Block") lines.push(...ctx.emitArmBlock!(body, output ?? UNIT, false, { label: false }));
     else if (!output) lines.push((body.kind === "AssignExpr" ? emitAssign(body, ctx) : emitExpr(body, ctx)) + ";");
@@ -276,7 +276,7 @@ function closure(arrow: ArrowExpr, el: Element, viaRef: boolean, ctx: Ctx, outpu
   });
   applyComments(lines, arrow.after);
   const block = output && lines.length === 1 && arrow.body.kind !== "Block" ? lines[0]! : "{\n" + indent(lines.join("\n")) + "\n}";
-  return { code: `|${acc ? accName + ", " : ""}${param}| ${block}`, enumerate: indexed(arrow, at) };
+  return { code: `|${acc ? accumulatorParam(arrow, accName, acc, ctx) + ", " : ""}${param}| ${block}`, enumerate: indexed(arrow, at) };
 }
 
 /** `take(n)` / `drop(n)`: a count of elements. */

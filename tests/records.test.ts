@@ -45,7 +45,6 @@ describe("Record: errors", () => {
   it.each([
     ["const r: Record<int, string> = {};\n", "the keys of a Record are strings"],
     ["function f(r: Record<string, int>): int {\n  return r[1] ?? 0;\n}\n", "the keys of a Record are strings, not `i32`"],
-    ['function f(r: Record<string, int>): void {\n  r["a"] += 1;\n}\n', "`+=` on a key of a Record is not supported"],
     ["interface U { id: int }\nfunction f(u: U): void {\n  delete u.id;\n}\n", "`id` is a required field"],
     ["interface U { id: int; name: string }\nfunction f(u: U): string[] {\n  return Object.values(u);\n}\n", "Object.values of `U` needs fields of one type"],
     ["function f(xs: int[]): string[] {\n  return Object.keys(xs);\n}\n", "Object.keys reads a Record or an interface, not `Vec<i32>`"],

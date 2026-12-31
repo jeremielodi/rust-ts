@@ -3,7 +3,7 @@
 import type { Expr } from "../ast.js";
 import { isNonNull } from "../nonNull.js";
 import type { Ctx } from "./context.js";
-import { ATOM, emitExpr, emitOwned, inferType, wrap } from "./expr.js";
+import { ATOM, NO_KEY, emitExpr, emitOwned, inferType, isRecordAssertion, wrap } from "./expr.js";
 import { emitNonNullPlace } from "./mutableReturns.js";
 import { emitSearchRef, storedSearch } from "./storedFunctions.js";
 import { isCopy, type Ty } from "./types.js";
@@ -23,10 +23,11 @@ export function nonNullValue(e: Cast, ctx: Ctx): Ty {
 export function emitNonNull(e: Cast, ctx: Ctx, expected?: Ty): string {
   const t = inferType(e.value, ctx);
   if (t.name !== "Option") return emitExpr(e.value, ctx, expected);
-  const place = emitNonNullPlace(e, MESSAGE, ctx);
+  const message = isRecordAssertion(e) ? NO_KEY : MESSAGE;
+  const place = emitNonNullPlace(e, message, ctx);
   if (place) return place;
   const search = ctx.readInPlace.has(e) && storedSearch(e, ctx);
   if (search) return emitSearchRef(search, search, ctx) + MESSAGE;
   const code = isCopy(t.args[0]!) ? wrap(e.value, ctx, ATOM) : emitOwned(e.value, ctx, t);
-  return code + MESSAGE;
+  return code + message;
 }

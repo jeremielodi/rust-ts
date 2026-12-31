@@ -18,10 +18,11 @@ import { lowerBoolean } from "./booleanCalls.js";
 import { stringifyArguments } from "./jsonCalls.js";
 import { computedObject, isExchange, keysOf, lowerExchange } from "./objectForms.js";
 import { lowerDiscarded } from "./expressionStatements.js";
+import { lowerGroups } from "./groups.js";
 import { lowerArrayLength } from "./arrayLengths.js";
 import { Labels } from "./labels.js";
 import { plainConstructor } from "./parameterProperties.js";
-import { isAssignedDefault, lowerAssignedDefault } from "./assignedDefaults.js";
+import { isAssignedDefault, isFresh, lowerAssignedDefault } from "./assignedDefaults.js";
 import { doWhile } from "./doWhile.js";
 import { lowerEntries, lowerTupleCast } from "./entryPairs.js";
 import { SLEEP, lowerPromiseAll, promiseArrows, sleepDelay } from "./promises.js";
@@ -1303,7 +1304,7 @@ class Lowering {
         // Promise.all([f(), g()]): the calls are awaited together (promises.ts).
         const call = lowerPromiseAll({ kind: "CallExpr", callee, args, pos,
           ...(n.typeArguments && { typeArgs: n.typeArguments.params.map(typeNode) }), ...(n.optional && { optional: true }) });
-        return call.kind === "CallExpr" ? lowerBoolean(lowerEntries(property === "from" || property === "keys" ? lowerArrayLength(call, this.source) : call), property, this.source) : call;
+        return call.kind === "CallExpr" ? lowerBoolean(lowerEntries(property === "from" || property === "keys" ? lowerArrayLength(call, this.source) : lowerGroups(call)), property, this.source) : call;
       }
       // u?.address?.city: the value of each `?.` is tested once (optionalChain.ts).
       case "ChainExpression": return lowerOptionalChain(this.expr(n.expression));
@@ -1342,6 +1343,8 @@ class Lowering {
         if (!["!", "~", "+", "-", "delete", "typeof"].includes(n.operator)) return unsupported(n);
         return { kind: "UnaryExpr", op: n.operator, operand: this.expr(n.argument), pos };
       case "AssignmentExpression":
+        // (groups[key] ??= []).push(x) (codegen/recordValues.ts)
+        if (n.operator === "??=" && isFresh(n.right)) return { kind: "BinaryExpr", op: "??=", left: this.target(n.left), right: this.expr(n.right), pos };
         if (isAssignedDefault(n.operator)) return fail(n, `\`${n.operator}\` is a statement in rust-ts`, "write it on its own line, then read the variable");
         if (!assignments.has(n.operator)) return unsupported(n);
         return { kind: "AssignExpr", op: n.operator, target: this.target(n.left), value: this.expr(n.right), pos };
