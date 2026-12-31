@@ -2496,6 +2496,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Cryptography | `createHash` (SHA-2), `randomUUID`, `bcrypt`, `jsonwebtoken` with HS256 | [auth.ts](examples/auth.ts) |
 | Math | rounding, `min`, `max`, `pow`, `sqrt`, trigonometry, constants, `random` | [math.ts](examples/math.ts) |
 | Dates | ISO parsing, local and UTC getters, setters, `toISOString` | [dates.ts](examples/dates.ts) |
+| Dates in a language | `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` in `fr-FR`, `fr-CA`, `en-US`, `en-GB`, `en-CA` and `sv-SE`, with `timeZone` | [dateTexts.ts](examples/dateTexts.ts) |
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |
 | Timers | `setTimeout`, `setInterval`, `clear...`, `unref`, `ref` | [timers.ts](examples/timers.ts) |
 
@@ -2566,7 +2567,9 @@ Output:
 *Node.js: same output.*
 
 - A division of integers inside a rounding function is a real division, as in JavaScript.
-- A `Date` is copied, not shared: setters apply to a local variable declared with `let`. Print dates with `toISOString()`.
+- A `Date` is copied, not shared: setters apply to a local variable declared with `let`. Print dates with `toISOString()`, or for a reader with `d.toLocaleDateString("fr-FR", { day: "numeric", month: "long" })`.
+- `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` need a language, and their options are literals written in the call. Only the language and `timeZone` can be variables. A language outside the six supported ones is refused by the compiler, or is a `RangeError` when it is known only at run time (Node.js accepts it). An unknown time zone is a `RangeError` too.
+- A `timeZone` other than `"UTC"` uses the chrono-tz crate, so the program goes through Cargo. The order of the parts comes from the `Intl` of the Node.js that runs the compiler.
 - Regular expressions run in linear time with the `regex` crate. Lookaheads, lookbehinds and backreferences are refused, and so are `matchAll` and `test` with the `g` flag.
 
 ### Files and JSON

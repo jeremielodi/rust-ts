@@ -2491,9 +2491,27 @@ fn start_of_next_month(d: crate::RustTsDate) -> crate::RustTsDate {
 - `a < b` compare les temps de deux dates. `d.toISOString()` et `d.toUTCString()` donnent les textes de JavaScript. `console.log(d)` affiche le texte ISO, et `res.json` envoie les dates en texte ISO, ou `null` pour une date invalide, comme `JSON.stringify`.
 - Une date est copiée en Rust, alors qu'en JavaScript c'est un objet partagé. Un setter n'est donc accepté que sur une variable locale déclarée avec `let`, et seulement si aucune copie n'en est faite avant lui ni dans une boucle qui l'appelle (afficher la date, la comparer ou écrire `new Date(d.getTime())` n'en font pas). Un setter sur un paramètre ou un champ est refusé.
 - `24 * 3600 * 1000` à côté d'un `double` s'écrit en `double`. Un `int` reste un `int` : `d.getTime() + n` est refusé quand `n` est un `int` ; écris `(n as double)`, ou déclare la constante en `double`. `Number.isNaN`, `isNaN`, `Number.isFinite` et `isFinite` testent un `double`.
-- Sont refusés avec un message : `${d}`, `"..." + d`, `String(d)` et `d.toString()`, dont le texte nomme le fuseau dans la langue du système (utilise `d.toISOString()`), `===` entre deux dates (compare `getTime()`), et `JSON.parse` vers un champ `Date` (JSON donne un texte ; déclare un `string`, puis `new Date(texte)`). `toLocaleString` et `toLocaleDateString` viendront plus tard. Pour les dates dans PostgreSQL, voir [Dates dans PostgreSQL](#dates-dans-postgresql).
+- Sont refusés avec un message : `${d}`, `"..." + d`, `String(d)` et `d.toString()`, dont le texte nomme le fuseau dans la langue du système (utilise `d.toISOString()` ou `d.toLocaleString("fr-FR")`), `===` entre deux dates (compare `getTime()`), et `JSON.parse` vers un champ `Date` (JSON donne un texte ; déclare un `string`, puis `new Date(texte)`). Pour les dates dans PostgreSQL, voir [Dates dans PostgreSQL](#dates-dans-postgresql).
 
 Essaie `rust-ts run examples/dates.ts`. Le même programme tourne sous Node.js avec `node --import tsx examples/async/run.mjs examples/dates.ts`. L'application [http/agenda.ts](examples/http/agenda.ts) lit des dates dans la requête et les renvoie en JSON ; `tests/dates.test.ts` compare les deux exemples à Node.js et vérifie les fuseaux de Paris, Sydney et Kolkata.
+
+#### Dates dans une langue
+
+`toLocaleDateString`, `toLocaleTimeString` et `toLocaleString` écrivent le même texte que Node.js :
+
+```ts
+d.toLocaleDateString("fr-FR");                                               // 01/09/2026
+d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }); // mardi 1 septembre
+d.toLocaleString("en-US", { dateStyle: "short", timeStyle: "short" });       // 9/1/26, 3:30 PM
+d.toLocaleString(user.language, { timeZone: user.zone });                    // connus à l'exécution
+```
+
+- Les langues sont `fr-FR`, `fr-CA`, `en-US`, `en-GB`, `en-CA` et `sv-SE` ; `fr`, `en` et `sv` seuls valent `fr-FR`, `en-US` et `sv-SE`. Une autre langue écrite dans l'appel est refusée à la compilation. Si elle n'est connue qu'à l'exécution, elle donne un `RangeError`, alors que Node.js l'accepte. Sans langue, l'appel est refusé, car Node.js prend alors celle de la machine.
+- Les options s'écrivent dans l'appel : `weekday`, `year`, `month`, `day`, `hour`, `minute`, `second`, `hour12`, `hourCycle`, `dateStyle`, `timeStyle` (`short` ou `medium`) et `timeZone`. Seuls la langue et `timeZone` peuvent être des variables.
+- Le compilateur lit l'ordre et les séparateurs dans l'`Intl` du Node.js qui l'exécute, et les écrit comme un modèle : `d.local_text(crate::RustTsLocale::FrFr, "dd/MM/y")`. Une autre version de Node.js peut donc donner un texte un peu différent.
+- `timeZone` accepte les noms IANA (`"Africa/Kinshasa"`) et les décalages (`"+05:30"`). Le programme utilise alors la bibliothèque chrono-tz et passe par Cargo, sauf pour `"UTC"`. Un fuseau inconnu est un `RangeError` que `try` attrape, avec le message de Node.js.
+
+Essaie `rust-ts run examples/dateTexts.ts`. `tests/dateLocales.test.ts` compare à Node.js toutes ces options dans les six langues.
 
 ### Expressions régulières
 

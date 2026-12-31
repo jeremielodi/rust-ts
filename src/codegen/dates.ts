@@ -15,6 +15,7 @@
 // other variable can see the date (a local `let` not copied before the setter).
 import type { BinaryExpr, CallExpr, Expr, LetDecl, NewExpr } from "../ast.js";
 import { fail, forEachExpr, type Ctx, type FnSig } from "./context.js";
+import { emitLocaleText, isLocaleMethod, localeFails, localeReads, localeRuntime } from "./dateLocales.js";
 import { ATOM, UNARY, emitExpr, inferType, rustStringLiteral, wrap } from "./expr.js";
 import { isLiteralArithmetic } from "./numbers.js";
 import { DATE, F64, I32, STRING, isFloat, isInt, isKnown, isString, type Ty } from "./types.js";
@@ -36,7 +37,7 @@ const SETTERS = new Map<string, [string, number]>(Object.entries({
   setUTCMinutes: ["set_utc_minutes", 3], setUTCSeconds: ["set_utc_seconds", 2],
 }));
 const TEXTS = new Map(Object.entries({ toISOString: "to_iso_string", toUTCString: "to_utc_string", toGMTString: "to_utc_string" }));
-const LOCALIZED = new Set(["toString", "toDateString", "toTimeString", "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "toJSON"]);
+const LOCALIZED = new Set(["toString", "toDateString", "toTimeString", "toJSON"]);
 
 const isDate = (t: Ty) => t.name === DATE.name;
 
@@ -57,13 +58,19 @@ function dateMethod(e: CallExpr, ctx: Ctx): string | undefined {
   return c.kind === "MemberExpr" && isDate(inferType(c.object, ctx)) ? c.property : undefined;
 }
 
+/** `d.toLocaleString(language, options)`: what it reads, and whether it can throw (dateLocales.ts). */
+export function localeCall(e: Expr, ctx: Ctx): { reads: Expr[]; fails: boolean } | undefined {
+  if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || !isLocaleMethod(e.callee.property) || !dateMethod(e, ctx)) return undefined;
+  return { reads: localeReads(e), fails: localeFails(e) };
+}
+
 export function dateSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   if (staticMethod(e, ctx)) return { params: [], ret: F64 };
   const method = dateMethod(e, ctx);
   if (!method) return undefined;
   if (method === "getTime" || method === "valueOf" || SETTERS.get(method)) return { params: [], ret: F64 };
   if (GETTERS.get(method)) return { params: [], ret: I32 };
-  return TEXTS.get(method) ? { params: [], ret: STRING } : undefined;
+  return TEXTS.get(method) || isLocaleMethod(method) ? { params: [], ret: STRING } : undefined;
 }
 
 /** A setter needs its date mutable (ownership.ts). */
@@ -126,6 +133,7 @@ export function emitDateCall(e: CallExpr, ctx: Ctx): string | undefined {
   const method = dateMethod(e, ctx);
   if (!method || c.kind !== "MemberExpr") return undefined;
   const recv = wrap(c.object, ctx, ATOM);
+  if (isLocaleMethod(method)) return emitLocaleText(e, recv, method, ctx);
   if (method === "getTime" || method === "valueOf" || GETTERS.get(method) || TEXTS.get(method)) {
     if (e.args.length) fail(`${method}() takes no arguments`, e.pos);
     return `${recv}.${method === "getTime" || method === "valueOf" ? "get_time" : GETTERS.get(method) ?? TEXTS.get(method)}()`;
@@ -236,7 +244,7 @@ export function emitDateBinary(e: BinaryExpr, ctx: Ctx): string | undefined {
  */
 export function dateRuntime(rust: string, serde: boolean, postgres = false): string | undefined {
   if (!rust.includes("RustTsDate") && !(postgres && /\.json_rows(?:_text_dates)?\(\)|postgres::Pg(?:Nullable)?Text/.test(rust))) return undefined;
-  return DATE_RUNTIME + (serde ? DATE_SERDE : "") + (postgres ? DATE_POSTGRES : "");
+  return DATE_RUNTIME + localeRuntime(rust) + (serde ? DATE_SERDE : "") + (postgres ? DATE_POSTGRES : "");
 }
 
 // A parameter is the instant itself, a timestamptz: PostgreSQL converts it for a timestamp or

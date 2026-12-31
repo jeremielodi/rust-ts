@@ -77,7 +77,7 @@ describe("dates: errors", () => {
     ['const d = new Date();\nconsole.log("at " + d);\n', "the text of a Date depends on the language of the system"],
     ["const d = new Date();\nconst s = String(d);\n", "the text of a Date depends on the language of the system"],
     ["const d = new Date();\nconsole.log(d.toString());\n", "the text of a Date depends on the language of the system"],
-    ['const d = new Date();\nconsole.log(d.toLocaleDateString("fr-FR"));\n', "toLocaleDateString is not supported yet"],
+    ['const d = new Date();\nconsole.log(d.toLocaleDateString("de-DE"));\n', 'the language "de-DE" is not supported yet'],
     ["const a = new Date();\nconst b = new Date();\nconsole.log(a === b);\n", "=== compares two Date objects, not their times"],
     ["const d = new Date();\nd.setDate(2);\n", "`setDate()` modifies `d`, which is a constant"],
     ["function f(d: Date): void {\n  d.setDate(2);\n}\n", "setDate on `d`: JavaScript would change the date of the caller"],
