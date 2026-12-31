@@ -127,6 +127,7 @@ import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
 import { emitFromEntries, fromEntriesSig } from "./entries.js";
 import { STATS, emitFiles, emitStatsCall, emitStatsMember, filesSig, statsCallSig, statsMember } from "./files.js";
+import { isTypedValue } from "./typedValues.js";
 import { emitJsonText, jsonTextSig } from "./jsonText.js";
 import { collectionLoopSig, emitCollectionLoop } from "./collectionLoops.js";
 
@@ -152,6 +153,7 @@ function precOf(e: Expr, ctx: Ctx): number {
   if (decided) return precOf(decided, ctx);
   // (e as Error) is the caught error itself.
   if (isNonNull(e)) return inferType(e.value, ctx).name === "Option" ? ATOM : precOf(e.value, ctx);
+  if (isTypedValue(e, ctx)) return ATOM;
   if (e.kind === "CastExpr") return resolveType(e.target, ctx.types).name === ERROR.name ? ATOM : 0;
   if (e.kind === "ConditionalExpr") return 0;
   if (e.kind === "BinaryExpr" && e.op === ">>>") return 0;
@@ -820,6 +822,11 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       const to = resolveType(e.target, ctx.types);
       const filled = emitFilled(e, to, ctx);
       if (filled) return filled;
+      if (isTypedValue(e, ctx)) {
+        if (e.value.kind === "ArrayExpr" && !e.value.items.length && to.name === "Vec") return `Vec::<${renderType(innerOf(to), ctx.uses)}>::new()`;
+        checkFieldValue(e.value, to, "`as`", ctx);
+        return emitOwned(e.value, ctx, to);
+      }
       const from = inferType(e.value, ctx);
       // (e as Error).message: a caught error already is one.
       if (to.name === ERROR.name) {

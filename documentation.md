@@ -1538,6 +1538,7 @@ LYON unknown nobody
 - Truthiness follows JavaScript: `0`, NaN and `""` are false. `name || "anonymous"` replaces an empty name, `name ?? "anonymous"` does not.
 - When a field changes after the test, the reads before the change use a copy of its value. After `this.cache = value;`, or `if (this.cache === undefined) { this.cache = load(); }`, `this.cache` is read as its value again. A field is not narrowed inside an arrow function, as in TypeScript.
 - `x ??= value` assigns when `x` is undefined, `x ||= value` when it is false, `x &&= value` when it is true. They are statements, and the target holds no call. See [smallForms.ts](examples/smallForms.ts).
+- `as` gives its type to a value that has none of its own: `JSON.parse(text) as Config`, `(await response.json()) as User`, `{ id: 1, name } as User`, `[] as User[]`. The fields are checked. Between numbers, `as` converts. See [typedValues.ts](examples/typedValues.ts).
 - `T | null` is not supported.
 
 ### Result and Option

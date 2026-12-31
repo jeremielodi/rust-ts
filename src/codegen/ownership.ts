@@ -67,6 +67,7 @@ import { foldTypeofIf, markRead, markTypeofField, rootName, typeofBranch, typeof
 import { collectionCallbackTypes } from "./collectionLoops.js";
 import { markCopied } from "./entries.js";
 import { filesFail } from "./files.js";
+import { isTypedValue } from "./typedValues.js";
 
 
 /** An arrow function kept in a variable, as the owner of the errors of its body. */
@@ -594,7 +595,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "UnaryExpr": visit(e.operand, e.op === "delete" ? "mut" : undefined); break;
-        case "CastExpr": visit(e.value, isErrorCast(e, ctx) ? mode : !isNonNull(e) ? undefined : mode === "mut" ? "mut" : ctx.readInPlace.has(e) ? "ref" : "owned"); break;
+        case "CastExpr": visit(e.value, isTypedValue(e, ctx) ? "owned" : isErrorCast(e, ctx) ? mode : !isNonNull(e) ? undefined : mode === "mut" ? "mut" : ctx.readInPlace.has(e) ? "ref" : "owned"); break;
         case "NewExpr":
         case "CallExpr": {
           if (mode === "ref" && e.kind === "CallExpr") wantLentMethod(e, ctx);
