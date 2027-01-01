@@ -22,14 +22,15 @@ import { urlencodedUse } from "./expressForm.js";
 import { helmetUse, type HelmetHeaders } from "./expressHelmet.js";
 import { declareRateLimits, refuseRateLimitUses } from "./expressRateLimit.js";
 import { declareUploads, finishUpload, lowerUploadReads, refuseUploadLayer, refuseUploadUses, uploadOf } from "./expressMulter.js";
+import { lowerRedirect } from "./expressRedirect.js";
 import { readsEnv } from "./processEnv.js";
 import { bodyOptions } from "./expressLimits.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
-export const RESPONSE_METHODS = new Set(["status", "json", "send", "set", "setHeader", "header", "end", "sendFile", "headersSent", "type", "contentType", "attachment", "download"]);
+export const RESPONSE_METHODS = new Set(["status", "json", "send", "set", "setHeader", "header", "end", "sendFile", "headersSent", "type", "contentType", "attachment", "download", "redirect", "location"]);
 /** Methods that set a header (res.set, res.setHeader): the reply still has to be sent. */
-const HEADERS_ONLY = new Set(["set", "setHeader", "header", "headersSent", "type", "contentType", "attachment"]);
+const HEADERS_ONLY = new Set(["set", "setHeader", "header", "headersSent", "type", "contentType", "attachment", "location"]);
 const METHODS = ["get", "post", "put", "patch", "delete"] as const;
 export type Method = typeof METHODS[number];
 
@@ -532,6 +533,7 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
   let incoming: string | undefined;
   lowerRequestReads(body, req, () => incoming ??= fresh("incoming"));
   lowerSendFile(body, res, () => incoming ??= fresh("incoming"));
+  lowerRedirect(body, res, () => incoming ??= fresh("incoming"));
 
   // req.user: a field of the Express augmentation, set by middleware.
   const fields = requestReads(body, req, app.request);

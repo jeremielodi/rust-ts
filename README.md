@@ -1461,7 +1461,7 @@ async fn get_document_pdf() -> ExpressResponse {
 - Une valeur d’en-tête qui contient un caractère hors Latin-1 ou de contrôle donne une erreur 500, comme Node.js (`ERR_INVALID_CHAR`). Un en-tête posé après le corps est ignoré et signalé sur la sortie d’erreur (`ERR_HTTP_HEADERS_SENT`), et la première réponse part.
 - `encodeURIComponent(texte)` et `encodeURI(texte)` encodent comme JavaScript. `decodeURIComponent(texte)` et `decodeURI(texte)` décodent ; un texte incorrect donne `URIError: URI malformed`, qu'un `try` attrape.
 - Différences connues : à une requête `HEAD` sur une route qui répond par `res.end(...)`, ou qui reçoit un 304, Node.js n’envoie pas de `Content-Length`, le serveur natif l’envoie. Express ajoute aux réponses de `res.json` et `res.send` un `ETag` calculé sur le corps (et répond 304 quand il n’a pas changé) : le serveur natif ne le fait pas encore.
-- `res.redirect`, `res.cookie`, `res.sendStatus` et `res.append` ne sont pas encore pris en charge.
+- `res.cookie`, `res.sendStatus` et `res.append` ne sont pas encore pris en charge.
 
 Voir [headers.ts](examples/http/headers.ts), comparé à Node.js par `tests/headers.test.ts`.
 
@@ -1511,6 +1511,36 @@ fn main() {
 - Avec `express.static`, `fallthrough: false` renvoie directement les erreurs au client et répond 405 aux méthodes autres que GET et HEAD. Le callback de `sendFile` reste indisponible. Les chemins `/data.json/` et `/DATA.JSON` atteignent la route `/data.json` dans Express, mais la route attrape-tout dans le serveur natif.
 
 Voir [files.ts](examples/http/files.ts) et son dossier [public](examples/http/public), comparés à Node.js par `tests/files.test.ts`.
+
+#### Redirections
+
+```ts
+// Sans session, la page de connexion (302).
+function signedIn(req: Request, res: Response, next: NextFunction): void {
+  if (!req.get("X-Session")) {
+    res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);
+    return;
+  }
+  next();
+}
+
+app.get("/commandes/:id", (req, res) => {
+  res.redirect(301, `/orders/${req.params.id}`);
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+res.redirect(&incoming, 301, format!("/orders/{id}").as_str());
+```
+
+- `res.redirect(adresse)` répond 302, `res.redirect(statut, adresse)` avec ton statut. Les deux marchent dans une route, un middleware et une route `async`.
+- `res.location(adresse)` pose seulement l'en-tête `Location` ; la réponse reste à envoyer.
+- L'adresse est encodée comme par Express (`/a b` devient `/a%20b`, ce qui est déjà encodé est gardé). L'adresse `"back"` renvoie à la page d'où vient le navigateur, ou à `/`. Le petit corps de la réponse est un texte ou une page HTML selon l'en-tête `Accept`, et `Vary: Accept` est ajouté.
+- Ne redirige pas vers une adresse qui vient telle quelle de la requête (`req.query.next`) : vérifie d'abord qu'elle appartient à ton site. Comme Express, le serveur ne le fait pas pour toi.
+
+Voir [redirects.ts](examples/http/redirects.ts), comparé à Node.js par `tests/redirects.test.ts`.
 
 #### Fichiers à télécharger
 

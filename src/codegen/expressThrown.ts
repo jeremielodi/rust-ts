@@ -4,6 +4,8 @@
 // that a try cannot catch yet ends the request as without an error handler (errors.ts).
 import type { Block, CallExpr, Expr, FnDecl, InterfaceDecl, Param, Program, Stmt, TryStmt } from "../ast.js";
 import { fail, forEachExpr, type Ctx } from "./context.js";
+import { redirectRequest } from "./expressRedirect.js";
+import { requestOf } from "./expressStatic.js";
 
 /** What a body calls is looked up in the file that holds it. */
 export interface ThrownScope {
@@ -115,7 +117,12 @@ export function dropThrownTries(program: Program, ctx: Ctx): void {
     if (!route) continue;
     // What only the error handler used is not given to the route.
     const used = new Set<string>();
-    forEachExpr(s.body, e => { if (e.kind === "Identifier") used.add(e.name); });
+    forEachExpr(s.body, e => {
+      // res.redirect, res.sendFile: calls that take the request without naming it.
+      const request = e.kind === "CallExpr" ? requestOf(e) ?? redirectRequest(e) : undefined;
+      if (request) used.add(request);
+      if (e.kind === "Identifier") used.add(e.name);
+    });
     route.shared = route.shared.filter(name => used.has(name));
     if (route.incoming && !used.has(route.incoming)) route.incoming = undefined;
     if (route.locals && !used.has(route.locals)) route.locals = undefined;

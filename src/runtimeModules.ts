@@ -43,6 +43,7 @@ import { filesRuntime } from "./codegen/files.js";
 import { jsonTextRuntime } from "./codegen/jsonText.js";
 import { sendRuntime } from "./codegen/expressSend.js";
 import { downloadRuntime } from "./codegen/expressDownload.js";
+import { redirectRuntime } from "./codegen/expressRedirect.js";
 import { formRuntime } from "./codegen/expressForm.js";
 import { helmetRuntime } from "./codegen/expressHelmet.js";
 import { rateLimitRuntime } from "./codegen/expressRateLimit.js";
@@ -80,7 +81,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsPromise\b|\brust_ts_csv_parse\b|\bRustTsWorkbook\b|\bRustTsWord\b|\bRustTsTemplate\b|\brust_ts_(?:register_helper|escape_expression)\b|\bRustTsSafeString\b|\brust_ts_try_(?:fixed|radix)\b|\bRustTsRegExp::parse\b|\bRustTs(?:Locale|Zone|Currency)::(?:try_)?of\b/.test(rust) || features.has("fetch") || features.has("browser") || features.has("postgres") || features.has("ws") || features.has("jwt") || features.has("bcrypt")
     || features.has("sha2") ? withErrorFields(errorRuntime(features.has("json"), features.has("fs")), errorFieldsOf(rust)) : undefined },
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },
-  { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? caughtLayers(expressRuntime, rust) + caughtRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + downloadRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
+  { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? caughtLayers(expressRuntime, rust) + caughtRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + downloadRuntime(rust) + redirectRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
   { name: "uri", about: "encodeURIComponent", code: (_, __, rust) => uriRuntime(rust) },
   { name: "uri_text", about: "decodeURIComponent, decodeURI and encodeURI", code: (_, __, rust) => uriTextRuntime(rust) },
   { name: "params", about: "URLSearchParams", code: (_, __, rust) => paramsRuntime(rust) },

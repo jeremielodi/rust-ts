@@ -546,7 +546,8 @@ function concatParts(e: Expr, ctx: Ctx): Part[] {
 /** A `String` seen as `&str` (to match string literals). A borrowed parameter already is one. */
 export function asStr(e: Expr, code: string, ctx: Ctx): string {
   const v = e.kind === "Identifier" ? ctx.lookup(e.name) : undefined;
-  return v?.mode === "ref" || v?.mode === "mut" ? code : code + ".as_str()";
+  // req.path is a &str already (expressRequest.ts).
+  return v?.mode === "ref" || v?.mode === "mut" || borrowedRead(e) ? code : code + ".as_str()";
 }
 
 export function markDisplayed(t: Ty, ctx: Ctx): void {

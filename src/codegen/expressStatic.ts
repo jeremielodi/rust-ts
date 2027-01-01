@@ -70,7 +70,7 @@ export function lowerSendFile(body: Parameters<typeof forEachExpr>[0], res: stri
   });
 }
 
-function onRes(c: MemberExpr, res: string): boolean {
+export function onRes(c: MemberExpr, res: string): boolean {
   const o = c.object;
   return (o.kind === "Identifier" && o.name === res) || (o.kind === "CallExpr" && o.callee.kind === "MemberExpr" && onRes(o.callee, res));
 }

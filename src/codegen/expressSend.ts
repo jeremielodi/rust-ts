@@ -35,6 +35,32 @@ ${table.join("\n")}
 ];`;
 }
 
+const ENCODE_URL = String.raw`/// encodeurl: the characters a URL cannot hold as %XX, the escapes already there kept.
+#[allow(dead_code)]
+fn express_encode_url(text: &str) -> String {
+    let mut out = String::new();
+    let bytes = text.as_bytes();
+    for (i, &byte) in bytes.iter().enumerate() {
+        let encoded = byte == b'%'
+            && !(i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit());
+        let allowed = matches!(byte, 0x21 | 0x23..=0x3B | 0x3D | 0x3F..=0x5F | 0x61..=0x7A | 0x7C | 0x7E);
+        if allowed && !encoded {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}`;
+
+const ESCAPE_HTML = String.raw`#[allow(dead_code)]
+fn express_escape_html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}`;
+
+/** The addresses and the texts of a page, for the modules that do not have this runtime. */
+export const URL_TEXTS = ENCODE_URL + "\n\n" + ESCAPE_HTML;
+
 const RUNTIME = String.raw`
 
 /// express.static(root): the files of a directory, with the defaults of serve-static.
@@ -457,23 +483,7 @@ fn express_decode_uri_component(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// encodeurl: the characters a URL cannot hold as %XX, the escapes already there kept.
-#[allow(dead_code)]
-fn express_encode_url(text: &str) -> String {
-    let mut out = String::new();
-    let bytes = text.as_bytes();
-    for (i, &byte) in bytes.iter().enumerate() {
-        let encoded = byte == b'%'
-            && !(i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit());
-        let allowed = matches!(byte, 0x21 | 0x23..=0x3B | 0x3D | 0x3F..=0x5F | 0x61..=0x7A | 0x7C | 0x7E);
-        if allowed && !encoded {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+${ENCODE_URL}
 
 /// The 301 of express.static for a directory: the same URL with a slash.
 #[allow(dead_code)]
@@ -500,10 +510,7 @@ fn express_html_document(title: &str, body: &str) -> String {
     format!("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n</head>\n<body>\n<pre>{body}</pre>\n</body>\n</html>\n")
 }
 
-#[allow(dead_code)]
-fn express_escape_html(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
-}
+${ESCAPE_HTML}
 
 /// A request header as Node.js gives it: repeated values joined with ", ", the first
 /// date only; an empty value counts as absent.

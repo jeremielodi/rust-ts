@@ -17,6 +17,7 @@ import { callable, findAugmentation } from "./expressImports.js";
 import { CompileError } from "../diagnostics.js";
 import { incomingParam, lowerRequestReads } from "./expressRequest.js";
 import { refuseHelmetChain } from "./expressHelmet.js";
+import { lowerRedirect } from "./expressRedirect.js";
 import { isRateLimitStep, rateLimitStep } from "./expressRateLimit.js";
 import { uploadStep } from "./expressMulter.js";
 import { setsHeaders } from "./expressCarry.js";
@@ -375,12 +376,14 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
   // req.path, req.get("Authorization"): reads of the incoming request.
   const names = new Set([...collectNames(body), ...factory.map(p => p.name), ...arrow.params.map(p => p.name)]);
   let incoming: string | undefined;
-  lowerRequestReads(body, req, () => {
+  const request = (): string => {
     if (incoming) return incoming;
     incoming = "incoming";
     for (let n = 2; names.has(incoming) || names.has(rustName(incoming)); n++) incoming = "incoming" + n;
     return incoming;
-  });
+  };
+  lowerRequestReads(body, req, request);
+  lowerRedirect(body, res, request);
 
   // What the middleware can use: the fields of the request, the reply, next().
   const reads = requestReads(body, req, app.request);
