@@ -154,6 +154,7 @@ function bindImports(unit: Unit, dep: Unit, imp: ImportDecl, reserved: Set<strin
     if (decl.kind === "FnDecl") {
       if (b.typeOnly) fail("a function cannot be imported as a type", b.pos);
       ctx.fns.set(local, dep.ctx.fns.get(name)!);
+      ctx.received?.sigs.push({ sig: dep.ctx.fns.get(name)!, from: dep.ctx });
       name = rustName(name);
       local = rustName(local);
       while (reserved.has(local)) local += "_";
@@ -166,6 +167,7 @@ function bindImports(unit: Unit, dep: Unit, imp: ImportDecl, reserved: Set<strin
       // Config.MAX: the constants of its static fields come with the class (codegen/staticFields.ts).
       if (!b.typeOnly && dep.ctx.statics.has(name)) ctx.staticImports.set(local, (constant, as) => bindConstant(ctx, dep, { ...b, name: constant, local: as }, http));
       if (http) shareForJson(dep.ctx.types.get(name));
+      ctx.received?.types.push({ info: dep.ctx.types.get(name)!, from: dep.ctx });
       ctx.importedTypes.add(local);
       if (b.typeOnly) ctx.typeOnly.add(local);
       // interface HttpError extends Error: no Rust type of its own (codegen/errorFields.ts).
@@ -255,6 +257,9 @@ export function compileModules(source: string, file: string, program: Program, e
     unit.ctx.getters = getters;
     unit.ctx.setters = setters;
     unit.ctx.statics = statics;
+    unit.ctx.received = { sigs: [], types: [],
+      homeOf: (name, info) => [...units.values()].find(u => u.name && u.ctx.types.get(name) === info && u.program.body.some(s => "name" in s && s.name === name && s.kind !== "FnDecl" && s.kind !== "LetDecl")),
+      ...(application && { json: shareForJson }) };
     unit.ctx.closing = closing;
     active.add(path);
     atSource(unit, () => {

@@ -360,6 +360,8 @@ export class Ctx {
   readonly staticImports = new Map<string, (name: string, local: string) => void>();
   /** The setters of each class, shared too (setters.ts). */
   setters: Map<string, Set<string>> = new Map();
+  /** What the module imports, for the types that it does not name (unnamedTypes.ts). */
+  received?: import("./unnamedTypes.js").Received;
   readonly typeOnly = new Set<string>();
   readonly importedTypes = new Set<string>();
   readonly localFunctions = new Map<string, import("../ast.js").FnDecl>();

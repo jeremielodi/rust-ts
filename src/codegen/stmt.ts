@@ -114,6 +114,7 @@ import { declareUrls } from "./urls.js";
 import { dropThrownTries } from "./expressThrown.js";
 import { changesThis, splitConstructor } from "./constructorCalls.js";
 import { emitStaticCells, liftStatics } from "./staticFields.js";
+import { shareUnnamedTypes } from "./unnamedTypes.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
 export class Out {
@@ -465,6 +466,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   for (const s of program.body) {
     if (s.kind === "UnionDecl") ctx.types.get(s.name)!.unionInfo = unionInfo(s, ctx);
   }
+  shareUnnamedTypes(program, ctx);
   markRecursiveLinks(program, ctx);
   checkKinds(program, ctx);
   checkTraits(program, ctx);
