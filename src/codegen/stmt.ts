@@ -111,6 +111,7 @@ import { typeofBranch, typeofField, typeofOnlyName } from "./typeofCheck.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 import { hidesTested, lastTest } from "../doWhile.js";
 import { declareUrls } from "./urls.js";
+import { dropThrownTries } from "./expressThrown.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
 export class Out {
@@ -155,6 +156,7 @@ export function prepare(program: Program, ctx = new Ctx()): Ctx {
 }
 
 export function generate(program: Program, options: GenerateOptions = {}, ctx = prepare(program)): string {
+  dropThrownTries(program, ctx);
   // Iterated Map/Set keep the JavaScript insertion order (found by the ownership pass).
   const ordered = options.ordered ?? ctx.iterated;
   setOrderedCollections(ordered);

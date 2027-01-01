@@ -303,7 +303,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       const given = named.at(-1)?.closed === closed ? named.at(-1) : undefined;
       const target = inner && inner.closed === closed ? "try" : given ? "fn" : closed ? "callback" : "fn";
       const s: ErrorSite = { node, kind, callee, owner: given && target === "fn" ? given.sig : target === "callback" && named.at(-1)?.later === later ? named.at(-1)!.sig : sig, target, tryNode: target === "try" ? inner!.node : undefined,
-        lexicalTry: tries.length > 0, ...(target === "callback" && (named.at(-1)?.later ?? 0) === later && { runsNow: true }), pos };
+        lexicalTry: tries.some(t => !t.node.implicit), ...(target === "callback" && (named.at(-1)?.later ?? 0) === later && { runsNow: true }), pos };
       ctx.errors.sites.push(s);
       ctx.errors.byNode.set(node, s);
       // The error jumps to the catch block: what it uses is still needed here.
@@ -314,7 +314,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     }
     /** `apply(check)`: the errors of check are those of the parameter. */
     function give(node: object, kind: ErrorSite["kind"], pos: number, callee: FnSig): void {
-      const s: ErrorSite = { node, kind, callee, owner: giving!.to, target: "fn", lexicalTry: tries.length > 0, pos };
+      const s: ErrorSite = { node, kind, callee, owner: giving!.to, target: "fn", lexicalTry: tries.some(t => !t.node.implicit), passed: true, pos };
       ctx.errors.sites.push(s);
       ctx.errors.byNode.set(node, s);
     }

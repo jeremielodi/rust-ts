@@ -10,7 +10,7 @@
 
 import type { ArrowExpr, Block, CallExpr, Expr, FnDecl, InterfaceDecl, Param, Program, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, rustName } from "./context.js";
-import { RESPONSE_METHODS, collectNames, declaredNames, isResponseReceiver, sendsReply,
+import { RESPONSE_METHODS, collectNames, declaredNames, isResponseReceiver, sendsReply, thrownScope,
   type ExpressApp, type Route } from "./express.js";
 import { at, type ExpressScope, type ModuleReader } from "./expressModules.js";
 import { callable, findAugmentation } from "./expressImports.js";
@@ -22,6 +22,7 @@ import { uploadStep } from "./expressMulter.js";
 import { setsHeaders } from "./expressCarry.js";
 import { lowerStoreNext } from "./asyncLocal.js";
 import { errorHandlerAfter, expandNextErrors } from "./expressErrors.js";
+import { isThrownTry } from "./expressThrown.js";
 
 const SHAPES = "a function (req, res, next), an arrow written in place, or a factory called with literal arguments: requireRole(\"admin\")";
 const AUGMENTATION = "declare global { namespace Express { interface Request { user?: User } } }";
@@ -139,11 +140,11 @@ function lowerSteps(chain: Expr[], owner: ExpressScope, holder: ExpressScope, ap
     if (upload) return { lowered: { fn: upload.fn, req: false, res: true, incoming: false, scope: owner }, args: upload.args, pos: m.pos, callee: upload.callee };
     const { source, args, scope, local } = resolve(m, owner, cache!);
     let found = cache!.get(source);
-    if (found?.errorTarget !== undefined && found.errorTarget !== errorHandlerAfter(app, m.pos))
+    if (found?.errorTarget !== undefined && found.errorTarget !== errorHandlerAfter(app, app.registration ?? m.pos))
       fail("this middleware would forward errors to different handlers", m.pos,
         "register the error handlers after all routes using this middleware");
     if (!found) {
-      found = at(scope, () => lowerMiddleware(source, base + (chain.length > 1 ? `_middleware${i + 1}` : "_middleware"), scope, app, m.pos));
+      found = at(scope, () => lowerMiddleware(source, base + (chain.length > 1 ? `_middleware${i + 1}` : "_middleware"), scope, app, app.registration ?? m.pos));
       cache!.set(source, found);
       if (source.kind === "ArrowExpr") created.push(found.fn);
     }
@@ -368,7 +369,8 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
   const body: Block = arrow.body.kind === "Block" ? arrow.body
     : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
   if (next) lowerStoreNext(body, next);
-  const forwards = expandNextErrors(body, arrow.params, app, registration);
+  const written = collectNames(body);
+  const forwards = expandNextErrors(body, arrow.params, app, registration, thrownScope(owner, app, true)) || isThrownTry(body.body[0]);
 
   // req.path, req.get("Authorization"): reads of the incoming request.
   const names = new Set([...collectNames(body), ...factory.map(p => p.name), ...arrow.params.map(p => p.name)]);
@@ -408,6 +410,8 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
     } else if (e.name === next) {
       if (!nextCalls.has(e)) fail("call next() to run the rest of the route", e.pos, "next(); or return next();");
     } else if (!local.has(e.name) && (owner.top.has(e.name) || owner.nested.has(e.name))) {
+      if (!written.has(e.name)) fail(`the error handler gets the errors of a middleware: it cannot use \`${e.name}\` yet`, e.pos,
+        "shared variables are only supported in route handlers");
       fail(`a middleware cannot use \`${e.name}\` yet`, e.pos, "shared variables are only supported in route handlers");
     }
   });
@@ -481,7 +485,7 @@ function rewrite(s: Stmt, next: string | undefined, res: string | undefined, tai
     case "LoopStmt": case "ForOfStmt": s.body = one(s.body, false); return [s];
     case "SwitchStmt": for (const c of s.cases) c.body = finish(c.body, next, res, false); return [s];
     case "TryStmt":
-      for (const b of [s.block, s.handler, s.finalizer]) if (b) b.body = finish(b.body, next, res, false);
+      for (const b of [s.block, s.handler, s.finalizer]) if (b) b.body = finish(b.body, next, res, tail && isThrownTry(s));
       return [s];
     default: return [s];
   }

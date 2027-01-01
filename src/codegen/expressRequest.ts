@@ -16,7 +16,7 @@ import { fail, forEachExpr, type Ctx } from "./context.js";
 import { STRING, ty, type Ty } from "./types.js";
 
 /** The parts of the request that the Rust code reads, by placeholder call. */
-type Read = { kind: "query" | "header" | "get"; name: string } | { kind: "path" | "url" | "originalUrl" | "method" };
+type Read = { kind: "query" | "header" | "get"; name: string } | { kind: "path" | "url" | "originalUrl" | "method" | "fullPath" };
 
 const reads = new WeakMap<Expr, Read>();
 
@@ -24,9 +24,12 @@ const reads = new WeakMap<Expr, Read>();
 export const INCOMING_TYPE = "express.Incoming";
 export const INCOMING = ty("ExpressIncoming");
 
-const TEXT: Record<string, true> = { path: true, url: true, originalUrl: true, method: true };
+/** `req.path` in an error handler of the application, which sees the whole path. */
+export const WHOLE_PATH = "fullPath";
+
+const TEXT: Record<string, true> = { path: true, url: true, originalUrl: true, method: true, [WHOLE_PATH]: true };
 const RUST_METHODS: Record<Read["kind"], string> = {
-  query: "query", header: "header", get: "get", path: "path", url: "url", originalUrl: "original_url", method: "method",
+  query: "query", header: "header", get: "get", path: "path", url: "url", originalUrl: "original_url", method: "method", fullPath: "full_path",
 };
 
 /** `req.query.x`, `req.headers["x-id"]`, `req.get("X-Id")`, `req.path`: what the expression reads. */
@@ -177,7 +180,12 @@ impl ExpressIncoming {
         if rest.is_empty() { "/" } else { rest }
     }
 
-    /// req.url: the path under the mount path, with the query string.
+${/\.full_path\(\)/.test(rust) ? `    /// req.path in an error handler of the application: the path as received.
+    pub fn full_path(&self) -> &str {
+        self.uri.path()
+    }
+
+` : ""}    /// req.url: the path under the mount path, with the query string.
     pub fn url(&self) -> String {
         let rest = &self.original_url()[self.mount..];
         if rest.is_empty() || rest.starts_with('?') { format!("/{rest}") } else { rest.to_owned() }

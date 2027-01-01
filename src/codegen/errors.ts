@@ -57,7 +57,8 @@ function sameSignature(ctxs: Ctx[]): { spec: FnSig; impl: FnSig }[] {
 /** The modules given are analyzed together. `open`: what other programs may call in a try. */
 export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
   const throwing = new Set<FnSig>(), results = new Set<FnSig>();
-  for (const ctx of ctxs) Object.assign(ctx.errors, { throwing, results });
+  const caught = new Set<FnSig>();
+  for (const ctx of ctxs) Object.assign(ctx.errors, { throwing, results, caught });
   const links = sameSignature(ctxs);
   // A callback given to the interface method reaches the method of the class: the other way round.
   const callbacks = links.flatMap(({ spec, impl }) => linkedCallbacks(spec, impl));
@@ -86,26 +87,54 @@ export function followErrors(ctxs: Ctx[], open?: Set<FnSig>): void {
   for (const f of open ?? []) if (isShape(f)) add(results, f);
   // Calls inside a try, then the calls their functions make outside any try.
   const calls = flows.flatMap(flow => flow.sites.filter(s => (s.kind === "call" || s.kind === "method" || s.kind === "given") && siteFails(s, flow)));
-  for (const s of calls) if (s.target === "try") add(results, declared(s.callee!));
+  for (const s of calls) if (s.target === "try" && !s.tryNode!.implicit) add(results, declared(s.callee!));
   for (const f of open ?? []) for (const own of [f, f.returns]) if (own && throwing.has(own)) add(results, own);
-  changed = true;
-  while (changed) {
-    changed = false;
-    for (const s of calls) if (s.target === "fn" && s.owner && results.has(s.owner)) add(results, declared(s.callee!));
-    for (const { spec, impl } of links) if (results.has(spec) || results.has(impl)) {
-      add(results, spec);
-      add(results, impl);
+  const follow = (may: (f: FnSig) => boolean) => {
+    changed = true;
+    while (changed) {
+      changed = false;
+      for (const s of calls) if (s.target === "fn" && s.owner && results.has(s.owner) && may(declared(s.callee!))) add(results, declared(s.callee!));
+      for (const { spec, impl } of links) if ((results.has(spec) || results.has(impl)) && may(spec) && may(impl)) {
+        add(results, spec);
+        add(results, impl);
+      }
     }
+  };
+  follow(() => true);
+  for (const f of results) caught.add(f);
+  // Then the errors that only an Express error handler gets: a function also used as a value keeps its type.
+  const entering = calls.filter(s => s.target === "try" && s.tryNode!.implicit);
+  if (entering.length) {
+    const values = new Set<FnSig>(escaping);
+    for (const flow of flows) for (const s of flow.sites)
+      if (s.callee && (s.kind === "value" || s.kind === "kept" || s.kind === "arrow")) values.add(declared(s.callee));
+    for (const flow of flows) for (const s of flow.stored) if (!s.arrow) values.add(declared(s.sig));
+    for (const { spec, impl } of links) for (const f of [spec, impl]) if (isShape(f)) values.add(f);
+    for (let size = -1; size !== values.size;) {
+      size = values.size;
+      for (const { spec, impl } of links) if (values.has(spec) || values.has(impl)) values.add(spec).add(impl);
+      // apply(check): the parameter and what it receives.
+      for (const flow of flows) for (const s of flow.sites) if (s.passed && s.owner && values.has(declared(s.callee!))) values.add(s.owner);
+    }
+    const may = (f: FnSig) => results.has(f) || !(values.has(f) || isShape(f));
+    for (const s of entering) if (may(declared(s.callee!))) add(results, declared(s.callee!));
+    follow(may);
   }
   for (const { errors: flow } of ctxs) for (const s of flow.sites)
-    if (s.target === "try" && s.kind !== "value" && siteFails(s, flow)) flow.fallibleTries.add(s.tryNode!);
+    if (s.target === "try" && s.kind !== "value" && siteFails(s, flow) && (!s.tryNode!.implicit || delivers(s, flow))) flow.fallibleTries.add(s.tryNode!);
+}
+
+/** The error of the site reaches its try: for an Express error handler, the others end the request. */
+function delivers(s: ErrorSite, flow: ErrorFlow): boolean {
+  if (s.kind === "call" || s.kind === "method") return flow.results.has(declared(s.callee!));
+  return s.kind === "throw" || s.kind === "rethrow" || s.kind === "builtin" || s.kind === "finally";
 }
 
 /** The errors that a try cannot catch yet are refused. */
 export function checkErrors(ctx: Ctx): void {
   const flow = ctx.errors;
   for (const s of flow.sites) {
-    const reachesTry = s.lexicalTry || (!!s.owner && flow.results.has(s.owner));
+    const reachesTry = s.lexicalTry || (!!s.owner && flow.caught.has(s.owner));
     const thrown = s.kind === "value" ? flow.throwing.has(declared(s.callee!)) : siteFails(s, flow);
     if (!thrown || !reachesTry) continue;
     if (s.kind === "kept")

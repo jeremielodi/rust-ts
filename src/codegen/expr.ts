@@ -1488,6 +1488,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   // The type of response.json() comes from the declaration that receives it.
   if (recvTy.name === RESPONSE.name && c.property === "json") return { async: true, params: [], ret: UNKNOWN };
   // Express: res.status(code) returns the response for chaining.
+  if (isResponse(recvTy) && c.property === "headersSent") return { params: [], ret: BOOL };
   if (isResponse(recvTy)) return { params: [], ret: c.property === "status" || HEADER_METHODS.has(c.property) ? EXPRESS_RES : UNIT };
   if (isPg(recvTy)) return pgCallSig(recvTy, c.property, c.pos);
   if (isWs(recvTy)) return wsCallSig(c.property, c.pos);
@@ -1702,6 +1703,7 @@ function emitRows(e: MemberExpr, target: Ty | undefined, ctx: Ctx): string {
 /** res.status(code), res.send(text), res.json(value) on the ExpressResponse of a route handler. */
 function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
   if (unhandledErrors.has(e)) return emitExpr(c.object, ctx) + ".internal_error()";
+  if (c.property === "headersSent") return emitExpr(c.object, ctx) + ".headers_sent()";
   // res.set(...), res.setHeader(...), res.end(...), res.send(buffer): expressReply.ts.
   const reply = emitReplyCall(e, c, ctx);
   if (reply) return reply;

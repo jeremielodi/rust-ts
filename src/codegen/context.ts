@@ -188,6 +188,8 @@ export interface ErrorSite {
   lexicalTry: boolean;
   /** `callback`: it runs during the call that takes it, so its error leaves the function too. */
   runsNow?: boolean;
+  /** The function `callee` is given to the parameter `owner`. */
+  passed?: boolean;
   pos: number;
 }
 
@@ -198,6 +200,8 @@ export interface ErrorFlow {
   throwing: Set<FnSig>;
   /** Functions that return Result<T, RustTsError>: their errors can reach a try. */
   results: Set<FnSig>;
+  /** Those whose errors can reach a try of the program, not only an Express error handler (expressThrown.ts). */
+  caught: Set<FnSig>;
   /** Callback parameters that are kept, or run later (callbackParams.ts). */
   escaping: Set<FnSig>;
   /** The functions put in a field or a collection (storedErrors.ts): the type of the place when it is known, and their own. */
@@ -209,7 +213,7 @@ export interface ErrorFlow {
 }
 
 export const newErrorFlow = (): ErrorFlow =>
-  ({ sites: [], byNode: new WeakMap(), throwing: new Set(), results: new Set(), escaping: new Set(), stored: [], fallibleTries: new WeakSet() });
+  ({ sites: [], byNode: new WeakMap(), throwing: new Set(), results: new Set(), caught: new Set(), escaping: new Set(), stored: [], fallibleTries: new WeakSet() });
 
 /** A shared variable of an async route handler, locked between awaits. */
 export interface HandlerGuard {

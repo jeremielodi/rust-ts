@@ -163,7 +163,9 @@ export function absentGuard(s: IfStmt, ctx: Ctx, leaves: (body: Stmt[]) => boole
     ctx.declare(n.name, { rustName: n.v.rustName, ty: n.inner, mutable: false, ...(!copy && { mode: "ref" as const }) });
     const condition = emit(keep);
     ctx.popScope();
-    source = `${b.source}.filter(|${byValue ? "&" : ""}${n.v.rustName}| ${condition})`;
+    // `status === undefined || res.headersSent`: the condition may not read the value.
+    const read = new RegExp(`\\b${n.v.rustName.replace(/^r#/, "")}\\b`).test(condition);
+    source = `${b.source}.filter(|${read ? (byValue ? "&" : "") + n.v.rustName : "_"}| ${condition})`;
   }
   return { head: `let Some(${b.info.rustName}) = ${source} else {`, declare: () => ctx.declare(n.name, b.info) };
 }

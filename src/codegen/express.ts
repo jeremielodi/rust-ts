@@ -7,6 +7,7 @@
 import type { ArrowExpr, Block, CallExpr, Comment, Expr, FnDecl, InterfaceDecl, LetDecl, Program, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, rustName, type Ctx } from "./context.js";
 import { collectErrorHandlers, expandNextErrors } from "./expressErrors.js";
+import type { ThrownScope } from "./expressThrown.js";
 import { ty, type Ty } from "./types.js";
 import { WS_CLIENTS_FN, WS_EVENTS, WS_SIZE_FN, declareWsFunctions, type WsEventKind } from "./ws.js";
 import { attachSocketIO, type SocketServer } from "./socketIO.js";
@@ -25,9 +26,9 @@ import { readsEnv } from "./processEnv.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
-export const RESPONSE_METHODS = new Set(["status", "json", "send", "set", "setHeader", "header", "end", "sendFile"]);
+export const RESPONSE_METHODS = new Set(["status", "json", "send", "set", "setHeader", "header", "end", "sendFile", "headersSent"]);
 /** Methods that set a header (res.set, res.setHeader): the reply still has to be sent. */
-const HEADERS_ONLY = new Set(["set", "setHeader", "header"]);
+const HEADERS_ONLY = new Set(["set", "setHeader", "header", "headersSent"]);
 const METHODS = ["get", "post", "put", "patch", "delete"] as const;
 export type Method = typeof METHODS[number];
 
@@ -149,6 +150,14 @@ export interface ExpressApp {
   request?: InterfaceDecl;
   /** The file that declares the augmentation (expressImports.ts). */
   requestSource?: RequestSource;
+  /** The statement of the application being read: the error handlers after it get the errors. */
+  registration?: number;
+  /** It is an app.use(...): its routes may have a mount path. */
+  mounted?: boolean;
+  /** Runs a check in the file of the application. */
+  atEntry?: (check: () => void) => void;
+  /** An interface declared or imported there. */
+  interfaceOf?: (name: string) => InterfaceDecl | undefined;
   /** The layer functions of `app.use(authenticate)` and `router.use(...)`. */
   layers?: Map<FnDecl, Layer>;
 }
@@ -257,13 +266,24 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     return route;
   };
 
+  app.atEntry = check => at(entry, check);
+  app.interfaceOf = name => {
+    const find = (p: Program, wanted: string) => p.body.find((s): s is InterfaceDecl => s.kind === "InterfaceDecl" && s.name === wanted);
+    for (const imp of program.imports ?? []) {
+      const b = reader && /^\./.test(imp.source) ? imp.bindings.find(binding => binding.local === name) : undefined;
+      if (b) return find(reader!.read(reader!.resolve(path, imp)).program, b.name);
+    }
+    return find(program, name);
+  };
   stmts.forEach((s, i) => {
     if (removed.has(s)) return;
+    app.registration = s.pos;
     const call = s.kind === "ExprStmt" && s.expr.kind === "CallExpr" ? s.expr : undefined;
     const member = call?.callee.kind === "MemberExpr" && call.callee.object.kind === "Identifier" &&
       call.callee.object.name === app.app ? call.callee : undefined;
     if (!call || !member) return;
     allowed.add(member.object);
+    app.mounted = member.property === "use";
     if (i < index) fail(`\`${app.app}\` is used before its declaration`, member.pos);
     if (app.listen) fail("app.listen must be the last statement", app.listen.pos);
     // app.use("/api", router), app.use(router): the router's routes, in their order.
@@ -457,7 +477,8 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
   });
   const body: Block = arrow.body.kind === "Block" ? arrow.body
     : { kind: "Block", body: [{ kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos }], pos: arrow.pos };
-  if (arrow.params.length > 2 && (arrow.params.length !== 3 || !expandNextErrors(body, arrow.params, app, pos, true)))
+  const forwards = arrow.params.length < 4 && expandNextErrors(body, arrow.params, app, app.registration ?? pos, thrownScope(holder, app, !!app.mounted), true);
+  if (arrow.params.length > 2 && !forwards)
     fail("next() is not supported yet: a route handler takes (req, res)", arrow.params[2]!.pos);
   arrow.params.forEach((p, i) => {
     if (p.optional || p.defaultValue) fail("route handler parameters have no default value", p.pos);
@@ -565,6 +586,10 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
   if (holder.app !== app) holder.app.routes.push(route);
   return route;
 }
+
+/** Where the calls of a handler are looked up (expressThrown.ts). */
+export const thrownScope = (holder: ExpressScope, app: ExpressApp, mounted: boolean): ThrownScope =>
+  ({ mounted, program: holder.program, entry: holder.entry, atHandlers: check => app.atEntry!(check), interfaceOf: name => app.interfaceOf?.(name) });
 
 function typeRef(name: string, pos: number): TypeNode {
   return { kind: "TypeRef", name, args: [], pos };
@@ -1027,11 +1052,21 @@ impl ExpressResponse {
     }
 
     pub fn internal_error(&mut self) {
-        self.error = Some(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        // A reply already sent stays.
+        if self.body.is_none() {
+            self.error = Some(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    /// res.headersSent: a reply was given.
+    pub fn headers_sent(&self) -> bool {
+        self.body.is_some()
     }
 
     pub fn status(&mut self, code: i32) -> &mut Self {
-        self.status = code;
+        if self.body.is_none() {
+            self.status = code;
+        }
         self
     }
 

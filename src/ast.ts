@@ -388,6 +388,8 @@ export interface TryStmt extends Commented {
   param?: string;
   handler?: Block;
   finalizer?: Block;
+  /** Around the body of an Express handler: its errors go to app.use((err, req, res, next) => ...) (expressThrown.ts). */
+  implicit?: boolean;
   pos: number;
 }
 

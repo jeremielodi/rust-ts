@@ -1720,7 +1720,7 @@ rejected: retries must not be negative
 - `catch` receives `Error`, `TypeError`, `RangeError` and `SyntaxError`, and the failures of `JSON.parse`, `new RegExp`, files, `fetch`, JWT verification and PostgreSQL, with the messages of Node.js.
 - The errors of functions, methods and constructors reach the `try`, at any depth and from any module, also through an interface. See [methodErrors.ts](examples/methodErrors.ts).
 - Only the functions and methods whose errors can reach a `try` return a `Result` in Rust. Elsewhere the code is unchanged.
-- Outside a `try`, `throw` stops the program with a panic. In an Express route or middleware, it ends the request with the 500 page, and the server goes on ([uncaught.ts](examples/http/uncaught.ts)).
+- Outside a `try`, `throw` stops the program with a panic. In an Express route or middleware, it goes to the next error handler `app.use((err, req, res, next) => ...)`; without one, it ends the request with the 500 page, and the server goes on ([uncaught.ts](examples/http/uncaught.ts)).
 - An error thrown in the callback of `map`, `filter`, `forEach`, `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `reduce` or `reduceRight` reaches the `try` too. In Rust the method becomes a loop that stops at the first error. See [callbackErrors.ts](examples/callbackErrors.ts).
 - So does an error thrown in a callback given to your own functions, methods and constructors: `total(lines, line => check(line))` or `total(lines, check)`. The parameter then takes a function that returns a `Result`. See [functionCallbacks.ts](examples/functionCallbacks.ts).
 - So does an error thrown in an arrow function kept in a `const`: `const check = (n: int): int => ...`. See [arrowErrors.ts](examples/arrowErrors.ts).
@@ -2784,7 +2784,7 @@ curl http://localhost:3000/users/1
 | Routes | `get`, `post`, `put`, `patch`, `delete`, `:parameters`, `*` | [users.ts](examples/http/users.ts) |
 | Routers, controllers | mounted routers, instance and static methods, several files | [shop](examples/http/shop) |
 | Request | `params`, `query`, `body`, `headers`, `get`, `path`, `url`, `method`, typed extra fields | [request.ts](examples/http/request.ts) |
-| Response | `status`, `json`, `send`, `set`, `setHeader`, `end`, `sendFile` | [headers.ts](examples/http/headers.ts) |
+| Response | `status`, `json`, `send`, `set`, `setHeader`, `end`, `sendFile`, `headersSent` | [headers.ts](examples/http/headers.ts) |
 | Middleware | on the application, a router or a route, factories, imported, error handlers with four parameters | [layers.ts](examples/http/layers.ts), [office](examples/http/office) |
 | Request context | `AsyncLocalStorage` | [context.ts](examples/http/context.ts) |
 | Static files | `express.static`, ranges, conditional requests, options | [files.ts](examples/http/files.ts) |
@@ -2798,7 +2798,8 @@ Differences from Express to know before a migration:
 - Routes distinguish case and the final slash: `/HELLO` and `/hello/` do not match `/hello`.
 - A body that does not fit the declared type gives a 400 response.
 - `res.json` and `res.send` do not compute an `ETag`.
-- Rejected promises are not passed to error handlers. Catch the error and call `return next(err)`.
+- An index out of range, an unset `x!` and the error of a function kept in a field, an array or a `Map` give the 500 page without running the error handler.
+- The error handler of a middleware cannot read shared variables. That of a route in an imported file only uses its parameters and global objects.
 - `res.redirect`, `res.cookie`, `res.type`, `res.sendStatus`, `res.download`, `req.ip` and `req.cookies` are not supported. Other npm middleware cannot be compiled.
 
 ## 14. PostgreSQL, WebSockets and Socket.IO
