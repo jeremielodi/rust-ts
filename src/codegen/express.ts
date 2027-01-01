@@ -19,6 +19,7 @@ import { incomingParam, lowerRequestReads } from "./expressRequest.js";
 import { lowerSendFile, staticUse, type StaticFiles } from "./expressStatic.js";
 import { CATCH_ALL, checkCatchAll, isCatchAll } from "./expressCatchAll.js";
 import { urlencodedUse } from "./expressForm.js";
+import { cookieParserUse } from "./expressCookieParser.js";
 import { helmetUse, type HelmetHeaders } from "./expressHelmet.js";
 import { declareRateLimits, refuseRateLimitUses } from "./expressRateLimit.js";
 import { declareUploads, finishUpload, lowerUploadReads, refuseUploadLayer, refuseUploadUses, uploadOf } from "./expressMulter.js";
@@ -46,6 +47,8 @@ export interface ExpressImports {
   helmet?: string;
   /** `import rateLimit from "express-rate-limit"`: its local name. */
   rateLimit?: string;
+  /** `import cookieParser from "cookie-parser"`: its local name. */
+  cookieParser?: string;
   /** `import multer from "multer"`: its local name. */
   multer?: string;
   /** `import { WebSocketServer, WebSocket } from "ws"`: their local names. */
@@ -56,7 +59,7 @@ export interface ExpressImports {
 }
 
 export interface Middleware {
-  kind: "json" | "cors" | "morgan" | "layer" | "static" | "urlencoded" | "helmet";
+  kind: "json" | "cors" | "morgan" | "layer" | "static" | "urlencoded" | "helmet" | "cookies";
   /** morgan("dev"), express.urlencoded({ extended: true }). */
   format?: "dev" | "tiny" | "extended" | "simple";
   /** express.json({ limit: "10mb" }): in bytes (expressLimits.ts). */
@@ -67,6 +70,8 @@ export interface Middleware {
   files?: StaticFiles;
   /** `app.use(helmet({ ... }))`: its headers (expressHelmet.ts). */
   helmet?: HelmetHeaders;
+  /** `app.use(cookieParser(secret))`: signed cookies can be read and written (expressCookieParser.ts). */
+  signed?: boolean;
   comments?: import("../ast.js").Comment[];
 }
 
@@ -330,11 +335,15 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
     if (member.property === "use") {
       if (call.args.length !== 1 || call.awaited) fail("expected app.use(middleware)", call.pos);
       if (app.routes.length) fail("declare middleware before the routes", call.pos, "Express only applies it to the routes declared after it");
-      const m = middleware(call.args[0]!, imports, allowed);
+      const m = cookieParserUse(call.args[0]!, call, imports, allowed) ?? middleware(call.args[0]!, imports, allowed);
       if (app.middleware.some(other => other.kind === m.kind)) fail("this middleware is already used", call.pos);
+      app.middleware.push(m);
+      if (m.kind === "cookies") {
+        if (!m.signed) removed.add(s);
+        return;
+      }
       m.comments = s.comments;
       s.comments = undefined;
-      app.middleware.push(m);
       return;
     }
     if (member.property === "listen") {
@@ -397,7 +406,7 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
   }
 
   // Every other use of the application, of an import or of a shared variable is unsupported.
-  const names = new Set([imports.cors, imports.morgan, imports.helmet, imports.rateLimit, imports.router].filter((n): n is string => !!n));
+  const names = new Set([imports.cors, imports.morgan, imports.helmet, imports.cookieParser, imports.rateLimit, imports.router].filter((n): n is string => !!n));
   forEachExpr(main.body, e => {
     if (e.kind !== "Identifier" || allowed.has(e)) return;
     if (e.name === app.app) fail(`\`${app.app}\` can only declare middleware and routes, then listen`, e.pos, SUPPORTED);
@@ -432,9 +441,9 @@ export function lowerExpress(program: Program, imports: ExpressImports, ctx: Ctx
 /** `app.use(authenticate)`: not express.json(), cors(), morgan() or helmet() alone. */
 function isLayer(call: CallExpr, imports: ExpressImports): boolean {
   const [only] = call.args;
-  return call.args.length !== 1 || (only?.kind === "Identifier" && only.name !== imports.helmet) || only?.kind === "ArrowExpr" || only?.kind === "Literal" ||
+  return call.args.length !== 1 || (only?.kind === "Identifier" && only.name !== imports.helmet && only.name !== imports.cookieParser) || only?.kind === "ArrowExpr" || only?.kind === "Literal" ||
     (only?.kind === "CallExpr" && only.callee.kind === "Identifier" && only.callee.name !== imports.cors && only.callee.name !== imports.morgan &&
-      only.callee.name !== imports.helmet);
+      only.callee.name !== imports.helmet && only.callee.name !== imports.cookieParser);
 }
 
 function middleware(arg: Expr, imports: ExpressImports, allowed: Set<Expr>): Middleware {
@@ -531,7 +540,7 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
 
   // req.query.search, req.get("X-Id"), req.path: reads of the incoming request.
   let incoming: string | undefined;
-  lowerRequestReads(body, req, () => incoming ??= fresh("incoming"));
+  lowerRequestReads(body, req, () => incoming ??= fresh("incoming"), app.middleware);
   lowerSendFile(body, res, () => incoming ??= fresh("incoming"));
   lowerRedirect(body, res, () => incoming ??= fresh("incoming"));
 

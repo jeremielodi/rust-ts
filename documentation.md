@@ -2806,6 +2806,7 @@ curl http://localhost:3000/users/1
 | Request context | `AsyncLocalStorage` | [context.ts](examples/http/context.ts) |
 | Static files | `express.static`, ranges, conditional requests, options | [files.ts](examples/http/files.ts) |
 | Forms, uploads | `express.urlencoded`, `multer` in memory | [forms.ts](examples/http/forms.ts), [uploads.ts](examples/http/uploads.ts) |
+| Cookies of the request | `cookie-parser`: `req.cookies`, `req.signedCookies`, signed cookies, objects | [sessions.ts](examples/http/sessions.ts) |
 | Packages | `cors`, `morgan`, `helmet`, `express-rate-limit` | [security.ts](examples/http/security.ts), [limits.ts](examples/http/limits.ts) |
 
 Shared variables that a handler modifies are placed behind a lock, which is released before each `await`.
@@ -2817,7 +2818,7 @@ Differences from Express to know before a migration:
 - `res.json` and `res.send` do not compute an `ETag`.
 - An index out of range, an unset `x!` and the error of a function kept in a field, an array or a `Map` give the 500 page without running the error handler.
 - The error handler of a middleware cannot read shared variables. That of a route in an imported file only uses its parameters and global objects.
-- `res.sendStatus`, signed cookies, the callback of `res.download`, `req.ip` and `req.cookies` are not supported. Other npm middleware cannot be compiled.
+- `res.sendStatus`, the callback of `res.download` and `req.ip` are not supported. Other npm middleware cannot be compiled.
 
 ## 14. PostgreSQL, WebSockets and Socket.IO
 

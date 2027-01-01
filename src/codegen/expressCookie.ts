@@ -12,6 +12,7 @@
 import type { CallExpr, Expr } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { ATOM, emitExpr, inferType, wrap } from "./expr.js";
+import { signedCookieText } from "./expressCookieParser.js";
 import { optionalText } from "./expressDownload.js";
 import { text } from "./expressStatic.js";
 import { isDate } from "./dates.js";
@@ -23,7 +24,7 @@ const HINT = 'res.cookie("session", token, { httpOnly: true, maxAge: 3600000 })'
 const NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 /** The options whose value is one of a few texts. */
 const CHOICES: Record<string, [string, string[]]> = { sameSite: ["same_site", ["lax", "strict", "none"]], priority: ["priority", ["low", "medium", "high"]] };
-const FLAGS: Record<string, string> = { httpOnly: "http_only", secure: "secure", partitioned: "partitioned" };
+const FLAGS: Record<string, string> = { signed: "signed", httpOnly: "http_only", secure: "secure", partitioned: "partitioned" };
 
 const literal = (e: Expr): string | number | boolean | undefined => e.kind === "Literal" ? e.value as string | number | boolean : undefined;
 
@@ -75,6 +76,8 @@ function cookieOptions(options: Expr | undefined, ctx: Ctx): string {
   if (options.kind !== "ObjectExpr") return fail("the options of a cookie are written in the call", options.pos, HINT);
   const fields = options.fields.map(({ name, value }): string => {
     const t = inferType(value, ctx), known = literal(value), choice = CHOICES[name];
+    if (name === "signed" && known !== false && !ctx.express?.middleware.some(m => m.signed)) fail('cookieParser("secret") required for signed cookies', value.pos, 'app.use(cookieParser("secret"))');
+    if (name === "signed" && known === false) return "";
     if (FLAGS[name]) {
       if (t.name !== "bool") fail(`${name} is true or false`, value.pos);
       return `${FLAGS[name]}: ${emitExpr(value, ctx)}`;
@@ -99,11 +102,10 @@ function cookieOptions(options: Expr | undefined, ctx: Ctx): string {
       const time: CallExpr = { kind: "CallExpr", args: [], pos: value.pos, callee: { kind: "MemberExpr", object: value, property: "getTime", pos: value.pos } };
       return `expires: Some(${emitExpr(time, ctx)})`;
     }
-    if (name === "signed") return fail("signed cookies are not supported yet", value.pos, "they need the secret of cookie-parser");
-    return fail(`unsupported option of a cookie: ${name}`, value.pos, "supported: maxAge, expires, path, domain, httpOnly, secure, sameSite, priority and partitioned");
-  });
+    return fail(`unsupported option of a cookie: ${name}`, value.pos, "supported: maxAge, expires, path, domain, httpOnly, secure, sameSite, priority, partitioned and signed");
+  }).filter(field => field);
   if (!fields.length) return "ExpressCookie::default()";
-  return `ExpressCookie { ${fields.join(", ")}${fields.length < 9 ? ", ..Default::default()" : ""} }`;
+  return `ExpressCookie { ${fields.join(", ")}${fields.length < (ctx.express?.middleware.some(m => m.signed) ? 10 : 9) ? ", ..Default::default()" : ""} }`;
 }
 
 /** `res.append("Link", "<a>")`, `res.append("Set-Cookie", ["a=1", "b=2"])` */
@@ -169,7 +171,7 @@ export function carriedCookies(runtime: string, rust: string): string {
 
 export function cookieRuntime(rust: string): string {
   if (!repeats(rust)) return "";
-  return (/\bExpressCookie\b/.test(rust) ? COOKIES : "") + APPEND;
+  return (/\bExpressCookie\b/.test(rust) ? signedCookieText(COOKIES, rust) : "") + APPEND;
 }
 
 const APPEND = String.raw`

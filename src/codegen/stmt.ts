@@ -1127,9 +1127,9 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
     out.line(`    .route(${rustStringLiteral(path)}, express_route(${chain}, "${allowList(routes)}")${catchAllLayer(path, ctx)})`);
   }
   const scope = requestScope(ctx);
-  out.line("    .fallback(express_not_found)" + (app.middleware.length || scope ? "" : ";"));
+  out.line("    .fallback(express_not_found)" + (app.middleware.some(m => m.kind !== "cookies") || scope ? "" : ";"));
   // The last layer runs first: Express runs middleware in declaration order.
-  const layers = [...app.middleware].reverse();
+  const layers = app.middleware.filter(m => m.kind !== "cookies").reverse();
   if (layers.length) {
     layers.forEach((m, i) => {
       const handler = m.layer ? rustName(m.layer) : m.format ? `express_${m.kind}_${m.format}` : "express_" + m.kind;

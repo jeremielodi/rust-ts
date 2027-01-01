@@ -29,7 +29,7 @@ describe("res.cookie, res.clearCookie and res.append", () => {
     ["a name with a space", 'res.cookie("a b", "c");', "this name is not valid for a cookie"],
     ["a cookie without value", 'res.cookie("a");', "res.cookie takes a name, a value and options"],
     ["an unknown sameSite", 'res.cookie("a", "b", { sameSite: "maybe" });', 'sameSite is "lax", "strict", "none"'],
-    ["a signed cookie", 'res.cookie("a", "b", { signed: true });', "signed cookies are not supported yet"],
+    ["a signed cookie without cookieParser", 'res.cookie("a", "b", { signed: true });', 'cookieParser("secret") required for signed cookies'],
     ["options in a variable", 'const o = req.params.name; res.cookie("a", "b", o);', "the options of a cookie are written in the call"],
     ["a duration in text", 'res.cookie("a", "b", { maxAge: "1d" });', "maxAge is a number of milliseconds"],
     ["an unknown option", 'res.cookie("a", "b", { colour: "red" });', "unsupported option of a cookie: colour"],

@@ -1568,9 +1568,38 @@ res.clear_cookie("session", ExpressCookie::default());
 - `res.clearCookie(nom, options?)` efface le cookie. Donne le même `path` et le même `domain` qu'à sa création.
 - `res.append(nom, valeur)` ajoute une valeur à un en-tête (`Link`, `Vary`, `Set-Cookie`) sans remplacer les précédentes. Les valeurs sont réunies sur une ligne avec une virgule, sauf les cookies.
 - Un nom ou une option incorrects dans le programme sont refusés à la compilation. Un nom, un domaine ou un chemin incorrects à l'exécution donnent une erreur 500, comme Express.
-- Ne sont pas pris en charge : les cookies signés, `encode`, et `req.cookies` (paquet cookie-parser). Lis `req.headers.cookie`, comme dans l'exemple.
+- Pour lire les cookies de la requête et pour les cookies signés (`signed: true`), utilise `cookie-parser` (ci-dessous). L'option `encode` n'est pas prise en charge.
 
 Voir [cookies.ts](examples/http/cookies.ts), comparé à Node.js par `tests/cookies.test.ts`.
+
+Le paquet `cookie-parser` lit les cookies de la requête :
+
+```ts
+import cookieParser from "cookie-parser";
+
+app.use(cookieParser(process.env.COOKIE_SECRET ?? "dev"));
+
+app.get("/", (req, res) => {
+  const theme = req.cookies.theme ?? "light";
+  const cart = req.cookies.cart as Cart | undefined; // écrit par res.cookie("cart", { ... })
+  const user = req.signedCookies.user ?? "";
+  res.json({ theme, items: cart?.items.length ?? 0, user });
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+let theme = match incoming.cookie("theme") { Some(value) => value, None => String::from("light") };
+let cart = incoming.cookie_json::<Cart>("cart");
+```
+
+- `req.cookies.nom` et `req.cookies["nom"]` donnent un texte ou `undefined`, dans une route et dans un middleware. Un cast vers une interface lit l'objet d'un cookie.
+- `cookieParser("secret")` permet `res.cookie("user", id, { signed: true })` et `req.signedCookies.user`. Avec une liste `[nouveau, ancien]`, le premier secret signe et tous sont essayés à la lecture, ce qui permet d'en changer. Un cookie signé est lisible par le navigateur : il ne peut pas le modifier, mais n'y mets rien de confidentiel.
+- Différences voulues : un cookie signé modifié donne `undefined` (`false` avec Express), et un objet qui ne correspond pas à l'interface aussi, là où la route plante souvent sous Node.js. Un cookie d'objet lu sans cast donne `undefined`.
+- Ne sont pas pris en charge : les options de `cookieParser`, et la lecture de tous les cookies à la fois (`Object.keys(req.cookies)`).
+
+Voir [sessions.ts](examples/http/sessions.ts), comparé à Node.js par `tests/cookieParser.test.ts`.
 
 #### Fichiers à télécharger
 

@@ -63,6 +63,7 @@ import { outerTarget } from "./loopNarrowing.js";
 import { mutators, consumingMethods, type Ctx, type EnumInfo, type FieldInfo, type FnSig, type ParamInfo, fail, forEachExpr, rustName } from "./context.js";
 import { emitNoneTest, emitOptional, emitOptionalCompare, isNone } from "./optional.js";
 import { borrowedRead, emitRequestRead, requestReadType } from "./expressRequest.js";
+import { emitCookieSecrets } from "./expressCookieParser.js";
 import { HEADER_METHODS, emitReplyCall } from "./expressReply.js";
 import { URI_FUNCTIONS, emitUriCall } from "./uri.js";
 import { constEnumTest, isConstExtremum } from "./constMath.js";
@@ -407,7 +408,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (mathConstant(e, ctx) || floatConstant(e, ctx)) return F64; // Math.PI (math.ts)
       return memberType(e, ctx);
     case "CallExpr":
-      const result = receivedType(e) ?? requestReadType(e) ?? callSig(e, ctx)?.ret ?? UNKNOWN;
+      const result = receivedType(e) ?? requestReadType(e, ctx) ?? callSig(e, ctx)?.ret ?? UNKNOWN;
       return result.name === "RustTsOutcome" && iteratorValues.has(e) ? ty("Option", result.args[0]!) : result;
   }
 }
@@ -1876,6 +1877,8 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
   // req.query.search as string | undefined → incoming.query("search")
   const read = emitRequestRead(e, ctx, rustStringLiteral);
   if (read) return read;
+  const secrets = emitCookieSecrets(e, ctx);
+  if (secrets) return secrets;
   // const user: User = req.body; → the JSON body decoded by Serde, or Express's 400 page.
   if (ctx.express?.bodies.has(e)) {
     if (!expected || !isKnown(expected)) fail("req.body needs an explicit type", e.pos, "const user: User = req.body;");

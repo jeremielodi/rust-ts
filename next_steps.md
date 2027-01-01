@@ -378,7 +378,9 @@ Decisions of the user (2027-01-01): an application must export its documents eas
 - [x] P9-6 (2027-01-01) Sending them from Express (`src/codegen/expressDownload.ts`): `res.type`, `res.contentType`, `res.attachment` and `res.download` with a name and the options `root`, `maxAge`, `etag`, `dotfiles`, `headers`. The values written in the program are computed by the compiler. The replies are those of Express 4, with one difference on purpose: Node.js encodes the name of `res.attachment("é.csv").send(...)` twice and breaks it, the native server sends the right name. See examples/http/downloads.ts and tests/downloads.test.ts.
 - [x] P9-7 (2027-01-01) `res.redirect` and `res.location` (`src/codegen/expressRedirect.ts`), in route handlers and middleware: the status, the encoded address, `"back"`, the body chosen by the `Accept` header and `Vary`. The replies are those of Express 4. Two defects were fixed on the way: `encodeURIComponent(req.originalUrl)` did not compile, and an async handler lost its request next to an error handler when only `res.sendFile` used it. See examples/http/redirects.ts and tests/redirects.test.ts.
 - [x] P9-8 (2027-01-01) `res.cookie`, `res.clearCookie` and `res.append` (`src/codegen/expressCookie.ts`), in route handlers and middleware: the values (texts, numbers, JSON of an object), all the options except `signed` and `encode`, and several `Set-Cookie` in one reply. Only a program that uses them gets the runtime that repeats a header. See examples/http/cookies.ts and tests/cookies.test.ts.
-- [ ] Follow-ups of P9-8: `cookie-parser` (`req.cookies`, `req.signedCookies`) with the signed cookies, the `encode` option, options kept in a constant. An invalid cookie gives the 500 page without running the error handler. `res.append` joins the values on one line, Express writes several lines.
+- [x] P9-9 (2027-01-01) `cookie-parser` (`src/codegen/expressCookieParser.ts`): `req.cookies`, `req.signedCookies`, several secrets, signed cookies of `res.cookie`, and the objects of `j:` cookies read with a cast. The cookie is read from the header where the program names it, no layer runs. On purpose: a changed signature and an object of another shape give `undefined`. See examples/http/sessions.ts and tests/cookieParser.test.ts.
+- [ ] Follow-ups of P9-9: the `decode` option, all the cookies at once (`Object.keys(req.cookies)`, `const { theme } = req.cookies`), a cookie that holds a number in JSON read without a cast.
+- [ ] Follow-ups of P9-8: the `encode` option, options kept in a constant. An invalid cookie gives the 500 page without running the error handler. `res.append` joins the values on one line, Express writes several lines.
 - [ ] Follow-ups of P9-7: a `Vary` header set by an `app.use` middleware is replaced by the `Vary: Accept` of the redirection, Express joins them; a status that HTTP does not have (42) gives the 500 page without running the error handler; `const code: int = parseInt(text, 10)` gives an error of rustc, it needs a message of rust-ts.
 - [ ] Follow-ups of P9-6: the callbacks of `res.sendFile` and `res.download`, `res.download` in a middleware, options kept in a variable.
 
@@ -772,6 +774,8 @@ The goal is to compile supported Node.js applications into native executables th
 - [ ] Run the Node.js and native fixtures in CI on each supported platform. Include negative tests for unsupported programs and keep the existing rust-ts test suite passing.
 
 ## rust-ts 2.0 — Faster native compilation
+
+The plan for a second backend that does not use rustc, kept beside the Rust backend, is in [native_compiler.md](native_compiler.md).
 
 **Deferred by request on 2026-12-23.** Keep the current roadmap and CLI defaults unchanged. Start this project separately when scheduled.
 

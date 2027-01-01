@@ -43,6 +43,9 @@ import { evaluatePattern, linkPatterns } from "./patternConstants.js";
 import type { Literal, LetDecl } from "./ast.js";
 import { parse } from "./parser.js";
 
+/** The names of the Express packages whose own name is not an identifier. */
+const LOCAL_NAMES: Record<string, string> = { "express-rate-limit": "rateLimit", "cookie-parser": "cookieParser" };
+
 interface Unit {
   path: string;
   source: string;
@@ -298,7 +301,7 @@ export function compileModules(source: string, file: string, program: Program, e
       // The packages that the compiler maps first (they initialize nothing), then the
       // Express application, then the other imports in their order: the application can
       // take routers and handlers from the local modules before they are visited.
-      const builtin = new Set([...authPackages, "@socket.io/postgres-adapter", "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
+      const builtin = new Set([...authPackages, "@socket.io/postgres-adapter", "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "cookie-parser", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
       builtin.add("handlebars");
       builtin.add("papaparse");
       builtin.add("exceljs");
@@ -328,6 +331,7 @@ export function compileModules(source: string, file: string, program: Program, e
           : express.rateLimit && !express.helmet && !express.cors && !express.morgan
             ? 'express-rate-limit needs an Express application: import express from "express";'
           : express.helmet && !express.cors && !express.morgan ? 'helmet needs an Express application: import express from "express";'
+          : express.cookieParser && !express.cors && !express.morgan ? 'cookie-parser needs an Express application: import express from "express";'
           : 'cors and morgan need an Express application: import express from "express";', express.pos);
         lowerExpress(unit.program, express, unit.ctx, reader, path);
         application = unit.ctx.express;
@@ -419,19 +423,19 @@ export function compileModules(source: string, file: string, program: Program, e
           if (pg) lowerPg(unit.program, pg.local, imp.pos);
           continue;
         }
-        if (imp.source === "express" || imp.source === "cors" || imp.source === "morgan" || imp.source === "helmet" || imp.source === "express-rate-limit" ||
+        if (imp.source === "express" || imp.source === "cors" || imp.source === "morgan" || imp.source === "helmet" || imp.source === "cookie-parser" || imp.source === "express-rate-limit" ||
             imp.source === "multer") {
           // A module of routers or controllers, read by the application of the entry file.
           if (!entry && imp.source === "express" && application?.files?.has(path)) continue;
           if (!entry) fail("an Express application is declared in the entry file", imp.pos,
             "a module can export routers and controllers: export default router;");
           const taken = (local: string) => !unit.ctx.unbound(local) || (!!express &&
-            [express.express, express.cors, express.morgan, express.helmet, express.rateLimit, express.multer, express.router, ...Object.values(express.types ?? {})].includes(local));
+            [express.express, express.cors, express.morgan, express.helmet, express.cookieParser, express.rateLimit, express.multer, express.router, ...Object.values(express.types ?? {})].includes(local));
           // import express, { Router, type Request, type Response } from "express";
           const named = imp.source === "express" ? imp.bindings.filter(b => b.name !== "default") : [];
           const defaults = imp.bindings.filter(b => b.name === "default");
           if (defaults.length !== 1 || (imp.source !== "express" && imp.bindings.length !== 1))
-            fail(`only the default export of ${imp.source} is supported`, imp.pos, `import ${imp.source === "express-rate-limit" ? "rateLimit" : imp.source} from "${imp.source}";`);
+            fail(`only the default export of ${imp.source} is supported`, imp.pos, `import ${LOCAL_NAMES[imp.source] ?? imp.source} from "${imp.source}";`);
           const b = defaults[0]!;
           if (taken(b.local)) fail("duplicate import " + b.local, b.pos);
           if (imp.source === "express") {
@@ -439,7 +443,7 @@ export function compileModules(source: string, file: string, program: Program, e
             unit.ctx.importedFns.set(b.local, { source: "express", name: "default", rust: "axum::Router::new" });
             unit.ctx.fns.set(b.local, { params: [], ret: EXPRESS_APP });
           }
-          express = { ...express, pos: express?.pos ?? imp.pos, [imp.source === "express-rate-limit" ? "rateLimit" : imp.source]: b.local } as ExpressImports;
+          express = { ...express, pos: express?.pos ?? imp.pos, [LOCAL_NAMES[imp.source] ?? imp.source]: b.local } as ExpressImports;
           for (const n of named) {
             if (taken(n.local)) fail("duplicate import " + n.local, n.pos);
             if (n.name === "Router") {

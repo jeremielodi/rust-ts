@@ -13,10 +13,13 @@
 
 import type { Block, CallExpr, Expr, Stmt, TypeNode } from "../ast.js";
 import { fail, forEachExpr, type Ctx } from "./context.js";
-import { STRING, ty, type Ty } from "./types.js";
+import { requireJsonType } from "./expr.js";
+import type { Middleware } from "./express.js";
+import { checkCookieRead } from "./expressCookieParser.js";
+import { STRING, renderType, resolveType, ty, type Ty } from "./types.js";
 
 /** The parts of the request that the Rust code reads, by placeholder call. */
-type Read = { kind: "query" | "header" | "get"; name: string } | { kind: "path" | "url" | "originalUrl" | "method" | "fullPath" };
+type Read = { kind: "query" | "header" | "get" | "cookie" | "signedCookie"; name: string; json?: TypeNode } | { kind: "path" | "url" | "originalUrl" | "method" | "fullPath" };
 
 const reads = new WeakMap<Expr, Read>();
 
@@ -30,6 +33,7 @@ export const WHOLE_PATH = "fullPath";
 const TEXT: Record<string, true> = { path: true, url: true, originalUrl: true, method: true, [WHOLE_PATH]: true };
 const RUST_METHODS: Record<Read["kind"], string> = {
   query: "query", header: "header", get: "get", path: "path", url: "url", originalUrl: "original_url", method: "method", fullPath: "full_path",
+  cookie: "cookie", signedCookie: "signed_cookie",
 };
 
 /** `req.query.x`, `req.headers["x-id"]`, `req.get("X-Id")`, `req.path`: what the expression reads. */
@@ -37,10 +41,12 @@ function readOf(e: Expr, req: string): Read | undefined {
   const isReq = (x: Expr) => x.kind === "Identifier" && x.name === req;
   if (e.kind === "MemberExpr" && isReq(e.object) && TEXT[e.property]) return { kind: e.property as "path" };
   const holder = e.kind === "MemberExpr" || e.kind === "IndexExpr" ? e.object : undefined;
-  if (holder?.kind === "MemberExpr" && isReq(holder.object) && (holder.property === "query" || holder.property === "headers")) {
+  if (holder?.kind === "MemberExpr" && isReq(holder.object) && ["query", "headers", "cookies", "signedCookies"].includes(holder.property)) {
     const name = e.kind === "MemberExpr" ? e.property
       : e.kind === "IndexExpr" && e.index.kind === "Literal" && typeof e.index.value === "string" ? e.index.value : undefined;
     if (name === undefined) fail(`read req.${holder.property} with a name`, e.pos, `req.${holder.property}.name, or req.${holder.property}["x-name"]`);
+    if (holder.property === "cookies") return { kind: "cookie", name };
+    if (holder.property === "signedCookies") return { kind: "signedCookie", name };
     return holder.property === "query" ? { kind: "query", name } : { kind: "header", name: name.toLowerCase() };
   }
   if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && isReq(e.callee.object) &&
@@ -68,7 +74,7 @@ function replace(node: Expr, by: Expr): void {
  * Turns the request reads of a handler or middleware body into calls on the incoming
  * request, named by `incoming()` on first use. Returns whether there were any.
  */
-export function lowerRequestReads(body: Block | Stmt[], req: string | undefined, incoming: () => string): boolean {
+export function lowerRequestReads(body: Block | Stmt[], req: string | undefined, incoming: () => string, middleware: Middleware[]): boolean {
   if (!req) return false;
   const found: { e: Expr; read: Read }[] = [];
   forEachExpr(body, e => {
@@ -90,8 +96,15 @@ export function lowerRequestReads(body: Block | Stmt[], req: string | undefined,
   const name = incoming();
   for (const { e, read } of found) {
     const cast = casts.get(e);
-    const what = read.kind === "query" ? `req.query.${read.name}` : read.kind === "header" ? `req.headers["${read.name}"]` : read.kind === "get" ? `req.get("${read.name}")` : "";
-    if (cast && !TEXT[read.kind] && !optionalString(cast.target))
+    const cookie = read.kind === "cookie" || read.kind === "signedCookie";
+    if (cookie) {
+      const signed = read.kind === "signedCookie";
+      checkCookieRead(`req.${signed ? "signedCookies" : "cookies"}`, signed, middleware, e.pos);
+      // req.cookies.cart as Cart | undefined: the object of a cookie.
+      if (cast?.target.kind === "TypeRef" && cast.target.name === "Option" && !optionalString(cast.target)) read.json = cast.target.args[0]!;
+    }
+    const what = cookie ? `req.${read.kind}s.${read.name}` : read.kind === "query" ? `req.query.${read.name}` : read.kind === "header" ? `req.headers["${read.name}"]` : read.kind === "get" ? `req.get("${read.name}")` : "";
+    if (cast && !TEXT[read.kind] && !optionalString(cast.target) && !("json" in read))
       fail(`${what} may be missing: cast it to string | undefined`, cast.pos, `${what} as string | undefined, then ?? "default"`);
     if (read.kind === "query" && !cast && !compared.has(e))
       fail(`cast ${what} to read it`, e.pos, `${what} as string | undefined`);
@@ -108,9 +121,10 @@ export function lowerRequestReads(body: Block | Stmt[], req: string | undefined,
 }
 
 /** The type of a request read: Option<String> for the query and the headers, a string otherwise. */
-export function requestReadType(e: Expr): Ty | undefined {
+export function requestReadType(e: Expr, ctx: Ctx): Ty | undefined {
   const read = reads.get(e);
   if (!read) return undefined;
+  if ("json" in read && read.json) return ty("Option", resolveType(read.json, ctx.types));
   return TEXT[read.kind] ? STRING : ty("Option", STRING);
 }
 
@@ -126,6 +140,11 @@ export function emitRequestRead(e: Expr, ctx: Ctx, quote: (text: string) => stri
   if (!read || e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || e.callee.object.kind !== "Identifier") return undefined;
   const v = ctx.lookup(e.callee.object.name);
   const receiver = v?.rustName ?? e.callee.object.name;
+  if ("json" in read && read.json) {
+    const t = resolveType(read.json, ctx.types);
+    requireJsonType(t, ctx, e.pos, "a cookie");
+    return `${receiver}.${RUST_METHODS[read.kind]}_json::<${renderType(t, ctx.uses)}>(${quote(read.name)})`;
+  }
   return `${receiver}.${RUST_METHODS[read.kind]}(${"name" in read ? quote(read.name) : ""})`;
 }
 

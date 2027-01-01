@@ -382,7 +382,7 @@ function lowerMiddleware(source: FnDecl | ArrowExpr, base: string, owner: Expres
     for (let n = 2; names.has(incoming) || names.has(rustName(incoming)); n++) incoming = "incoming" + n;
     return incoming;
   };
-  lowerRequestReads(body, req, request);
+  lowerRequestReads(body, req, request, app.middleware);
   lowerRedirect(body, res, request);
 
   // What the middleware can use: the fields of the request, the reply, next().
