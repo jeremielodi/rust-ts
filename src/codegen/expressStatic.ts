@@ -65,7 +65,7 @@ const lowered = new WeakMap<CallExpr, string>();
 export function lowerSendFile(body: Parameters<typeof forEachExpr>[0], res: string | undefined, incoming: () => string): void {
   if (!res) return;
   forEachExpr(body, e => {
-    if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || e.callee.property !== "sendFile" || !onRes(e.callee, res)) return;
+    if (e.kind !== "CallExpr" || e.callee.kind !== "MemberExpr" || !["sendFile", "download"].includes(e.callee.property) || !onRes(e.callee, res)) return;
     lowered.set(e, incoming());
   });
 }
@@ -74,6 +74,9 @@ function onRes(c: MemberExpr, res: string): boolean {
   const o = c.object;
   return (o.kind === "Identifier" && o.name === res) || (o.kind === "CallExpr" && o.callee.kind === "MemberExpr" && onRes(o.callee, res));
 }
+
+/** The request that a file answers, undefined outside a route handler. */
+export const requestOf = (e: CallExpr): string | undefined => lowered.get(e);
 
 /** `res.sendFile(path)`, `res.sendFile(name, { root: "public" })` → `res.send_file(&incoming, ...).await`. */
 export function emitSendFile(e: CallExpr, recv: string, ctx: Ctx): string {
@@ -89,7 +92,7 @@ export function emitSendFile(e: CallExpr, recv: string, ctx: Ctx): string {
   return `${recv}.${method}(&${incoming}, ${text(path, ctx)}, ${root}${config ? ", " + config : ""}).await`;
 }
 
-function fileOptions(options: Expr | undefined, layer: boolean, ctx: Ctx) {
+export function fileOptions(options: Expr | undefined, layer: boolean, ctx: Ctx) {
   let root = "None";
   const fields: string[] = [];
   if (options?.kind === "ArrowExpr" && !layer) fail("res.sendFile callbacks are not supported yet", options.pos);
@@ -118,6 +121,6 @@ function fileOptions(options: Expr | undefined, layer: boolean, ctx: Ctx) {
 }
 
 /** A string argument: a literal as is, a value borrowed. */
-function text(e: Expr, ctx: Ctx): string {
+export function text(e: Expr, ctx: Ctx): string {
   return e.kind === "Literal" && e.litKind === "string" ? rustStringLiteral(String(e.value)) : asStr(e, wrap(e, ctx, UNARY), ctx);
 }

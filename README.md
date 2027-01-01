@@ -1461,7 +1461,7 @@ async fn get_document_pdf() -> ExpressResponse {
 - Une valeur d’en-tête qui contient un caractère hors Latin-1 ou de contrôle donne une erreur 500, comme Node.js (`ERR_INVALID_CHAR`). Un en-tête posé après le corps est ignoré et signalé sur la sortie d’erreur (`ERR_HTTP_HEADERS_SENT`), et la première réponse part.
 - `encodeURIComponent(texte)` et `encodeURI(texte)` encodent comme JavaScript. `decodeURIComponent(texte)` et `decodeURI(texte)` décodent ; un texte incorrect donne `URIError: URI malformed`, qu'un `try` attrape.
 - Différences connues : à une requête `HEAD` sur une route qui répond par `res.end(...)`, ou qui reçoit un 304, Node.js n’envoie pas de `Content-Length`, le serveur natif l’envoie. Express ajoute aux réponses de `res.json` et `res.send` un `ETag` calculé sur le corps (et répond 304 quand il n’a pas changé) : le serveur natif ne le fait pas encore.
-- `res.redirect`, `res.cookie`, `res.type`, `res.sendStatus` et `res.download` ne sont pas encore pris en charge.
+- `res.redirect`, `res.cookie`, `res.sendStatus` et `res.append` ne sont pas encore pris en charge.
 
 Voir [headers.ts](examples/http/headers.ts), comparé à Node.js par `tests/headers.test.ts`.
 
@@ -1511,6 +1511,35 @@ fn main() {
 - Avec `express.static`, `fallthrough: false` renvoie directement les erreurs au client et répond 405 aux méthodes autres que GET et HEAD. Le callback de `sendFile` reste indisponible. Les chemins `/data.json/` et `/DATA.JSON` atteignent la route `/data.json` dans Express, mais la route attrape-tout dans le serveur natif.
 
 Voir [files.ts](examples/http/files.ts) et son dossier [public](examples/http/public), comparés à Node.js par `tests/files.test.ts`.
+
+#### Fichiers à télécharger
+
+```ts
+// Un fichier fabriqué par le programme.
+app.get("/sales.csv", (req, res) => {
+  res.attachment("sales.csv").send(text);
+});
+
+// Un fichier du disque, enregistré sous un autre nom.
+app.get("/letters", (req, res) => {
+  res.download("exports/letters.txt", "my letters.txt");
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+res.set("Content-Type", "text/csv").set("Content-Disposition", "attachment; filename=\"sales.csv\"").send(text.as_str());
+res.send_download(&incoming, "exports/letters.txt", Some("my letters.txt")).await;
+```
+
+- `res.type("xlsx")` pose le `Content-Type` d'une extension (table de mime 1.6) ; un type complet comme `"text/csv"` est gardé. `res.contentType` est le même appel.
+- `res.attachment(nom)` pose le type selon l'extension et le nom du fichier que le navigateur enregistre ; `res.attachment()` demande seulement l'enregistrement. Ajoute `.send(buffer)` pour un fichier Excel, PDF ou Word. Les accents, les guillemets et les émojis du nom sont écrits comme par Express. Un nom écrit dans le programme est calculé à la compilation.
+- `res.download(chemin, nom?, options?)` envoie un fichier du disque comme `res.sendFile` (plages, 304, `HEAD`). Le chemin est relatif au répertoire courant ou à `root`. Les options sont `root`, `maxAge`, `etag`, `dotfiles` et `headers`. Un fichier absent donne la page 404, sans les en-têtes du téléchargement. Si le chemin vient de la requête, donne toujours `root` : le serveur refuse alors d'en sortir.
+- Ne sont pas pris en charge : le callback de `res.download`, et `res.download` dans un middleware.
+- Différence voulue : pour un nom accentué (`été.csv`) avec `res.send`, Node.js encode l'en-tête deux fois et le nom arrive abîmé. Le serveur natif envoie le bon nom.
+
+Voir [downloads.ts](examples/http/downloads.ts), comparé à Node.js par `tests/downloads.test.ts`.
 
 #### Formulaires
 
@@ -1959,7 +1988,7 @@ for (const line of result.data) console.log(line.name, line.price);
 - `Papa.unparse` reçoit des objets, des `Record`, des tableaux, ou `{ fields, data }` pour choisir les titres. Ses options : `delimiter`, `newline`, `header`, `columns`, `quotes`, `quoteChar`, `escapeChar`, `skipEmptyLines` et `escapeFormulae`.
 - Pour Excel en français, utilise `delimiter: ";"` et ajoute `Papa.BYTE_ORDER_MARK` au début du texte : les accents s'affichent alors correctement. `escapeFormulae: true` empêche un texte comme `=1+1` de devenir une formule.
 - papaparse prend les colonnes dans la première ligne. Si un champ de l'interface est optionnel, rust-ts te demande donc d'écrire `columns`, pour qu'une colonne ne disparaisse pas. Sans `columns`, les colonnes sont dans l'ordre de l'interface.
-- Dans une route Express : `res.set("Content-Type", "text/csv; charset=utf-8")`, `res.set("Content-Disposition", 'attachment; filename="lignes.csv"')`, puis `res.send(text)`.
+- Dans une route Express : `res.attachment("lignes.csv").send(text)` pose le type et le nom du fichier.
 
 **Lire**
 

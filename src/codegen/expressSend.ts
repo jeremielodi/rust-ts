@@ -17,12 +17,17 @@
 import { MIME_TYPES } from "./mimeTypes.js";
 
 export function sendRuntime(rust: string): string {
-  if (!/\b(ExpressStatic|send_file(?:_options)?|express_decode_path)\b/.test(rust)) return "";
+  if (!/\b(ExpressStatic|send_(?:file|download)(?:_options)?|express_decode_path)\b/.test(rust)) return "";
+  return RUNTIME + mimeTable();
+}
+
+/** The types of the extensions. */
+export function mimeTable(): string {
   const table = MIME_TYPES.trim().split("\n").map(line => {
     const [ext, type] = line.split(" ");
     return `    ("${ext}", "${type}"),`;
   });
-  return RUNTIME + `
+  return `
 /// The MIME types of mime 1.6 by extension, sorted for a binary search.
 #[allow(dead_code)]
 const EXPRESS_MIME_TYPES: &[(&str, &str)] = &[

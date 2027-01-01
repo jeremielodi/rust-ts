@@ -27,9 +27,9 @@ import { bodyOptions } from "./expressLimits.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
-export const RESPONSE_METHODS = new Set(["status", "json", "send", "set", "setHeader", "header", "end", "sendFile", "headersSent"]);
+export const RESPONSE_METHODS = new Set(["status", "json", "send", "set", "setHeader", "header", "end", "sendFile", "headersSent", "type", "contentType", "attachment", "download"]);
 /** Methods that set a header (res.set, res.setHeader): the reply still has to be sent. */
-const HEADERS_ONLY = new Set(["set", "setHeader", "header", "headersSent"]);
+const HEADERS_ONLY = new Set(["set", "setHeader", "header", "headersSent", "type", "contentType", "attachment"]);
 const METHODS = ["get", "post", "put", "patch", "delete"] as const;
 export type Method = typeof METHODS[number];
 

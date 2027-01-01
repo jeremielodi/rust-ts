@@ -2799,6 +2799,7 @@ curl http://localhost:3000/users/1
 | Routers, controllers | mounted routers, instance and static methods, several files | [shop](examples/http/shop) |
 | Request | `params`, `query`, `body`, `headers`, `get`, `path`, `url`, `method`, typed extra fields | [request.ts](examples/http/request.ts) |
 | Response | `status`, `json`, `send`, `set`, `setHeader`, `end`, `sendFile`, `headersSent` | [headers.ts](examples/http/headers.ts) |
+| Files to save | `type`, `attachment`, `download` with a name and options | [downloads.ts](examples/http/downloads.ts) |
 | Middleware | on the application, a router or a route, factories, imported, error handlers with four parameters | [layers.ts](examples/http/layers.ts), [office](examples/http/office) |
 | Request context | `AsyncLocalStorage` | [context.ts](examples/http/context.ts) |
 | Static files | `express.static`, ranges, conditional requests, options | [files.ts](examples/http/files.ts) |
@@ -2814,7 +2815,7 @@ Differences from Express to know before a migration:
 - `res.json` and `res.send` do not compute an `ETag`.
 - An index out of range, an unset `x!` and the error of a function kept in a field, an array or a `Map` give the 500 page without running the error handler.
 - The error handler of a middleware cannot read shared variables. That of a route in an imported file only uses its parameters and global objects.
-- `res.redirect`, `res.cookie`, `res.type`, `res.sendStatus`, `res.download`, `req.ip` and `req.cookies` are not supported. Other npm middleware cannot be compiled.
+- `res.redirect`, `res.cookie`, `res.sendStatus`, `res.append`, the callback of `res.download`, `req.ip` and `req.cookies` are not supported. Other npm middleware cannot be compiled.
 
 ## 14. PostgreSQL, WebSockets and Socket.IO
 

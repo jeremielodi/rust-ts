@@ -13,10 +13,11 @@ import type { CallExpr, Expr, MemberExpr } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { UNARY, inferType, rustStringLiteral, wrap, emitExpr } from "./expr.js";
 import { isBytes, isNumeric, isString } from "./types.js";
+import { emitDownload } from "./expressDownload.js";
 import { emitSendFile } from "./expressStatic.js";
 
 /** Methods that set a header and return the response, for chaining: not a reply. */
-export const HEADER_METHODS = new Set(["set", "setHeader", "header"]);
+export const HEADER_METHODS = new Set(["set", "setHeader", "header", "type", "contentType", "attachment"]);
 /** Methods of the response beyond status, json and send. */
 export const REPLY_METHODS = ["set", "setHeader", "header", "end"];
 
@@ -35,6 +36,8 @@ export function emitReplyCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string | un
   if (method === "send" && e.args.length === 1 && isBytes(inferType(e.args[0]!, ctx)))
     return `${emitExpr(c.object, ctx)}.send_bytes(&${wrap(e.args[0]!, ctx, UNARY)})`;
   if (method === "sendFile") return emitSendFile(e, emitExpr(c.object, ctx), ctx);
+  const download = emitDownload(e, method, c.object, ctx);
+  if (download) return download;
   if (!REPLY_METHODS.includes(method)) return undefined;
   if (e.typeArgs || e.awaited) fail(`res.${method} is not awaited`, e.pos);
   const recv = emitExpr(c.object, ctx);
