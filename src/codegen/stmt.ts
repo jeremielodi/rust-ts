@@ -91,6 +91,8 @@ import { operatorClauses } from "./operatorBounds.js";
 import { writeClassClauses, writeTraitClauses } from "./operatorClasses.js";
 import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
+import { boxInterfaceReturns } from "./interfaceFunctions.js";
+import { firstValue } from "./unreadFirstValues.js";
 import { implArg } from "./implArgs.js";
 import { selfViewMethods, supertraits } from "./selfViews.js";
 import { aliasElse, emitAliasLet } from "./mutableAliases.js";
@@ -467,6 +469,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
   discoverLending(program, ctx);
   discoverImplReturns(program, ctx);
   for (const s of program.body) if (s.kind === "FnDecl" && !s.exported && !s.cAbi && !s.generator && !s.blanket) ctx.privateFns.add(s.name);
+  boxInterfaceReturns(ctx);
   analyzeOwnership(program, ctx);
   shareGeneratorFields(program, ctx);
   inferBorrows(program, ctx);
@@ -1245,7 +1248,7 @@ function emitReturnValue(value: Expr, ret: Ty, pos: number, ctx: Ctx): string {
   }
   const borrowed = emitWritableReturn(value, ctx) ?? emitBorrowedReturn(value, ret, ctx) ?? emitLentReturn(value, ctx);
   if (borrowed) return borrowed;
-  if (ret.name === "Fn" && !ret.asyncFn && value.kind === "ArrowExpr") return returnedArrow(value, ret, ctx) ?? "move " + emitOwned(value, ctx, ret);
+  if (ret.name === "Fn" && !ret.asyncFn && !ret.stored && value.kind === "ArrowExpr") return returnedArrow(value, ret, ctx) ?? "move " + emitOwned(value, ctx, ret);
   const made = emitReturnedFunction(value, ret, ctx);
   if (made !== undefined) return made;
   if (ret.name === "()") fail("this function returns nothing (`void`)", pos, "remove the value, or declare a return type");
@@ -2331,6 +2334,12 @@ export function emitLet(s: LetDecl, ctx: Ctx): string {
   const rn = timerVariable(s, ctx) ?? typeofOnlyName(s, rustName(s.name)) ?? rustName(s.name);
   // `let` (mutable) only becomes `let mut` when the variable is actually mutated;
   // a `const` pg client too: its queries borrow the connection mutably.
+  // let size = 0; size = n;: the first value is never read (unreadFirstValues.ts).
+  const first = firstValue(s, ctx);
+  if (first?.deferred(t)) {
+    ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s });
+    return `${/[A-Z]/.test(rn) ? "#[allow(non_snake_case)]\n" : ""}let ${first.mutable ? "mut " : ""}${rn}: ${renderType(t, ctx.uses)};`;
+  }
   const mut = ((s.mutable || t.typedBytes || s.using || t.name === "RustTsArena" || hasMutableNext(t, ctx) || t.name === PG_CLIENT.name) && ctx.mutated.has(s)) || (s.init?.kind === "ArrowExpr" && ctx.mutated.has(s.init)) ? "mut " : "";
   ctx.declare(s.name, { rustName: rn, ty: t, mutable: s.mutable, decl: s, using: s.using });
   // `let m = new Map<string, int>()` → `let m: HashMap<String, i32> = HashMap::new();`
@@ -2338,7 +2347,7 @@ export function emitLet(s: LetDecl, ctx: Ctx): string {
   const annotation = shown && (shown.name !== "Fn" || shown.stored) ? `: ${renderType(generatorOutput(shown, ctx), ctx.uses)}` : "";
   const guard = s.patternConstant ? "#[allow(unused_variables, non_snake_case)]\n" : s.using ? "#[allow(unused_variables)]\n"
     : /[A-Z]/.test(rn) ? "#[allow(non_snake_case)]\n" : "";
-  return guard + `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
+  return (first ? "#[allow(unused_assignments)]\n" : "") + guard + `let ${mut}${rn}${annotation}${init !== undefined ? ` = ${init}` : ""};`;
 }
 
 // ---------- interfaces and classes ----------

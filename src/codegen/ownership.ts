@@ -475,8 +475,8 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           const p = b.param;
           if (p?.input?.name === "Fn" && mode === "owned") ctx.storedCallbackUses.set(e, p);
-          if (p && mode === "owned" && sig?.ret.name !== "Fn" && keepsFunction(p)) changed = true;
-          if (mode === "owned" && b.decl && (b.decl as LetDecl).kind === "LetDecl" && sig?.ret.name !== "Fn") ctx.keptFunctions.add(b.decl);
+          if (p && mode === "owned" && (sig?.ret.name !== "Fn" || sig.ret.stored) && keepsFunction(p)) changed = true;
+          if (mode === "owned" && b.decl && (b.decl as LetDecl).kind === "LetDecl" && (sig?.ret.name !== "Fn" || sig.ret.stored)) ctx.keptFunctions.add(b.decl);
           if (p?.mode && !p.input && !p.fixed && mode && mode !== "ref" && p.mode !== mode && p.mode !== "mut") {
             p.mode = mode;
             changed = true;
@@ -685,7 +685,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (bound) leaving(bound);
             // A callback that a stored function calls is kept with it: the caller gives it in a box.
             if (bound?.param && optionOf(bound.param.ty).name === "Fn") {
-              if (sig?.ret.name !== "Fn" && closures.some(c => bound.depth < c.depth && keptArrows.has(c.arrow)) && keepsFunction(bound.param)) {
+              if ((sig?.ret.name !== "Fn" || sig.ret.stored) && closures.some(c => bound.depth < c.depth && keptArrows.has(c.arrow)) && keepsFunction(bound.param)) {
                 if (bound.param.mode && !bound.param.fixed) bound.param.mode = "owned";
                 changed = true;
               }
@@ -1017,7 +1017,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (s.kind === "ThrowStmt") {
             visit(s.message, s.rethrow ? "owned" : "ref");
             site(s, s.rethrow ? "rethrow" : "throw", s.pos);
-          } else if (s.value?.kind === "ArrowExpr" && (closures.length || !sig?.ret.asyncFn)) {
+          } else if (s.value?.kind === "ArrowExpr" && (closures.length || !(sig?.ret.asyncFn || sig?.ret.stored))) {
             returnedArrows.add(s.value);
             giveReturned(s.value, closures.length ? undefined : sig?.returns);
             visit(s.value, "owned");
