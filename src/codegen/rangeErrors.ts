@@ -19,6 +19,7 @@ import { isTemplateCall } from "./handlebars.js";
 import { isCsvRead } from "./csv.js";
 import { excelFails } from "./excel.js";
 import { puppeteerFails } from "./puppeteer.js";
+import { wordFails } from "./word.js";
 
 /** Can this operation throw a RangeError or a SyntaxError in JavaScript? */
 export function throwsRangeError(e: Expr, ctx: Ctx): boolean {
@@ -33,7 +34,7 @@ export function throwsRangeError(e: Expr, ctx: Ctx): boolean {
     case "NewExpr": return urlFails(e, ctx) || !!numberFormatCall(e, ctx)?.fails || e.args.length > 1 && !!dataViewSource(e, ctx);
     case "CallExpr": {
       const c = e.callee, arg = e.args[0];
-      if (localeCall(e, ctx)?.fails || numberFormatCall(e, ctx)?.fails || radixFails(e, ctx) || isTemplateCall(e, ctx) || isCsvRead(e) || excelFails(e, ctx) || puppeteerFails(e, ctx) || textOrderCall(e, ctx)?.fails || uriFails(e, ctx) || promiseRejects(e, ctx)) return true;
+      if (localeCall(e, ctx)?.fails || numberFormatCall(e, ctx)?.fails || radixFails(e, ctx) || isTemplateCall(e, ctx) || isCsvRead(e) || excelFails(e, ctx) || puppeteerFails(e, ctx) || wordFails(e, ctx) || textOrderCall(e, ctx)?.fails || uriFails(e, ctx) || promiseRejects(e, ctx)) return true;
       if (c.kind === "MemberExpr") return inferType(c.object, ctx) === DATA_VIEW;
       if (c.kind !== "Identifier" || c.name !== "BigInt" || !ctx.unbound("BigInt") || !arg) return false;
       const t = inferType(arg, ctx);

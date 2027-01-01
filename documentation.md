@@ -2526,6 +2526,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |
 | Timers | `setTimeout`, `setInterval`, `clear...`, `unref`, `ref` | [timers.ts](examples/timers.ts) |
 | PDF files and pictures | `puppeteer` on the installed Chrome or Edge: `launch`, `newPage`, `setContent`, `goto`, `pdf` with its page size, margins, header and footer, `screenshot`, `setViewport`, `emulateMediaType`. Functions given to the page (`evaluate`) are refused | [invoicePdf.ts](examples/invoicePdf.ts) |
+| Word files | `docx`: `Document`, `Paragraph`, `TextRun`, tables with merged cells, headers, footers, page numbers, lists, styles, images, links, notes and a table of contents, written by `Packer.toBuffer`. The names and the types of the options are checked when the program is compiled; comments, tracked text changes, equations and charts are refused | [salesReport.ts](examples/salesReport.ts) |
 
 `JSON.stringify` writes strings, numbers, booleans, dates, arrays, tuples, records, local interfaces and object literals, as Node.js does: `JSON.stringify(user)`, or `JSON.stringify(user, null, 2)` with an indentation. An optional field that is `undefined` is left out. A `Map`, a class, a union and a replacer function are refused. See [jsonText.ts](examples/jsonText.ts).
 

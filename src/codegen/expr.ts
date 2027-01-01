@@ -122,7 +122,7 @@ import { checkStored, emitSearchRef, storedSearch, lendFilter, emitStored, emitS
 // By this module: importing it directly from the spread modules changes the load order.
 export { spreadCopy };
 import { bigIntBinaryType, bigIntSig, emitBigIntAssign, emitBigIntBinary, emitBigIntCall, emitBigIntLiteral, emitBigIntUnary } from "./bigInts.js";
-import { BIGINT, CELL_VALUE, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+import { BIGINT, CELL_VALUE, WORD, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
 import { emitFromEntries, fromEntriesSig } from "./entries.js";
@@ -146,6 +146,7 @@ import { emitHandlebars, handlebarsSig } from "./handlebars.js";
 import { csvSig, emitCsv } from "./csv.js";
 import { emitCellValue, lowerCell, emitExcel, emitExcelNew, excelNewType, excelSig, refuseExcelPrint, resolveExcelRead } from "./excel.js";
 import { emitPuppeteer, puppeteerSig, refuseBrowserPrint, resolveBrowserRead } from "./puppeteer.js";
+import { emitWord, emitWordLiteral, refuseWordRead, wordSig } from "./word.js";
 import { doubleElements } from "./numberLists.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -454,6 +455,7 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
   const objTy = isPresent(e, ctx) ? nonNullType(e, ctx) : inferType(e.object, ctx);
   const shared = sharedMemberType(e, objTy);
   if (shared) return shared;
+  refuseWordRead(objTy, e.pos, e.property);
   const stats = statsMember(objTy, e);
   if (stats) return stats;
   if (objTy.name === PG_RESULT.name) return pgResultMember(e.property, e.pos);
@@ -588,6 +590,7 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     if (part.printed) refuseUrlPrint(t, part.expr.pos);
     refuseExcelPrint(t, part.expr.pos);
     refuseBrowserPrint(t, part.expr.pos);
+    refuseWordRead(t, part.expr.pos);
     // An optional value shows `undefined` or the value (optionalOutput.ts).
     const optional = shownOptional(part.expr, t, ctx, !!part.printed);
     if (optional?.inner.enum) markDisplayed(optional.inner, ctx);
@@ -646,6 +649,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (decided) return emitOwned(decided, ctx, expected);
   if (e.kind === "CastExpr" && isErrorCast(e, ctx)) return emitOwned(e.value, ctx, ERROR);
   if (expected?.name === CELL_VALUE.name && inferType(e, ctx).name !== CELL_VALUE.name) return emitCellValue(e, ctx);
+  if (expected?.name === WORD.name && ["ObjectExpr", "ObjectSpreadExpr"].includes(e.kind)) return emitWordLiteral(e, ctx);
   // A value of an array of SQL parameters of several types (sqlValues.ts).
   if (expected?.name === "crate::RustTsPgValue" && inferType(e, ctx).name !== expected.name) return emitSqlValue(e, ctx);
   if (e.kind === "ConditionalExpr") return emitExpr(e, ctx, expected);
@@ -964,7 +968,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
 /** Check field values before Rust generation, allowing context-typed numeric literals. */
 export function checkFieldValue(value: Expr, expected: Ty, label: string, ctx: Ctx): void {
   // An SQL parameter of several types: emitSqlValue checks the value (sqlValues.ts).
-  if (expected.name === "crate::RustTsPgValue" || expected.name === CELL_VALUE.name) return;
+  if (expected.name === "crate::RustTsPgValue" || expected.name === CELL_VALUE.name || expected.name === WORD.name && ["ObjectExpr", "ObjectSpreadExpr"].includes(value.kind)) return;
   if (value.kind === "ArrayExpr" && expected.name === "Vec") {
     for (const element of value.items) checkFieldValue(element.value, innerOf(expected), label, ctx);
     return;
@@ -1015,6 +1019,7 @@ export function emitFieldValue(value: Expr, field: FieldInfo, label: string, ctx
 type ObjectLiteral = Extract<Expr, { kind: "ObjectExpr" }>;
 
 function emitObject(e: ObjectLiteral, ctx: Ctx, expected?: Ty): string {
+  if (expected?.name === WORD.name) return emitWordLiteral(e, ctx);
   if (expected?.name === "serde_json::Value") return jsonReference(e, ctx, jsonCaller).slice(1);
   // {} where a Record is expected (records.ts).
   const record = e.kind === "ObjectExpr" ? emitRecordLiteral(e, ctx, expected) : undefined;
@@ -1435,7 +1440,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const os = libcSig(e, ctx);
   if (os) return os;
   if (isCStrRead(e, ctx)) return { params: [{ name: "pointer", ty: ty("$Ptr", ty("i8")) }], ret: STRING };
-  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? urlStaticSig(e, ctx) ?? handlebarsSig(e, ctx) ?? excelSig(e, ctx) ?? puppeteerSig(e, ctx) ?? csvSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
+  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? urlStaticSig(e, ctx) ?? handlebarsSig(e, ctx) ?? excelSig(e, ctx) ?? puppeteerSig(e, ctx) ?? wordSig(e, ctx) ?? csvSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1860,7 +1865,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         "only user-defined generic class methods accept type arguments");
     }
   }
-  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitUrlCall(e, ctx) ?? emitHandlebars(e, ctx) ?? emitExcel(e, ctx) ?? emitPuppeteer(e, ctx) ?? emitCsv(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
+  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitUrlCall(e, ctx) ?? emitHandlebars(e, ctx) ?? emitExcel(e, ctx) ?? emitPuppeteer(e, ctx) ?? emitWord(e, ctx) ?? emitCsv(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   const dropped = emitDrop(e, ctx);

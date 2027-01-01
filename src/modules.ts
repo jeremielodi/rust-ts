@@ -13,6 +13,7 @@ import { lowerHandlebars } from "./codegen/handlebars.js";
 import { lowerCsv } from "./codegen/csv.js";
 import { lowerExcel } from "./codegen/excel.js";
 import { PUPPETEER_PACKAGES, lowerPuppeteer } from "./codegen/puppeteer.js";
+import { lowerWord } from "./codegen/word.js";
 import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./codegen/moduleConstants.js";
 import { STRING } from "./codegen/types.js";
 import { authPackages, lowerAuth } from "./codegen/auth.js";
@@ -302,6 +303,7 @@ export function compileModules(source: string, file: string, program: Program, e
       builtin.add("papaparse");
       builtin.add("exceljs");
       for (const name of PUPPETEER_PACKAGES) builtin.add(name);
+      builtin.add("docx");
       builtin.add("os");
       builtin.add("node:os");
       builtin.add("url");
@@ -373,6 +375,10 @@ export function compileModules(source: string, file: string, program: Program, e
         }
         if (PUPPETEER_PACKAGES.includes(imp.source)) {
           lowerPuppeteer(unit.program, imp, unit.ctx);
+          continue;
+        }
+        if (imp.source === "docx") {
+          lowerWord(unit.program, imp, unit.ctx);
           continue;
         }
         if (authPackages.has(imp.source)) {

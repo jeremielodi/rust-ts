@@ -32,6 +32,7 @@ import { lowerDestructuring } from "./destructuring.js";
 import { expandNamespaceImports, namespaceMember, referencedNames } from "./namespaceImports.js";
 import { exportLocals, sourcedReexport } from "./reexports.js";
 import { SQL_VALUE, sqlValueAliases, sqlValueUnion } from "./sqlUnion.js";
+import { WORD_TYPE, wordNames, wordUnion, type WordNames } from "./wordUnion.js";
 import { patternLinker } from "./patternConstants.js";
 import { armName, isStructuredArm, listArms, structuredArms, type ArmLowering } from "./matchArms.js";
 import { nonNullTarget } from "./nonNull.js";
@@ -116,6 +117,8 @@ function returnType(t?: TypeNode): TypeNode | undefined {
 let sqlAliases = new Set<string>();
 /** The file declares its own Kind, which is not the one of the prelude (codegen/kinds.ts). */
 let ownKind = false;
+/** What the file imports from docx (wordUnion.ts). */
+let word: WordNames = { imported: new Set(), aliases: new Set() };
 /** The type of a kind is being read. */
 let inKind = false;
 /** A bound is being read: `unknown` leaves an associated type open (codegen/projections.ts). */
@@ -150,6 +153,7 @@ function typeNode(n: O.TSType): TypeNode {
           typeof member.indexType.literal.value === "string")
         return { kind: "TypeRef", name, method: member.indexType.literal.value, args: [typeNode(member.objectType)], pos };
       // `SqlValue[]` with `type SqlValue = string | int` (sqlUnion.ts).
+      if (word.aliases.has(name) && !n.typeArguments) return { kind: "TypeRef", name: WORD_TYPE, args: [], pos };
       if (sqlAliases.has(name) && !n.typeArguments) return { kind: "TypeRef", name: SQL_VALUE, args: [], pos };
       return { kind: "TypeRef", name, args: n.typeArguments?.params.map(typeNode) ?? [], pos };
     }
@@ -182,6 +186,7 @@ function typeNode(n: O.TSType): TypeNode {
       return fail(n, "only string literal types are supported, as the tag of a union member", 'e.g. kind: "circle"');
     case "TSUnionType":
       // `(string | int | undefined)[]`: the parameters of a computed SQL query (sqlUnion.ts).
+      if (word.imported.size && wordUnion(n, word)) return { kind: "TypeRef", name: WORD_TYPE, args: [], pos };
       if (sqlEnabled && sqlValueUnion(n)) return { kind: "TypeRef", name: SQL_VALUE, args: [], pos };
       // `T | undefined` → Option<T>.
       if (n.types.length === 2 && n.types.some(t => t.type === "TSUndefinedKeyword")) {
@@ -401,6 +406,7 @@ class Lowering {
     sqlEnabled = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "pg");
     this.handlebars = n.body.flatMap(s => s.type === "ImportDeclaration" && s.source.value === "handlebars" ? s.specifiers : [])[0]?.local.name;
     ownKind = declaresKind(n.body);
+    word = wordNames(n.body);
     sqlAliases = sqlEnabled ? sqlValueAliases(n.body) : new Set();
     const isReexport = (s: Statement) => (s.type === "ExportNamedDeclaration" && !s.declaration) || s.type === "ExportAllDeclaration";
     for (const s of splitDeclarations(n.body)) {
@@ -421,7 +427,7 @@ class Lowering {
           this.topArrows.add(arrow);
       }
       // `type SqlValue = string | int;`: no Rust declaration, the arrays name the runtime type (sqlUnion.ts).
-      if (decl?.type === "TSTypeAliasDeclaration" && sqlAliases.has(decl.id.name)) {
+      if (decl?.type === "TSTypeAliasDeclaration" && (sqlAliases.has(decl.id.name) || word.aliases.has(decl.id.name))) {
         this.comments.take(s.end);
         continue;
       }
@@ -1078,7 +1084,8 @@ class Lowering {
         continue;
       }
       if (f.method || f.computed || f.kind !== "init") return unsupported(f);
-      const name = named(f.key);
+      // footnotes: { 1: { children: [...] } }, in the options of docx
+      const name = word.imported.size && f.key.type === "Literal" && typeof f.key.value === "number" ? String(f.key.value) : named(f.key);
       if (seen.has(name)) fail(f, "field given twice: " + name);
       seen.add(name);
       const comments = this.comments.take(f.start, fields.at(-1));

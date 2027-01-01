@@ -15,6 +15,7 @@ import { isSharedName, renderSharedType, resolveSharedType } from "./sharedTypes
 import { exchangeType, isStreamName, resolveStreamType } from "./streamTypes.js";
 import { INDEX_TYPE } from "../parser.js";
 import { SQL_VALUE } from "../sqlUnion.js";
+import { WORD_TYPE } from "../wordUnion.js";
 
 /** Structured Rust type: `i32`, `String`, `Vec<i32>`, `Option<String>`, `Point`, `()`, `_` (unknown). */
 export interface Ty {
@@ -96,6 +97,8 @@ export const EXCEL_BOOK = ty("crate::RustTsWorkbook"), EXCEL_SHEET = ty("crate::
   EXCEL_COLUMN = ty("crate::RustTsColumn"), EXCEL_CELL = ty("crate::RustTsCell"), CELL_VALUE = ty("crate::RustTsCellValue"), EXCEL_TABLE = ty("crate::RustTsTable");
 /** The handles on a browser of puppeteer and on one of its pages (puppeteer.ts). */
 export const BROWSER = ty("crate::RustTsBrowser"), BROWSER_PAGE = ty("crate::RustTsPage");
+/** An object of docx, or its options (word.ts). */
+export const WORD = ty("crate::RustTsWord");
 const EXCEL_TYPES: Record<string, Ty> = { "xl:book": EXCEL_BOOK, "xl:sheet": EXCEL_SHEET, "xl:row": EXCEL_ROW, "xl:column": EXCEL_COLUMN, "xl:cell": EXCEL_CELL, "xl:value": CELL_VALUE, "xl:table": EXCEL_TABLE };
 /** Record<string, T>: the name of the runtime type (records.ts). */
 export const RECORD = "crate::RustTsRecord";
@@ -212,6 +215,7 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "hb:safe") return SAFE_TEXT;
   if (name === "csv:result") return { ...CSV_RESULT, args: args.length === 1 ? [resolveType(args[0]!, userTypes)] : [UNKNOWN] };
   if (name === "csv:error" || name === "csv:meta") return name === "csv:error" ? CSV_ERROR : CSV_META;
+  if (name === WORD_TYPE) return WORD;
   if (name === "pup:browser" || name === "pup:page") return name === "pup:page" ? BROWSER_PAGE : BROWSER;
   if (Object.hasOwn(EXCEL_TYPES, name)) return EXCEL_TYPES[name]!;
   if (name === "bigint" && !args.length) return BIGINT;

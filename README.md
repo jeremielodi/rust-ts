@@ -120,6 +120,7 @@ Le fichier généré ne contient que la traduction de ton programme. Le code de 
 | `rust_ts/csv.rs` | `papaparse` |
 | `rust_ts/excel.rs` | `exceljs` |
 | `rust_ts/browser.rs` | `puppeteer` |
+| `rust_ts/word.rs` | `docx` |
 | `rust_ts/ws.rs` | `ws` (`WebSocketServer` attaché au serveur Express) |
 
 Le programme déclare seulement les modules qu'il utilise, puis importe les noms dont il a besoin :
@@ -2241,6 +2242,48 @@ res.send(Buffer.from(pdf));
 ```
 
 Avec Express 4 sous Node.js, `res.send(pdf)` sans `Buffer.from` enverrait du JSON.
+
+### Fichiers Word avec docx
+
+[salesReport.ts](examples/salesReport.ts) écrit un rapport Word, avec l'API du package `docx` :
+
+```ts
+import { writeFileSync } from "node:fs";
+import { Document, HeadingLevel, Packer, Paragraph, Table, TableCell, TableRow, TextRun } from "docx";
+
+const doc = new Document({
+  sections: [{
+    children: [
+      new Paragraph({ text: "Ventes", heading: HeadingLevel.HEADING_1 }),
+      new Paragraph({ children: [new TextRun({ text: "Total : ", bold: true }), new TextRun("26,50")] }),
+      new Table({
+        rows: ventes.map(v => new TableRow({
+          children: [v.produit, `${v.quantite}`].map(t => new TableCell({ children: [new Paragraph(t)] })),
+        })),
+      }),
+    ],
+  }],
+});
+writeFileSync("ventes.docx", await Packer.toBuffer(doc));
+```
+
+Le contenu du fichier est celui que `docx` écrit avec Node.js, à la date et au nom interne des liens près. Word n'a pas besoin d'être installé.
+
+- Les classes : `Document`, `Paragraph`, `TextRun`, `Table`, `TableRow`, `TableCell`, `Header`, `Footer`, `ImageRun`, `ExternalHyperlink`, `InternalHyperlink`, `Bookmark`, `FootnoteReferenceRun`, `EndnoteReferenceRun`, `TableOfContents`, `StyleLevel`, `PageBreak`, `ColumnBreak`, `Tab`, `CarriageReturn`, `NoBreakHyphen` et `SoftHyphen`.
+- Les options : la mise en forme des textes et des paragraphes, les styles, les listes numérotées, les bordures, les cellules fusionnées, les sections, les marges, l'orientation, les colonnes, les numéros de page et les notes.
+- Une option inconnue, ou d'un mauvais type, est refusée à la compilation. Une valeur fausse, comme la couleur `"red"`, donne la même erreur que `docx`, mais au moment de `Packer.toBuffer` et non à celui de `new`.
+- Donne leur type aux options que tu passes à une fonction : `const gras: IRunOptions = { bold: true };`. Une liste qui mélange des objets s'écrit `let blocs: (Paragraph | Table)[] = [];`.
+- Un objet de `docx` ne se lit pas et ne se modifie pas : donne-lui tout à sa création.
+- `Packer.toBuffer` et `Packer.toBase64String` sont acceptés. Les commentaires, le suivi des modifications par texte, les équations, les graphiques, les thèmes et les polices incluses sont refusés avec un message.
+- Word calcule les numéros de page de la table des matières quand il met les champs à jour : ajoute `features: { updateFields: true }`.
+
+Dans une route Express :
+
+```ts
+res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+res.setHeader("Content-Disposition", 'attachment; filename="ventes.docx"');
+res.send(await Packer.toBuffer(doc));
+```
 
 ## Analyse TypeScript avec Oxc
 
