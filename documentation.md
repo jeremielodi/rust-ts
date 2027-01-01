@@ -2799,6 +2799,7 @@ curl http://localhost:3000/users/1
 | Routers, controllers | mounted routers, instance and static methods, several files | [shop](examples/http/shop) |
 | Request | `params`, `query`, `body`, `headers`, `get`, `path`, `url`, `method`, typed extra fields | [request.ts](examples/http/request.ts) |
 | Response | `status`, `json`, `send`, `set`, `setHeader`, `end`, `sendFile`, `headersSent` | [headers.ts](examples/http/headers.ts) |
+| Statuses alone | `sendStatus` | [statuses.ts](examples/http/statuses.ts) |
 | Redirections | `redirect`, `location`, in routes and middleware | [redirects.ts](examples/http/redirects.ts) |
 | Cookies | `cookie` with its options, `clearCookie`, `append` for a repeated header | [cookies.ts](examples/http/cookies.ts) |
 | Files to save | `type`, `attachment`, `download` with a name and options | [downloads.ts](examples/http/downloads.ts) |
@@ -2818,7 +2819,7 @@ Differences from Express to know before a migration:
 - `res.json` and `res.send` do not compute an `ETag`.
 - An index out of range, an unset `x!` and the error of a function kept in a field, an array or a `Map` give the 500 page without running the error handler.
 - The error handler of a middleware cannot read shared variables. That of a route in an imported file only uses its parameters and global objects.
-- `res.sendStatus`, the callback of `res.download` and `req.ip` are not supported. Other npm middleware cannot be compiled.
+- `res.render`, `res.format`, `res.jsonp`, the callback of `res.download` and `req.ip` are not supported. Other npm middleware cannot be compiled.
 
 ## 14. PostgreSQL, WebSockets and Socket.IO
 

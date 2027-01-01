@@ -1461,7 +1461,8 @@ async fn get_document_pdf() -> ExpressResponse {
 - Une valeur d’en-tête qui contient un caractère hors Latin-1 ou de contrôle donne une erreur 500, comme Node.js (`ERR_INVALID_CHAR`). Un en-tête posé après le corps est ignoré et signalé sur la sortie d’erreur (`ERR_HTTP_HEADERS_SENT`), et la première réponse part.
 - `encodeURIComponent(texte)` et `encodeURI(texte)` encodent comme JavaScript. `decodeURIComponent(texte)` et `decodeURI(texte)` décodent ; un texte incorrect donne `URIError: URI malformed`, qu'un `try` attrape.
 - Différences connues : à une requête `HEAD` sur une route qui répond par `res.end(...)`, ou qui reçoit un 304, Node.js n’envoie pas de `Content-Length`, le serveur natif l’envoie. Express ajoute aux réponses de `res.json` et `res.send` un `ETag` calculé sur le corps (et répond 304 quand il n’a pas changé) : le serveur natif ne le fait pas encore.
-- `res.sendStatus` n'est pas encore pris en charge.
+- `res.sendStatus(404)` répond avec le statut et son nom en texte (`Not Found`), ou le nombre pour un statut sans nom. Une réponse 204, 205 ou 304 n'a pas de corps. Voir [statuses.ts](examples/http/statuses.ts).
+- `res.render`, `res.format` et `res.jsonp` ne sont pas encore pris en charge.
 
 Voir [headers.ts](examples/http/headers.ts), comparé à Node.js par `tests/headers.test.ts`.
 
