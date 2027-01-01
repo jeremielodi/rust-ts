@@ -162,6 +162,8 @@ const price: double = 19.99;
 console.log(price * (total as double));
 ```
 
+The same holds for an assignment, an argument and a return value: with a double `sum`, `sum += total` is refused, and the message gives the conversion, `total as double`. `Math.floor(x) + 1` is an int where an int is expected.
+
 Generated Rust:
 
 ```rust

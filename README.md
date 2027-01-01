@@ -2503,7 +2503,8 @@ let dearest = prices.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 let rounded: i32 = crate::rust_ts_math_round(19.6) as i32;
 ```
 
-- `Math.floor`, `ceil`, `round` et `trunc` gardent le type de leur argument : un `double` donne un `double`, si bien que `Math.round(x * 100) / 100` reste exact. Le résultat devient un `int` là où un `int` est attendu : variable typée, paramètre, champ ou valeur de retour.
+- `Math.floor`, `ceil`, `round` et `trunc` gardent le type de leur argument : un `double` donne un `double`, si bien que `Math.round(x * 100) / 100` reste exact. Le résultat devient un `int` là où un `int` est attendu : variable typée, paramètre, champ ou valeur de retour. C'est vrai aussi dans une somme : `const de: int = Math.floor(Math.random() * 6) + 1`.
+- Un `int` et un `double` ne se mélangent pas : `total += n`, `total = n` ou `ajoute(n)` est refusé quand `total` est un `double` et `n` un `int`. Le message donne la conversion à écrire : `n as double`.
 - Une division d'entiers dans un arrondi est une vraie division, comme en JavaScript : `Math.ceil(total / limit)` divise en `f64`, puis redonne un entier.
 - `Math.round` arrondit les moitiés vers le haut, comme JavaScript (`-2.5` donne `-2`), alors que `f64::round` les éloigne de zéro.
 - `Math.max(a, b, 0)` devient `a.max(b).max(0)`. Avec un tableau, `Math.max(...prices)` part de `-Infinity` pour les `double`, comme JavaScript. Un tableau d'`int` vide arrête le programme avec le message « Math.max of an empty array », car un entier ne peut pas valoir l'infini.

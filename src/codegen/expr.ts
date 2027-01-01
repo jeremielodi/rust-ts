@@ -140,6 +140,7 @@ import { emitExitCode, isExitCode } from "./processExit.js";
 import { emitStep, isStep, namedField, presentAnd, stepType } from "./valueForms.js";
 import { emitStructuredClone, structuredCloneSig } from "./structuredClones.js";
 import { emitUrlCall, emitUrlNew, refuseUrlPrint, urlNewType, urlStaticSig } from "./urls.js";
+import { countsRounded, refuseNumberMix } from "./numberMix.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -669,6 +670,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   if (expected) checkFixed(e, expected, ctx);
   const lent = e.kind === "CallExpr" && ctx.readInPlace.has(e) && !!borrowOf(e, ctx);
   const code = lent ? borrowedCallCode(e, emitExpr(e, ctx, expected), ctx, true) : emitExpr(e, ctx, expected);
+  refuseNumberMix(e, expected, ctx);
   const actual = inferType(e, ctx);
   if (actual === DATA_VIEW) fail("a DataView is a local borrow and cannot be copied or returned", e.pos);
   if (widens(actual, expected)) return wrap(e, ctx, ATOM) + ".to_vec()";
@@ -1163,6 +1165,7 @@ function emitBinaryCode(e: Expr & { kind: "BinaryExpr" }, ctx: Ctx, expected?: T
   const rt = inferType(e.right, ctx);
   const big = emitBigIntBinary(e, lt, rt, ctx);
   if (big) return big;
+  if (countsRounded(e, expected, ctx)) return `${wrap(e.left, ctx, p, expected)} ${e.op} ${wrap(e.right, ctx, p + 1, expected)}`;
   if (e.op === "**") fail("`**` applies to two bigint values", e.pos, "use Math.pow(x, y) for numbers");
   if (shifts.has(op) || ["&", "|", "^"].includes(op)) {
     if (!isInt(lt) || !isInt(rt)) fail(op + " requires integer operands", e.pos);
@@ -2836,6 +2839,7 @@ function emitAssignment(e: AssignExpr, ctx: Ctx): string {
       : isStringy(v, ctx) && v.kind !== "BinaryExpr" ? wrap(v, ctx, ATOM) : emitExpr(v, ctx, STRING);
     return appendFormat(t, target, v, code, ctx) ?? `${target}.push_str(&${code})`;
   }
+  if (e.op !== "=") refuseNumberMix(e.value, targetTy, ctx, e.op, t);
   const slot = t.kind === "Identifier" && ctx.lookup(t.name)?.generatorSlot;
   if (slot && e.op === "=") return slot + " = Some(" + emitOwned(e.value, ctx, targetTy) + ")";
   return `${target} ${e.op} ${emitOwned(e.value, ctx, isKnown(targetTy) ? targetTy : undefined)}`;
