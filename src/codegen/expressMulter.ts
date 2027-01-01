@@ -363,10 +363,13 @@ export function lowerUploadReads(body: Block, req: string | undefined, fresh: (b
   const castHint = strategy === "array" ? "req.files as Express.Multer.File[] | undefined"
     : "req.files as { [fieldname: string]: Express.Multer.File[] } | undefined";
   const maps: string[] = [];
+  // if (!req.file) { ...; return; } res.json({ size: req.file.size });
+  // The middleware fills its variable: the handler reads a constant, which the test narrows.
+  const several = strategy === "single" && reads.length > 1 ? fresh("file") : undefined;
   for (const { e, cast } of reads) {
     if (e.property === "file") {
       if (strategy !== "single") fail(`upload.${strategy}(...) sets req.files: req.file stays undefined`, e.pos, castHint);
-      replace(e, id(e.pos));
+      replace(e, several ? { kind: "Identifier", name: several, pos: e.pos } : id(e.pos));
       continue;
     }
     if (strategy === "single") fail("upload.single(...) sets req.file: req.files stays undefined", e.pos, "const file = req.file;");
@@ -380,6 +383,7 @@ export function lowerUploadReads(body: Block, req: string | undefined, fresh: (b
     replace(cast, id(cast.pos));
   }
   for (const name of maps) lowerFieldReads(body, name);
+  if (several) body.body.unshift({ kind: "LetDecl", name: several, type: undefined, mutable: false, pos: body.pos, init: id(body.pos) });
   return true;
 }
 
