@@ -12,6 +12,7 @@ import { DOTENV_AT_START, isDotenvImport, lowerDotenv } from "./codegen/dotenv.j
 import { lowerHandlebars } from "./codegen/handlebars.js";
 import { lowerCsv } from "./codegen/csv.js";
 import { lowerExcel } from "./codegen/excel.js";
+import { PUPPETEER_PACKAGES, lowerPuppeteer } from "./codegen/puppeteer.js";
 import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./codegen/moduleConstants.js";
 import { STRING } from "./codegen/types.js";
 import { authPackages, lowerAuth } from "./codegen/auth.js";
@@ -300,6 +301,7 @@ export function compileModules(source: string, file: string, program: Program, e
       builtin.add("handlebars");
       builtin.add("papaparse");
       builtin.add("exceljs");
+      for (const name of PUPPETEER_PACKAGES) builtin.add(name);
       builtin.add("os");
       builtin.add("node:os");
       builtin.add("url");
@@ -367,6 +369,10 @@ export function compileModules(source: string, file: string, program: Program, e
         }
         if (imp.source === "exceljs") {
           lowerExcel(unit.program, imp, unit.ctx);
+          continue;
+        }
+        if (PUPPETEER_PACKAGES.includes(imp.source)) {
+          lowerPuppeteer(unit.program, imp, unit.ctx);
           continue;
         }
         if (authPackages.has(imp.source)) {

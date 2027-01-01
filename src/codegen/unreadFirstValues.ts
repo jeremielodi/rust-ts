@@ -9,6 +9,7 @@
 // assignment, which rustc checks. Another first value (a call, a list) stays where it is, and so does
 // a literal replaced in a `try`: the warning is turned off for this declaration.
 import type { Expr, LetDecl, Stmt } from "../ast.js";
+import { lastTest } from "../doWhile.js";
 import { switchCovers, type Ctx } from "./context.js";
 import { isCopy, isString, type Ty } from "./types.js";
 
@@ -38,16 +39,18 @@ export function firstValue(s: LetDecl, ctx: Ctx): { deferred: (t: Ty) => boolean
   // Another variable of that name.
   if (some(after, n => (n.kind === "LetDecl" || n.kind === "ForOfStmt") && n.name === s.name || n.kind === "ArrowExpr" && (n.params as { name: string }[]).some(p => p.name === s.name))) return undefined;
   let simple = !some(after, n => n.kind === "ArrowExpr" && names(n)), replaced = false, firsts = 0;
+  // A turn of a do...while assigns it again; a `break` or a `continue` leaves the body before it is assigned.
+  let again = false, skipped = false;
 
   const expr = (e: Expr | undefined, state: State): State => e && state !== "replaced" && names(e) ? "read" : state;
-  const list = (stmts: Stmt[], state: State, loop: boolean): State => {
+  const list = (stmts: Stmt[], state: State, loop: boolean | "once"): State => {
     for (const x of stmts) {
       if (state === "read" || state === "left") return state;
       state = stmt(x, state, loop);
     }
     return state;
   };
-  const stmt = (x: Stmt, state: State, loop: boolean): State => {
+  const stmt = (x: Stmt, state: State, loop: boolean | "once"): State => {
     const reads = (part: unknown): boolean => state !== "replaced" && names(part);
     switch (x.kind) {
       case "ExprStmt": {
@@ -56,7 +59,8 @@ export function firstValue(s: LetDecl, ctx: Ctx): { deferred: (t: Ty) => boolean
         if (reads(e.value)) return "read";
         if (state === "first") firsts++;
         // Each turn of a loop assigns it again.
-        if (loop) simple = false;
+        if (loop === "once") again = true;
+        else if (loop) simple = false;
         replaced = true;
         return "replaced";
       }
@@ -64,7 +68,7 @@ export function firstValue(s: LetDecl, ctx: Ctx): { deferred: (t: Ty) => boolean
       case "Block": return x.contracts?.length ? reads(x) ? "read" : state : list(x.body, state, loop);
       case "ReturnStmt": return expr(x.value, state) === "read" ? "read" : "left";
       case "ThrowStmt": return expr(x.message, state) === "read" ? "read" : "left";
-      case "LoopControl": return "left";
+      case "LoopControl": if (state !== "replaced") skipped = true; return "left";
       case "IfStmt": {
         const tested = expr(x.test, state);
         return tested === "read" ? tested : join([stmt(x.then, state, loop), x.else ? stmt(x.else, state, loop) : state]);
@@ -82,6 +86,13 @@ export function firstValue(s: LetDecl, ctx: Ctx): { deferred: (t: Ty) => boolean
       }
       case "LoopStmt": case "ForOfStmt": {
         if (!reads(x)) return state;
+        // do { got = next(); } while (got !== undefined): the body runs before the test.
+        if (s.unset && !loop && x.kind === "LoopStmt" && lastTest(x)) {
+          skipped = false;
+          const left = stmt(x.body, state, "once");
+          if (left === "replaced" && !skipped) return left;
+          return left === "read" || names(x.update) ? "read" : "mixed";
+        }
         // The body may not run, and runs again with what it left.
         if (x.kind === "LoopStmt" ? names(x.init) || names(x.test) || names(x.update) : names(x.iterable)) return "read";
         return stmt(x.body, state, true) === "read" ? "read" : "mixed";
@@ -93,5 +104,6 @@ export function firstValue(s: LetDecl, ctx: Ctx): { deferred: (t: Ty) => boolean
   let assigned = 0;
   some(after, n => { if (n.kind === "AssignExpr" && names(n.target)) assigned++; return false; });
   const literal = init.kind === "Literal" || (init.kind === "UnaryExpr" && init.operand.kind === "Literal");
-  return { deferred: t => simple && literal && (isCopy(t) || isString(t)), mutable: assigned > firsts };
+  // let found: string | undefined;
+  return { deferred: t => simple && (s.unset || literal && (isCopy(t) || isString(t))), mutable: again || assigned > firsts };
 }

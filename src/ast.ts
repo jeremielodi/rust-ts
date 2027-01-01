@@ -526,6 +526,8 @@ export interface LetDecl extends Commented {
   /** Temporary for an object rest on a possible Express request body. */
   restBody?: boolean;
   using?: boolean;
+  /** `let x: T | undefined;`: the value undefined is not written. */
+  unset?: boolean;
   kind: "LetDecl";
   /** Empty when `pattern` is set. */
   name: string;

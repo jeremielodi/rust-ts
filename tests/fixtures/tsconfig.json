@@ -1,0 +1,6 @@
+{
+  // Editor-only configuration, as in examples/: VS Code knows int, double and the other
+  // types of rust-ts in the programs of the tests.
+  "extends": "../../examples/tsconfig.json",
+  "include": ["**/*.ts", "../../prelude/rust-ts.d.ts", "../../prelude/exceljs.d.ts"]
+}

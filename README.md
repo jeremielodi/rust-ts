@@ -119,6 +119,7 @@ Le fichier généré ne contient que la traduction de ton programme. Le code de 
 | `rust_ts/template.rs` | `handlebars` |
 | `rust_ts/csv.rs` | `papaparse` |
 | `rust_ts/excel.rs` | `exceljs` |
+| `rust_ts/browser.rs` | `puppeteer` |
 | `rust_ts/ws.rs` | `ws` (`WebSocketServer` attaché au serveur Express) |
 
 Le programme déclare seulement les modules qu'il utilise, puis importe les noms dont il a besoin :
@@ -2192,6 +2193,54 @@ summary.addPivotTable({
 Le programme complet est dans [examples/excelPivots.ts](examples/excelPivots.ts).
 
 Le texte d'une date (`cell.text`) est au format ISO, où Node.js écrit la date longue de JavaScript. Une formule partagée par plusieurs cellules est lue en entier dans chacune.
+
+### Fichiers PDF avec puppeteer
+
+[invoicePdf.ts](examples/invoicePdf.ts) fait une facture PDF à partir d'un modèle HTML, avec l'API du package `puppeteer` :
+
+```ts
+import puppeteer from "puppeteer";
+
+const browser = await puppeteer.launch({ headless: true });
+try {
+  const page = await browser.newPage();
+  await page.setContent(html, { waitUntil: "load" });
+  await page.pdf({
+    path: "facture.pdf",
+    format: "A4",
+    printBackground: true,
+    margin: { top: "20mm", bottom: "20mm", left: "15mm", right: "15mm" },
+  });
+} finally {
+  await browser.close();
+}
+```
+
+rust-ts utilise le navigateur installé sur la machine et ne télécharge rien. Il cherche dans cet ordre :
+
+1. l'option `executablePath` de `launch` ;
+2. la variable d'environnement `PUPPETEER_EXECUTABLE_PATH` ;
+3. Chrome, Edge ou Chromium, à leur emplacement habituel.
+
+Sur le même navigateur, le PDF est identique à celui de Node.js, aux dates et à quelques numéros internes de Chrome près.
+
+- `page.pdf` prend les options de puppeteer : `path`, `format` ou `width` et `height`, `landscape`, `margin`, `scale`, `pageRanges`, `printBackground`, `displayHeaderFooter`, `headerTemplate`, `footerTemplate`, `preferCSSPageSize`, `omitBackground`, `tagged`, `outline`, `waitForFonts` et `timeout`. Il renvoie aussi les octets du fichier.
+- Une page a aussi `goto`, `screenshot`, `setViewport`, `emulateMediaType`, `title`, `content`, `url`, `close`, `isClosed`, `setDefaultTimeout` et `setDefaultNavigationTimeout`. `goto` ne renvoie pas la réponse HTTP.
+- `page.evaluate` est refusé : sa fonction est du JavaScript exécuté dans la page. Mets les valeurs dans le HTML, ou ajoute un `<script>` au modèle.
+- Chaque appel s'attend avec `await`. Dans un serveur, les autres requêtes continuent pendant ce temps.
+- Démarrer un navigateur est l'étape la plus lente. Un serveur gagne à en garder un ouvert, par exemple dans un champ de classe, et à ouvrir une page par PDF.
+- Le navigateur s'arrête avec le programme, même sans `browser.close()` et même si le programme est tué. Dans ce dernier cas, son dossier temporaire reste sur le disque.
+- Dans un conteneur Docker, Chrome demande souvent `args: ["--no-sandbox"]`. Ne le fais que pour du HTML de confiance.
+
+Dans une route Express, envoie un `Buffer` :
+
+```ts
+const pdf = await page.pdf({ format: "A4" });
+res.setHeader("Content-Type", "application/pdf");
+res.send(Buffer.from(pdf));
+```
+
+Avec Express 4 sous Node.js, `res.send(pdf)` sans `Buffer.from` enverrait du JSON.
 
 ## Analyse TypeScript avec Oxc
 

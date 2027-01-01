@@ -94,6 +94,8 @@ export const CSV_RESULT = ty("crate::RustTsCsvResult"), CSV_ERROR = ty("crate::R
 /** The handles on a workbook of exceljs, and the value of a cell (excel.ts). */
 export const EXCEL_BOOK = ty("crate::RustTsWorkbook"), EXCEL_SHEET = ty("crate::RustTsWorksheet"), EXCEL_ROW = ty("crate::RustTsRow"),
   EXCEL_COLUMN = ty("crate::RustTsColumn"), EXCEL_CELL = ty("crate::RustTsCell"), CELL_VALUE = ty("crate::RustTsCellValue"), EXCEL_TABLE = ty("crate::RustTsTable");
+/** The handles on a browser of puppeteer and on one of its pages (puppeteer.ts). */
+export const BROWSER = ty("crate::RustTsBrowser"), BROWSER_PAGE = ty("crate::RustTsPage");
 const EXCEL_TYPES: Record<string, Ty> = { "xl:book": EXCEL_BOOK, "xl:sheet": EXCEL_SHEET, "xl:row": EXCEL_ROW, "xl:column": EXCEL_COLUMN, "xl:cell": EXCEL_CELL, "xl:value": CELL_VALUE, "xl:table": EXCEL_TABLE };
 /** Record<string, T>: the name of the runtime type (records.ts). */
 export const RECORD = "crate::RustTsRecord";
@@ -210,6 +212,7 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "hb:safe") return SAFE_TEXT;
   if (name === "csv:result") return { ...CSV_RESULT, args: args.length === 1 ? [resolveType(args[0]!, userTypes)] : [UNKNOWN] };
   if (name === "csv:error" || name === "csv:meta") return name === "csv:error" ? CSV_ERROR : CSV_META;
+  if (name === "pup:browser" || name === "pup:page") return name === "pup:page" ? BROWSER_PAGE : BROWSER;
   if (Object.hasOwn(EXCEL_TYPES, name)) return EXCEL_TYPES[name]!;
   if (name === "bigint" && !args.length) return BIGINT;
   if (name === "RegExp" && !userTypes.has(name)) {

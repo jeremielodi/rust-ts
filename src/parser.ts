@@ -1,4 +1,5 @@
 // Oxc owns TypeScript syntax. Lower only the subset with defined rust-ts semantics.
+import { awaitedChain } from "./awaitedChains.js";
 import { parseSync, rawTransferSupported, type Comment as OxcComment } from "oxc-parser";
 import { dirname, resolve } from "node:path";
 import type * as O from "oxc-parser";
@@ -449,7 +450,7 @@ class Lowering {
         const bindings = s.specifiers.map(b => {
           // import express from "express", import routes from "./routes": a default export.
           if (b.type === "ImportDefaultSpecifier" && (s.importKind !== "type" || s.source.value === "exceljs") &&
-              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv", "crypto", "node:crypto", "os", "node:os", "fs", "node:fs", "bcrypt", "jsonwebtoken", "handlebars", "papaparse", "exceljs"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
+              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv", "crypto", "node:crypto", "os", "node:os", "fs", "node:fs", "bcrypt", "jsonwebtoken", "handlebars", "papaparse", "exceljs", "puppeteer", "puppeteer-core"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
@@ -611,6 +612,10 @@ class Lowering {
     const decl: LetDecl = { kind: "LetDecl", name: v.id.type === "Identifier" ? v.id.name : "", pattern, type: annotation(v.id.typeAnnotation),
       mutable: !resource && s.kind !== "const", ...(resource && { using: true }),
       init: v.init ? this.expr(v.init) : undefined, pos: s.start };
+    // let browser: Browser | undefined; starts at undefined. A first value that nothing reads is dropped (codegen/unreadFirstValues.ts).
+    const written = v.id.typeAnnotation?.typeAnnotation;
+    if (!v.init && !loop && !pattern && decl.mutable && written?.type === "TSUnionType" && written.types.some(t => t.type === "TSUndefinedKeyword"))
+      Object.assign(decl, { init: { kind: "Identifier", name: "None", pos: s.start }, unset: true });
     if (v.init && s.kind === "const") this.initializers.set(v.init.start, decl);
     return decl;
   }
@@ -702,6 +707,9 @@ class Lowering {
         if (s.expression.type === "YieldExpression") return yieldStatement(s.expression, e => this.expr(e));
         // if (test) x = yield v: two statements (sentValues.ts).
         if (splitYield(s).length > 1) return this.block({ type: "BlockStatement", body: [s], start: s.start, end: s.end } as unknown as O.FunctionBody);
+        // await browser?.close(); (awaitedChains.ts).
+        const chained = awaitedChain(s.expression, e => this.expr(e));
+        if (chained) return chained;
         const exit = exitStatement(s.expression, e => this.expr(e));
         if (exit) return exit;
         return { kind: "ExprStmt", expr: lowerDiscarded(s.expression, e => this.expr(e)), pos };

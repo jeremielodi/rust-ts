@@ -74,6 +74,7 @@ import { namedField, presentAnd } from "./valueForms.js";
 import { placeOfConstant } from "./constantPlaces.js";
 import { lowerParamsLoop, lowerUrlNew, lowerUrlWrite, refuseNullTest, urlConstructor, urlNewType } from "./urls.js";
 import { lowerCell, lowerExcelLoop, lowerExcelWrite, narrowCells, resolveExcelRead } from "./excel.js";
+import { resolveBrowserRead } from "./puppeteer.js";
 import { changedThis } from "./constructorCalls.js";
 
 
@@ -499,7 +500,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "MemberExpr":
-          if (resolveExcelRead(e, ctx) || resolveGetter(e, ctx, inferType)) { visit(e, mode); break; }
+          if (resolveExcelRead(e, ctx) || resolveBrowserRead(e, ctx) || resolveGetter(e, ctx, inferType)) { visit(e, mode); break; }
           assertRecordValue(e, ctx);
           if (mode === "mut") refuseSharedChange(e, ctx);
           readsBorrow(e.object, e, ctx);
