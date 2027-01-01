@@ -70,6 +70,7 @@ import { filesFail } from "./files.js";
 import { assertRecordValue, checkDefaulted, isDefaulted, lowerRecordUpdate } from "./recordValues.js";
 import { checkGetterUse, resolveGetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
+import { placeOfConstant } from "./constantPlaces.js";
 
 
 /** An arrow function kept in a variable, as the owner of the errors of its body. */
@@ -164,7 +165,10 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     const bindings = new Map<object, { name: string; decl: object; param?: ParamInfo; depth: number }>();
     let depth = 0;
     // The order of reads, changes and copies (staleCopies.ts).
-    const flow = new CopyFlow(ctx, sig, name => bindings.get(ctx.lookup(name)!));
+    const flow = new CopyFlow(ctx, sig, name => {
+      const v = ctx.lookup(name)!, b = bindings.get(v);
+      return b ? placeOfConstant(b.decl) ?? b : v && placeOfConstant(v);
+    });
     let quiet = false;
     // Resolve names forwards, then walk uses backwards. Exclusive branches
     // share their continuation but do not consume one another's values.
@@ -784,8 +788,11 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
               arrowArm = armDepth;
               predicate = !given && isPredicate(method, list) ? callbackDepth : 0;
               if (predicate && a.body.kind !== "Block") a.body = testedValue(a.body, ctx);
-              if (a.body.kind === "Block") stmt(a.body);
-              else visit(a.body, "owned");
+              flow.callback(a, () => {
+                if (a.body.kind === "Block") return void stmt(a.body);
+                visit(a.body, "owned");
+                if (method === "map") flow.arrowResult(a.body);
+              });
               predicate = outside;
               arrowArm = outerArm;
               armDepth--;
@@ -1030,7 +1037,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           // A throw caught here goes on in the catch block.
           if (!armDepth && s.kind === "ReturnStmt" && s.value) flow.result(s.value);
-          else if (closures.length && s.kind === "ReturnStmt" && s.value) flow.arrowResult(s.value);
+          else if (armDepth && s.kind === "ReturnStmt" && s.value) flow.arrowResult(s.value);
           if (!armDepth && !(s.kind === "ThrowStmt" && ctx.errors.byNode.get(s)?.target === "try")) {
             // A return runs the finally blocks around it first.
             const pending = tries.filter(t => t.finally && t.depth === callbackDepth).map(t => t.entry);

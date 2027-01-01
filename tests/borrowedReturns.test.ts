@@ -46,18 +46,25 @@ it.skipIf(!hasRustc())("keeps independent fields alive across different scopes",
   expect(result).toMatchObject({ code: 0, stdout: "l twice fixed\n" });
 });
 
-it.skipIf(!hasRustc())("owns array fields when the source is changed", () => {
-  const result = compileAndRun(`
+const changedSource = (items: string) => `
     interface Batch { items: int[]; }
-    function batch(items: int[]): Batch { return { items }; }
+    function batch(items: int[]): Batch { return { items${items} }; }
     function main() {
       let xs: int[] = [2, 3];
       const a = batch(xs);
       xs.push(4);
       console.log(a.items.length, xs.length);
-    }`);
+    }`;
+
+it.skipIf(!hasRustc())("owns array fields when the source is changed", () => {
+  const result = compileAndRun(changedSource(": [...items]"));
   expect(result.rust).toContain("items: Vec<i32>");
   expect(result).toMatchObject({ code: 0, warnings: "", stdout: "2 3\n" });
+});
+
+// Node.js prints 3 3: the field and the variable are one list.
+it("refuses a change that an array field would not show", () => {
+  expect(() => rust(changedSource(""))).toThrow("this changes a value that `xs` and `a` share, and `a` would keep the old one");
 });
 
 it("keeps temporary arrays owned", () => {

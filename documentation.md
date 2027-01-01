@@ -3947,6 +3947,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 |---|---|---|
 | `number` | 64-bit float | 32-bit integer; `double` for floats |
 | `b = a` on an object | shares the object | copies the value |
+| A change of an object held in two places (`let l = [...PLANS]; l[0].price = 12;`) | both show it | compile error when the other place, or a module constant, would keep the old object: copy it on purpose with `{ ...p }` or `structuredClone`. See [constantCopies.ts](examples/constantCopies.ts) |
 | `xs[i]` out of range | `undefined` | stops the program |
 | Object keys of a `Map` | by identity | by `equals` |
 | `parseInt(text)` | number or NaN | `Result`; use `Number.parseInt` for the JavaScript behavior |

@@ -28,6 +28,7 @@ import { isLiteralArithmetic } from "./numbers.js";
 import { regexConstant } from "./regex.js";
 import { readAtCompileTime } from "./constantText.js";
 import { callsConst, isConstInit } from "./constFunctions.js";
+import { constantPlace, namesConstant, type ConstantKey } from "./constantPlaces.js";
 
 export interface ModuleConstant {
   /** Its name in the source of this module (the local name of an import). */
@@ -44,6 +45,8 @@ export interface ModuleConstant {
   computed?: boolean;
   /** The comments of its declaration, on the static. */
   comments?: Comment[];
+  /** The same constant in every module, for the analysis of the copies (staleCopies.ts). */
+  place?: ConstantKey;
   /** The static of a variable that the route handlers share (express.ts emits it). */
   shared?: boolean;
 }
@@ -193,7 +196,7 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
       (isNumeric(t) && isLiteralArithmetic(decl.init)) || ((isCopy(t) || isString(t)) && !t.size && isConstInit(decl.init, t, ctx));
     const computed = !literal && isConstInit(decl.init, t, ctx);
     const staticName = staticNameOf(decl, taken, literal);
-    constants.set(decl.name, { name: decl.name, path: staticName, staticName, ty: t, decl, ...(literal && { literal }), ...(computed && { computed }) });
+    constants.set(decl.name, { name: decl.name, path: staticName, staticName, ty: t, decl, place: constantPlace(decl), ...(literal && { literal }), ...(computed && { computed }) });
     // The importers call the methods of its class.
     if (decl.exported) {
       const cls = program.body.find((s): s is ClassDecl => s.kind === "ClassDecl" && s.name === t.name);
@@ -233,7 +236,9 @@ function alias(c: ModuleConstant, ctx?: Ctx): string {
 }
 
 function declareAlias(c: ModuleConstant, ctx: Ctx): void {
-  ctx.declare(c.name, { rustName: rustName(c.name), ty: c.ty, mutable: false, ...(!isCopy(c.ty) && { mode: "ref" as const }), ...(isBoxed(c.ty) && { boxRef: true }) });
+  const alias = { rustName: rustName(c.name), ty: c.ty, mutable: false, ...(!isCopy(c.ty) && { mode: "ref" as const }), ...(isBoxed(c.ty) && { boxRef: true }) };
+  if (c.place) namesConstant(alias, c.place);
+  ctx.declare(c.name, alias);
 }
 
 /**
