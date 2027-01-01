@@ -13,6 +13,7 @@ struct Parts {
     /// The number of its image in the book.
     background: Option<usize>,
     protection: Option<serde_json::Map<String, Value>>,
+    tables: Vec<Table>,
 }
 
 /// An image of the book.
@@ -238,6 +239,20 @@ fn parts_xml(out: &mut String, sheet: &Sheet, relations: &mut Vec<String>, book:
         let id = add("image", media_name(image, &book.media[image]));
         let _ = write!(out, "<picture{id}/>");
     }
+    if !parts.tables.is_empty() {
+        let _ = write!(out, "<tableParts count=\"{}\">", parts.tables.len());
+        for number in table_numbers(sheet, book) {
+            let id = add("table", format!("tables/table{number}.xml"));
+            let _ = write!(out, "<tablePart{id}/>");
+        }
+        out.push_str("</tableParts>");
+    }
+}
+
+/// The numbers of the tables of a sheet: no other table of the workbook has them.
+fn table_numbers(sheet: &Sheet, book: &Book) -> std::ops::Range<usize> {
+    let before: usize = book.sheets.iter().take_while(|s| s.id != sheet.id).map(|s| s.parts.tables.len()).sum();
+    before + 1..before + 1 + sheet.parts.tables.len()
 }
 
 fn media_name(number: usize, media: &Media) -> String {
@@ -322,7 +337,7 @@ fn note_shapes_xml(sheet: &Sheet) -> String {
 }
 
 /// The documents of the parts of a sheet, and their types.
-fn part_files(sheet: &Sheet, book: &Book, files: &mut Vec<(String, String)>, types: &mut String) {
+fn part_files(sheet: &Sheet, book: &Book, formats: &mut Formats, files: &mut Vec<(String, String)>, types: &mut String) {
     let id = sheet.id;
     let mut add = |name: String, content: &str, xml: String| {
         if !content.is_empty() {
@@ -338,6 +353,9 @@ fn part_files(sheet: &Sheet, book: &Book, files: &mut Vec<(String, String)>, typ
     if !sheet.parts.notes.is_empty() {
         add(format!("xl/comments{id}.xml"), "spreadsheetml.comments", comments_xml(sheet));
         add(format!("xl/drawings/vmlDrawing{id}.vml"), "", note_shapes_xml(sheet));
+    }
+    for (table, number) in sheet.parts.tables.iter().zip(table_numbers(sheet, book)) {
+        add(format!("xl/tables/table{number}.xml"), "spreadsheetml.table", table_xml(sheet, table, number, formats));
     }
 }
 
@@ -440,8 +458,11 @@ fn protection_rules(node: &Node) -> serde_json::Map<String, Value> {
 }
 
 /// The documents that a sheet names: its notes, its images and its background.
-fn read_parts(files: &mut Files, sheet: &mut Sheet, links: &HashMap<String, (String, String)>, media: &HashMap<String, usize>) {
+fn read_parts(files: &mut Files, sheet: &mut Sheet, links: &HashMap<String, (String, String)>, media: &HashMap<String, usize>, styles: &FileStyles) {
     let place = |kind: &str| links.values().find(|(k, _)| k == kind).map(|(_, place)| place.as_str());
+    let mut tables: Vec<&str> = links.values().filter(|(k, _)| k == "table").map(|(_, place)| place.as_str()).collect();
+    tables.sort_unstable();
+    sheet.parts.tables = tables.into_iter().filter_map(|p| read_table(&files.text(p)?, styles)).collect();
     sheet.parts.background = place("image").and_then(|p| media.get(p)).copied();
     if let Some(text) = place("comments").and_then(|p| files.text(p)) {
         let shapes = place("vmlDrawing").and_then(|p| files.text(p)).unwrap_or_default();

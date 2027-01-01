@@ -969,7 +969,7 @@ fn read_book(bytes: Vec<u8>) -> Result<Book, RustTsError> {
         };
         let links = files.relations(place);
         read_sheet(&text, &mut sheet, FileSheet { strings: &texts, styles: &styles, moved, shared: HashMap::new() }, &links)?;
-        read_parts(&mut files, &mut sheet, &links, &media);
+        read_parts(&mut files, &mut sheet, &links, &media, &styles);
         book.sheets.push(sheet);
     }
     if let Some(names) = root.child("definedNames") {

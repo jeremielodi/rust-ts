@@ -39,6 +39,8 @@ export function lowerRowLists(e: CallExpr, sheet: Expr): void {
     const pos = rows.pos, item: ArrowExpr = { kind: "ArrowExpr", params: [{ name: "values", pos }], body: data({ kind: "Identifier", name: "values", pos }), pos } as ArrowExpr;
     return { kind: "CallExpr", callee: { kind: "MemberExpr", object: rows, property: "map", pos }, args: [item], pos };
   };
+  const table = name === "addTable" && e.args[0]?.kind === "ObjectExpr" ? e.args[0].fields.find(f => f.name === "rows") : undefined;
+  if (table && table.value.kind !== "ArrayExpr" && !lowered.has(table.value)) lowered.add(table.value = list(table.value));
   if (name === "insertRows" && e.args[1] && e.args[1].kind !== "ArrayExpr" && !lowered.has(e.args[1])) lowered.add(e.args[1] = list(e.args[1]));
   if (name === "spliceRows" || name === "spliceColumns") e.args.forEach((a, i) => { if (a.kind === "SpreadExpr") lowered.add(e.args[i] = list(a.value)); });
 }
@@ -66,19 +68,7 @@ export function emitExcelMove(e: CallExpr, name: string, args: MoveArgs, ctx: Ct
     case "removeAllNames": takes(0, 0, "cell.removeAllNames()"); return `${args.receiver}.remove_all_names()`;
   }
   ctx.features.add("excelMoves");
-  /** The rows of spliceRows: each one, or a list of them. */
-  const rows = (list: Expr[], keys: boolean): string => {
-    const parts: string[] = [];
-    let run: string[] = [];
-    const end = (): void => { if (run.length) parts.push(`vec![${run.join(", ")}]`); run = []; };
-    for (const x of list) {
-      if (!lowered.has(x)) { run.push(args.row(x, keys)); continue; }
-      end();
-      parts.push(emitExpr(x, ctx));
-    }
-    end();
-    return parts.length === 0 ? "Vec::new()" : parts.length === 1 ? parts[0]! : `[${parts.join(", ")}].concat()`;
-  };
+  const rows = (list: Expr[], keys: boolean): string => rowsOf(list, keys, args, ctx);
   switch (name) {
     case ROW_CALL: return args.row(a!, true);
     case "insertRow":
@@ -86,8 +76,7 @@ export function emitExcelMove(e: CallExpr, name: string, args: MoveArgs, ctx: Ct
       return args.fallible(`insert_row(${line(a!, "the number of a row")}, ${args.row(b!, true)}, ${style(c)})`);
     case "insertRows": {
       takes(2, 3, "sheet.insertRows(2, lines.map(l => [l.name, l.price]))");
-      const list = b!.kind === "ArrayExpr" ? rows(b!.items.map(i => i.value.kind === "SpreadExpr" ? fail("give one list of rows", i.value.pos, "sheet.insertRows(2, rows)") : i.value), true) : emitExpr(b!, ctx);
-      return args.fallible(`insert_rows(${line(a!, "the number of a row")}, ${list}, ${style(c)})`);
+      return args.fallible(`insert_rows(${line(a!, "the number of a row")}, ${rowList(b!, args, ctx, true)}, ${style(c)})`);
     }
     case "spliceRows": case "spliceColumns": {
       const row = name === "spliceRows", what = row ? "row" : "column";
@@ -101,6 +90,24 @@ export function emitExcelMove(e: CallExpr, name: string, args: MoveArgs, ctx: Ct
   }
   return undefined;
 }
+
+/** Each row, or a list of them. */
+function rowsOf(list: Expr[], keys: boolean, args: Pick<MoveArgs, "row">, ctx: Ctx): string {
+  const parts: string[] = [];
+  let run: string[] = [];
+  const end = (): void => { if (run.length) parts.push(`vec![${run.join(", ")}]`); run = []; };
+  for (const x of list) {
+    if (!lowered.has(x)) { run.push(args.row(x, keys)); continue; }
+    end();
+    parts.push(emitExpr(x, ctx));
+  }
+  end();
+  return parts.length === 0 ? "Vec::new()" : parts.length === 1 ? parts[0]! : `[${parts.join(", ")}].concat()`;
+}
+
+/** The rows that an array holds, or a list of rows. */
+export const rowList = (rows: Expr, args: Pick<MoveArgs, "row">, ctx: Ctx, keys = false): string => rows.kind !== "ArrayExpr" ? emitExpr(rows, ctx)
+  : rowsOf(rows.items.map(i => i.value.kind === "SpreadExpr" ? fail("give one list of rows", i.value.pos, "sheet.insertRows(2, rows)") : i.value), keys, args, ctx);
 
 /** addRow(values, style): the style can only come from the row above. */
 export function rowStyle(style: Expr, args: Pick<MoveArgs, "text">, ctx: Ctx): string {

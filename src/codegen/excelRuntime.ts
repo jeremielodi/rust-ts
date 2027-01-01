@@ -4,6 +4,7 @@
 // handles, cheap to clone, as the objects of exceljs. The file is written from this model, with the zip crate.
 
 import { MOVES, NAMES, NAMES_READER } from "./excelMoves.js";
+import { TABLES, TABLES_READER, TABLE_CALLS } from "./excelTables.js";
 import { PARTS, PARTS_READER, PROTECT } from "./excelParts.js";
 import { DATE_READ, FILE_READER, STYLE_READER, VALUE_READER } from "./excelReader.js";
 
@@ -2225,7 +2226,7 @@ fn package(book: &Book) -> Vec<u8> {
         if !links.is_empty() {
             files.push((format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet.id), relations_xml(&links)));
         }
-/*PARTS{*/        part_files(sheet, book, &mut files, &mut types);
+/*PARTS{*/        part_files(sheet, book, &mut formats, &mut files, &mut types);
 /*}PARTS*/        relations.push(format!("Type=\"{RELATIONS}/worksheet\" Target=\"worksheets/sheet{}.xml\"", sheet.id));
         let _ = write!(types, "<Override PartName=\"/xl/worksheets/sheet{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>", sheet.id);
     }
@@ -2276,9 +2277,10 @@ impl RustTsCellData for super::date::RustTsDate {
 const PART_LINES = /\/\*PARTS\{\*\/([\s\S]*?)\/\*\}PARTS\*\//g;
 
 /** `dates`: the program has the type Date. `reads`: it reads a file, the value of a cell or a style. `parts`: it has notes, images or a protection. */
-export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean, moves: boolean): string {
+export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean, moves: boolean, tables: boolean): string {
   const model = MODEL.replace("/*DATES*/", () => dates ? DATES : "") + HANDLES + WRITER.replaceAll("\\${", "${");
   // A file that is read keeps its parts.
-  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + NAMES + (protects ? PROTECT : "") + (moves ? MOVES : "") : "");
-  return reads ? "#![allow(dead_code)]\n" + text + STYLE_READER + FILE_READER + PARTS_READER + NAMES_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : text;
+  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + NAMES + TABLES + (protects ? PROTECT : "") + (moves ? MOVES : "") + (tables ? TABLE_CALLS : "") : "");
+  const first = held ? "#![allow(dead_code)]\n" : ""; // the parts that the program does not use
+  return reads ? first + text + STYLE_READER + FILE_READER + PARTS_READER + NAMES_READER + TABLES_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : first + text;
 }

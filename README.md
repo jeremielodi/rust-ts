@@ -2012,7 +2012,7 @@ Une fonction qui renvoie ce fichier a le type `Promise<ExcelJS.Buffer>`.
 - Les erreurs d'exceljs, comme deux feuilles du même nom ou des cellules déjà fusionnées, ont le même message et `try/catch` les intercepte.
 - Une formule sans `result` est calculée par Excel à l'ouverture du fichier.
 - Un nombre `NaN` ou infini s'affiche `#NUM!` dans la cellule.
-- Ne sont pas encore pris en charge : les images, les tableaux (`addTable`), les notes, la protection par mot de passe, `insertRow`, `spliceRows`, les graphiques et les tableaux croisés.
+- Ne sont pas encore pris en charge : les graphiques et les tableaux croisés.
 
 #### Lire un classeur
 
@@ -2051,7 +2051,7 @@ app.post("/import", upload.single("file"), async (req, res) => {
 });
 ```
 
-> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : tableaux, graphiques, formes dessinées et tableaux croisés. Garde le fichier d'origine.
+> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : graphiques, formes dessinées et tableaux croisés. Garde le fichier d'origine.
 
 #### Images, notes et protection
 
@@ -2094,6 +2094,36 @@ sheet.getCell("D10").name = "total";
 - Les formules, les images, les filtres et les mises en forme conditionnelles ne bougent pas, comme avec `exceljs`. Écris les formules après avoir inséré les lignes.
 
 Le programme complet est dans [examples/excelRows.ts](examples/excelRows.ts).
+
+#### Tableaux
+
+Un tableau d'Excel a un en-tête avec des filtres, des lignes rayées et une ligne de totaux qu'Excel calcule :
+
+```ts
+const table = sheet.addTable({
+  name: "Stock",
+  ref: "A1",                                                  // la première cellule du tableau
+  totalsRow: true,
+  style: { theme: "TableStyleMedium9", showRowStripes: true },
+  columns: [
+    { name: "Article", totalsRowLabel: "Total", filterButton: true },
+    { name: "Prix", totalsRowFunction: "average" },
+    { name: "Stock", totalsRowFunction: "sum" },
+  ],
+  rows: articles.map(a => [a.name, a.price, a.stock]),
+});
+
+table.addRow(["Cuillère", 1.25, 80]);
+table.removeRows(0, 1);
+table.commit();                                               // écrit les changements dans la feuille
+```
+
+- Appelle `commit()` après `addRow`, `removeRows`, ou un changement de `ref`, `headerRow` ou `totalsRow`.
+- `sheet.getTable("Stock")` donne le tableau, ou `undefined`. `sheet.removeTable("Stock")` enlève le tableau et garde ses cellules.
+- Un classeur lu garde ses tableaux, et tu peux leur ajouter des lignes. Les lignes et les colonnes insérées dans un tableau l'agrandissent.
+- Le nom d'un tableau sert dans les formules : `SUM(Stock[Prix])`. rust-ts refuse un nom qu'Excel refuserait, comme `Mon stock` ou `AB12`.
+
+Le programme complet est dans [examples/excelTables.ts](examples/excelTables.ts).
 
 Le texte d'une date (`cell.text`) est au format ISO, où Node.js écrit la date longue de JavaScript. Une formule partagée par plusieurs cellules est lue en entier dans chacune.
 

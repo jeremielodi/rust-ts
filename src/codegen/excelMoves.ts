@@ -270,6 +270,14 @@ impl Sheet {
         self.parts.notes = std::mem::take(&mut self.parts.notes).into_iter().filter_map(|((row, column), note)| Some(((by.line(row)?, column), note))).collect();
         self.validations = std::mem::take(&mut self.validations).into_iter().filter_map(|((column, row), rule)| Some(((column, by.line(row)?), rule))).collect();
         self.breaks = std::mem::take(&mut self.breaks).into_iter().filter_map(|(row, min, max)| Some((by.line(row)?, min, max))).collect();
+        self.parts.tables.retain_mut(|t| {
+            let (top, bottom) = (t.area[0], t.area[2]);
+            // Without its header or its rows, the cells are not a table any more.
+            let Some(area) = by.rows(t.area).filter(|_| !t.header || by.line(top).is_some()) else { return false };
+            t.totals = t.totals && by.line(bottom).is_some();
+            t.area = area;
+            area[2] - area[0] + 1 > u32::from(t.header) + u32::from(t.totals)
+        });
         self.put_merges(merges.into_iter().filter_map(|m| by.rows(m)));
     }
 
@@ -288,6 +296,29 @@ impl Sheet {
         self.keys = std::mem::take(&mut self.keys).into_iter().filter_map(|(key, column)| Some((key, by.line(column)?))).collect();
         self.parts.notes = std::mem::take(&mut self.parts.notes).into_iter().filter_map(|((row, column), note)| Some(((row, by.line(column)?), note))).collect();
         self.validations = std::mem::take(&mut self.validations).into_iter().filter_map(|((column, row), rule)| Some(((by.line(column)?, row), rule))).collect();
+        let mut titles = Vec::new();
+        self.parts.tables.retain_mut(|t| {
+            let [top, left, _, right] = t.area;
+            let Some(area) = by.columns(t.area) else { return false };
+            let mut number = left;
+            t.columns.retain(|_| { number += 1; by.line(number - 1).is_some() });
+            if t.columns.len() as u32 != right - left + 1 || area[3] - area[1] != right - left {
+                t.filters = None;
+            }
+            // Columns that are put inside the table get a name, which their header shows.
+            for column in by.start..by.start + (area[3] - area[1] + 1).saturating_sub(t.columns.len() as u32) {
+                let name = (1..).map(|n| format!("Column{n}")).find(|n| t.columns.iter().all(|c| c.name != *n)).unwrap_or_default();
+                if t.header {
+                    titles.push((top, column, name.clone()));
+                }
+                t.columns.insert((column - area[1]) as usize, TableColumn { name, button: false, label: None, function: None, formula: None, result: None, calculated: None, style: None });
+            }
+            t.area = area;
+            true
+        });
+        for (row, column, name) in titles {
+            self.cell(row, column).value = Some(RustTsCellValue::Text(name));
+        }
         self.put_merges(merges.into_iter().filter_map(|m| by.columns(m)));
     }
 

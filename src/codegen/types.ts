@@ -93,8 +93,8 @@ export const SAFE_TEXT = ty("crate::RustTsSafeString");
 export const CSV_RESULT = ty("crate::RustTsCsvResult"), CSV_ERROR = ty("crate::RustTsCsvError"), CSV_META = ty("crate::RustTsCsvMeta");
 /** The handles on a workbook of exceljs, and the value of a cell (excel.ts). */
 export const EXCEL_BOOK = ty("crate::RustTsWorkbook"), EXCEL_SHEET = ty("crate::RustTsWorksheet"), EXCEL_ROW = ty("crate::RustTsRow"),
-  EXCEL_COLUMN = ty("crate::RustTsColumn"), EXCEL_CELL = ty("crate::RustTsCell"), CELL_VALUE = ty("crate::RustTsCellValue");
-const EXCEL_TYPES: Record<string, Ty> = { "xl:book": EXCEL_BOOK, "xl:sheet": EXCEL_SHEET, "xl:row": EXCEL_ROW, "xl:column": EXCEL_COLUMN, "xl:cell": EXCEL_CELL, "xl:value": CELL_VALUE };
+  EXCEL_COLUMN = ty("crate::RustTsColumn"), EXCEL_CELL = ty("crate::RustTsCell"), CELL_VALUE = ty("crate::RustTsCellValue"), EXCEL_TABLE = ty("crate::RustTsTable");
+const EXCEL_TYPES: Record<string, Ty> = { "xl:book": EXCEL_BOOK, "xl:sheet": EXCEL_SHEET, "xl:row": EXCEL_ROW, "xl:column": EXCEL_COLUMN, "xl:cell": EXCEL_CELL, "xl:value": CELL_VALUE, "xl:table": EXCEL_TABLE };
 /** Record<string, T>: the name of the runtime type (records.ts). */
 export const RECORD = "crate::RustTsRecord";
 /** A caught error (`catch (e)`, `e as Error`): see errors.ts. */
