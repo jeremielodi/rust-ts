@@ -489,6 +489,8 @@ fn file_day(days: f64, moved: f64) -> f64 {
 struct FileStyles {
     list: Vec<(Style, bool)>,
     changes: Vec<Value>,
+    /// The number formats of the file, by their number.
+    formats: HashMap<u32, String>,
 }
 
 impl FileStyles {
@@ -536,7 +538,7 @@ fn read_styles(text: &str, book: &mut Book) -> FileStyles {
         put(&mut change, "protection", n.child("protection").and_then(protection_json));
         Value::Object(change)
     }).collect();
-    FileStyles { list: styles, changes }
+    FileStyles { list: styles, changes, formats: written }
 }
 
 /// A formula for another cell: its relative places move.

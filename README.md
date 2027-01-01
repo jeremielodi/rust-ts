@@ -2012,7 +2012,6 @@ Une fonction qui renvoie ce fichier a le type `Promise<ExcelJS.Buffer>`.
 - Les erreurs d'exceljs, comme deux feuilles du même nom ou des cellules déjà fusionnées, ont le même message et `try/catch` les intercepte.
 - Une formule sans `result` est calculée par Excel à l'ouverture du fichier.
 - Un nombre `NaN` ou infini s'affiche `#NUM!` dans la cellule.
-- Ne sont pas encore pris en charge : les tableaux croisés.
 
 #### Lire un classeur
 
@@ -2062,7 +2061,7 @@ app.get("/sales.xlsx", async (req, res) => {
 });
 ```
 
-> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : les formes dessinées, les tableaux croisés et les graphiques récents d'Excel, comme la cascade ou la carte. Garde le fichier d'origine.
+> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : les formes dessinées, les segments et les graphiques récents d'Excel, comme la cascade ou la carte. Garde le fichier d'origine.
 
 #### Images, notes et protection
 
@@ -2162,6 +2161,35 @@ sheet.addChart({
 - Sous Node.js, le prélude affiche un avertissement et le classeur est écrit sans ses graphiques.
 
 Pour que l'éditeur connaisse `addChart`, ajoute `"node_modules/rust-ts/prelude/exceljs.d.ts"` à `include` dans ton `tsconfig.json`. Le programme complet est dans [examples/excelCharts.ts](examples/excelCharts.ts).
+
+#### Tableaux croisés dynamiques
+
+`addPivotTable` résume les lignes d'une feuille. C'est aussi un ajout de rust-ts :
+
+```ts
+const data = book.addWorksheet("Ventes");
+data.addRow(["Région", "Produit", "Année", "Montant"]);        // la ligne 1 donne les noms des champs
+for (const v of ventes) data.addRow([v.region, v.produit, v.annee, v.montant]);
+
+const summary = book.addWorksheet("Résumé");
+summary.addPivotTable({
+  source: data,
+  rows: ["Région", "Produit"],
+  columns: ["Année"],                                          // facultatif
+  filters: ["Canal"],                                          // facultatif : une liste au-dessus du tableau
+  values: [{ field: "Montant", metric: "sum", name: "Total", numFmt: "#,##0.00" }],
+  at: "A3",
+});
+```
+
+- `metric` vaut `sum` (par défaut), `count`, `average`, `max`, `min`, `product`, `countNums`, `stdDev`, `stdDevp`, `var` ou `varp`.
+- Appelle `addPivotTable` après avoir rempli la source. Les totaux sont écrits dans les cellules, puis Excel les recalcule à l'ouverture du fichier.
+- Les cellules que le tableau occupe doivent être vides. Sinon, `try/catch` intercepte l'erreur, comme pour un champ qui n'existe pas.
+- Un classeur lu puis enregistré garde ses tableaux croisés. Excel les recalcule avec les lignes que tu as changées dans la plage source. Si tu ajoutes des lignes, utilise un tableau (`addTable`) comme source dans ton modèle : il s'agrandit.
+- Un graphique croisé devient un graphique simple sur les mêmes cellules.
+- Sous Node.js, le prélude affiche un avertissement et le classeur est écrit sans tableau croisé.
+
+Le programme complet est dans [examples/excelPivots.ts](examples/excelPivots.ts).
 
 Le texte d'une date (`cell.text`) est au format ISO, où Node.js écrit la date longue de JavaScript. Une formule partagée par plusieurs cellules est lue en entier dans chacune.
 

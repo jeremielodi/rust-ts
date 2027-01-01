@@ -20,6 +20,7 @@ import { ROW_CALL, ROW_DATA, emitExcelMove, lowerRowLists, rowStyle, type MoveAr
 import { emitExcelPart, emitNote, excelPartFails } from "./excelPartCalls.js";
 import { emitExcelTable } from "./excelTableCalls.js";
 import { emitExcelChart } from "./excelChartCalls.js";
+import { emitExcelPivot } from "./excelPivotCalls.js";
 import { excelText } from "./excelRuntime.js";
 import { EXCEL_NULL, VALUE_CALLS, lowerCellValue, narrowCellIf, narrowCellLoop, refuseNull } from "./excelValues.js";
 import { forEachNode } from "./lending.js";
@@ -63,6 +64,7 @@ const NOTE: Shape = { texts: [{ text: true, font: FONT }], margins: all("insetmo
 const TABLE: Shape = { ...all("name", "displayName", "ref", "headerRow", "totalsRow"), style: all("theme", "showFirstColumn", "showLastColumn", "showRowStripes", "showColumnStripes"),
   columns: [{ ...all("name", "filterButton", "totalsRowLabel", "totalsRowFunction", "totalsRowFormula", "totalsRowResult"), style: STYLE }] };
 const CHART: Shape = { ...all("type", "title", "categories", "range", "stacked", "legend", "labels", "categoryTitle", "valueTitle"), series: [{ ...all("name", "values", "categories"), color: COLOR }] };
+const PIVOT: Shape = { ...all("name", "rows", "columns", "filters", "at"), values: [all("field", "metric", "name", "numFmt")] };
 const ANCHOR = all("col", "row", "nativeCol", "nativeColOff", "nativeRow", "nativeRowOff");
 const IMAGE_PLACE: Shape = { tl: ANCHOR, br: ANCHOR, ext: all("width", "height"), editAs: true, hyperlinks: all("hyperlink", "tooltip") };
 const SHEET_PROTECTION = all("objects", "scenarios", "selectLockedCells", "selectUnlockedCells", "formatCells", "formatColumns", "formatRows", "insertColumns", "insertRows", "insertHyperlinks", "deleteColumns", "deleteRows", "sort", "autoFilter", "pivotTables", "spinCount");
@@ -138,7 +140,7 @@ function options(owner: string, shape: Shape): Record<string, Write> {
 const CALLS: Record<Kind, Record<string, Ty>> = {
   book: { addWorksheet: EXCEL_SHEET, getWorksheet: optional(EXCEL_SHEET), removeWorksheet: UNIT, writeBuffer: BYTES, writeFile: UNIT, load: EXCEL_BOOK, readFile: EXCEL_BOOK, addImage: I32, "names:add": UNIT, "names:remove": UNIT, "each:eachSheet": list(ty("Tuple", EXCEL_SHEET, I32)) },
   sheet: { getRow: EXCEL_ROW, getRows: optional(list(EXCEL_ROW)), findRow: optional(EXCEL_ROW), getColumn: EXCEL_COLUMN, getCell: EXCEL_CELL, addRow: EXCEL_ROW, mergeCells: UNIT, unMergeCells: UNIT,
-    addConditionalFormatting: UNIT, addImage: UNIT, addBackgroundImage: UNIT, protect: UNIT, unprotect: UNIT, insertRow: EXCEL_ROW, insertRows: list(EXCEL_ROW), spliceRows: UNIT, spliceColumns: UNIT, duplicateRow: UNIT, addTable: EXCEL_TABLE, getTable: optional(EXCEL_TABLE), removeTable: UNIT, addChart: UNIT, [ROW_CALL]: ROW_DATA, "each:eachRow": list(ty("Tuple", EXCEL_ROW, I32)) },
+    addConditionalFormatting: UNIT, addImage: UNIT, addBackgroundImage: UNIT, protect: UNIT, unprotect: UNIT, insertRow: EXCEL_ROW, insertRows: list(EXCEL_ROW), spliceRows: UNIT, spliceColumns: UNIT, duplicateRow: UNIT, addTable: EXCEL_TABLE, getTable: optional(EXCEL_TABLE), removeTable: UNIT, addChart: UNIT, addPivotTable: UNIT, [ROW_CALL]: ROW_DATA, "each:eachRow": list(ty("Tuple", EXCEL_ROW, I32)) },
   row: { getCell: EXCEL_CELL, commit: UNIT, addPageBreak: UNIT, "each:eachCell": list(ty("Tuple", EXCEL_CELL, I32)) },
   column: { "each:eachCell": list(ty("Tuple", EXCEL_CELL, I32)) },
   cell: { addName: UNIT, removeName: UNIT, removeAllNames: UNIT },
@@ -448,7 +450,7 @@ export function excelFails(e: Expr, ctx: Ctx): boolean {
     case "addWorksheet": case "mergeCells": case "writeFile": case "load": case "readFile": return true;
     case "set:name": return call.kind === "sheet";
     case "get:formula": case "get:hyperlink": case "get:error": return call.kind === "value";
-    case "names:add": case "names:remove": case "insertRow": case "insertRows": case "spliceRows": case "spliceColumns": case "duplicateRow": case "addTable": case "addChart": case "set:ref": return true;
+    case "names:add": case "names:remove": case "insertRow": case "insertRows": case "spliceRows": case "spliceColumns": case "duplicateRow": case "addTable": case "addChart": case "addPivotTable": case "set:ref": return true;
     case "getRow": return !near(args[0], 1048576);
     case "getRows": return !isLiteral(args[0]!) || !isLiteral(args[1]!);
     case "unMergeCells": return !text(args[0])?.split(":").every(isPlace);
@@ -654,6 +656,8 @@ export function emitExcel(e: CallExpr, ctx: Ctx): string | undefined {
     row: (x, keys) => cellsArg(x, ["crate::RustTsRowData::of", "crate::RustTsRowData::cells", keys ? "crate::RustTsRowData::keys" : undefined], ctx),
   };
   if (name === "addChart") return emitExcelChart(e, { fallible, isRange, options: x => jsonArg(x, CHART, "addChart", ctx) }, ctx);
+  if (name === "addPivotTable") return emitExcelPivot(e, { fallible, isPlace, options: x => jsonArg(x, PIVOT, "addPivotTable", ctx),
+    sheet: x => inferType(x, ctx).name === EXCEL_SHEET.name ? `&${wrap(x, ctx, UNARY)}` : undefined }, ctx);
   const table = emitExcelTable(e, kind, name, { ...common, options: x => jsonArg(x, TABLE, "addTable", ctx), isPlace }, ctx);
   if (table) return table;
   const isText = (x: Expr | undefined): boolean => !!x && isString(inferType(x, ctx));
@@ -741,4 +745,4 @@ export function refuseExcelPrint(t: Ty, pos: number): void {
 }
 
 /** rust_ts/excel.rs */
-export const excelRuntime = (rust: string, features: Features): string | undefined => /\bRustTs(?:Workbook|Worksheet|Row|Column|Cell|CellValue)\b/.test(rust) ? excelText(/\bRustTsDate\b|\bas_date\(/.test(rust), features.has("excelRead"), features.has("excelParts"), features.has("excelProtect"), features.has("excelMoves"), features.has("excelTables"), features.has("excelCharts")) : undefined;
+export const excelRuntime = (rust: string, features: Features): string | undefined => /\bRustTs(?:Workbook|Worksheet|Row|Column|Cell|CellValue)\b/.test(rust) ? excelText(/\bRustTsDate\b|\bas_date\(/.test(rust), features.has("excelRead"), features.has("excelParts"), features.has("excelProtect"), features.has("excelMoves"), features.has("excelTables"), features.has("excelCharts"), features.has("excelPivots")) : undefined;

@@ -15,6 +15,7 @@ struct Parts {
     protection: Option<serde_json::Map<String, Value>>,
     tables: Vec<Table>,
     charts: Vec<Chart>,
+    pivots: Vec<Pivot>,
 }
 
 /// An image of the book.
@@ -248,6 +249,10 @@ fn parts_xml(out: &mut String, sheet: &Sheet, relations: &mut Vec<String>, book:
         }
         out.push_str("</tableParts>");
     }
+    // No element of the sheet names its pivot tables.
+    for number in pivot_numbers(sheet, book) {
+        add("pivotTable", format!("pivotTables/pivotTable{number}.xml"));
+    }
 }
 
 /// The numbers of the tables of a sheet: no other table of the workbook has them.
@@ -370,6 +375,12 @@ fn part_files(sheet: &Sheet, book: &Book, formats: &mut Formats, files: &mut Vec
         };
         add(format!("xl/charts/chart{number}.xml"), "drawingml.chart", xml);
     }
+    for (pivot, number) in sheet.parts.pivots.iter().zip(pivot_numbers(sheet, book)) {
+        let (table, cache) = pivot_files_xml(pivot, number, book, formats);
+        add(format!("xl/pivotTables/pivotTable{number}.xml"), "spreadsheetml.pivotTable", table);
+        add(format!("xl/pivotTables/_rels/pivotTable{number}.xml.rels"), "", relations_xml(&[format!("Type=\"{RELATIONS}/pivotCacheDefinition\" Target=\"../pivotCache/pivotCacheDefinition{number}.xml\"")]));
+        add(format!("xl/pivotCache/pivotCacheDefinition{number}.xml"), "spreadsheetml.pivotCacheDefinition", cache);
+    }
     for (table, number) in sheet.parts.tables.iter().zip(table_numbers(sheet, book)) {
         add(format!("xl/tables/table{number}.xml"), "spreadsheetml.table", table_xml(sheet, table, number, formats));
     }
@@ -479,6 +490,9 @@ fn read_parts(files: &mut Files, sheet: &mut Sheet, links: &HashMap<String, (Str
     let mut tables: Vec<&str> = links.values().filter(|(k, _)| k == "table").map(|(_, place)| place.as_str()).collect();
     tables.sort_unstable();
     sheet.parts.tables = tables.into_iter().filter_map(|p| read_table(&files.text(p)?, styles)).collect();
+    let mut pivots: Vec<&str> = links.values().filter(|(k, _)| k == "pivotTable").map(|(_, place)| place.as_str()).collect();
+    pivots.sort_unstable();
+    sheet.parts.pivots = pivots.into_iter().filter_map(|p| read_pivot(p, files, &styles.formats)).collect();
     sheet.parts.background = place("image").and_then(|p| media.get(p)).copied();
     if let Some(text) = place("comments").and_then(|p| files.text(p)) {
         let shapes = place("vmlDrawing").and_then(|p| files.text(p)).unwrap_or_default();

@@ -146,13 +146,15 @@ if (!Object.hasOwn(Array.prototype, "subarray")) {
 // end of its block (JavaScript reads the method at the declaration): declare the value with const.
 globalThis.drop ??= value => { value?.[Symbol.dispose]?.(); };
 
-// sheet.addChart(...) of rust-ts: exceljs has no charts, so the workbook is written without them. The
+// sheet.addChart(...) and sheet.addPivotTable(...) of rust-ts: exceljs has neither, so the workbook is written without them. The
 // worksheets get the method when the program loads exceljs, and other programs do not load it.
 const loadModule = Module._load;
 Module._load = function (request, ...rest) {
   const loaded = Reflect.apply(loadModule, this, [request, ...rest]);
-  if (typeof loaded === "function" && loaded.name === "Worksheet" && loaded.prototype.addTable && !loaded.prototype.addChart)
+  if (typeof loaded === "function" && loaded.name === "Worksheet" && loaded.prototype.addTable && !loaded.prototype.addChart) {
     loaded.prototype.addChart = function addChart() { warnOnce("sheet.addChart: Node.js writes the workbook without its charts"); };
+    loaded.prototype.addPivotTable = function addPivotTable() { warnOnce("sheet.addPivotTable: Node.js writes the workbook without its pivot tables"); };
+  }
   return loaded;
 };
 const warned = new Set();

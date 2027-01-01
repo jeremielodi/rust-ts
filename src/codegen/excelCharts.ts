@@ -348,8 +348,9 @@ fn read_chart(anchor: &Node, links: &HashMap<String, (String, String)>, files: &
         return None;
     }
     let mut text = files.text(file)?;
-    // The shapes drawn on the chart, and the workbook of a chart that comes from another program.
-    for name in ["userShapes", "externalData"] {
+    // The shapes drawn on the chart, the workbook of a chart that comes from another program, and the link
+    // to a pivot table: the chart keeps its cells.
+    for name in ["c:userShapes", "c:externalData", "c:pivotSource"] {
         cut_element(&mut text, name);
     }
     // A picture that fills a part of the chart is another file, which is not kept.
@@ -370,12 +371,12 @@ fn read_chart(anchor: &Node, links: &HashMap<String, (String, String)>, files: &
     })
 }
 
-/// Removes <c:name .../>, or <c:name ...>...</c:name>.
+/// Removes <name .../>, or <name ...>...</name>.
 fn cut_element(text: &mut String, name: &str) {
-    let open = format!("<c:{name}");
+    let open = format!("<{name}");
     let Some(start) = text.find(&open) else { return };
     let Some(end) = text[start..].find('>').map(|at| start + at + 1) else { return };
-    let close = format!("</c:{name}>");
+    let close = format!("</{name}>");
     let end = if text[..end].ends_with("/>") { end } else { text[end..].find(&close).map_or(end, |at| end + at + close.len()) };
     text.replace_range(start..end, "");
 }

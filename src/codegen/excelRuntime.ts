@@ -6,6 +6,7 @@
 import { MOVES, NAMES, NAMES_READER } from "./excelMoves.js";
 import { TABLES, TABLES_READER, TABLE_CALLS } from "./excelTables.js";
 import { CHARTS, CHARTS_READER, CHART_CALLS } from "./excelCharts.js";
+import { PIVOTS, PIVOTS_READER, PIVOT_CALLS } from "./excelPivots.js";
 import { PARTS, PARTS_READER, PROTECT } from "./excelParts.js";
 import { DATE_READ, FILE_READER, STYLE_READER, VALUE_READER } from "./excelReader.js";
 
@@ -2152,7 +2153,9 @@ fn workbook_xml(book: &Book) -> String {
     out.push_str(&names_xml(book));
     // Excel computes the formulas that have no result.
     let waits = |s: &Sheet| s.rows.values().flat_map(|r| r.cells.iter().flatten()).any(|c| matches!(&c.value, Some(RustTsCellValue::Formula(f)) if f.1.is_none()));
-    let _ = write!(out, "<calcPr calcId=\"171027\"{}/></workbook>", if book.calculate || book.sheets.iter().any(waits) { " fullCalcOnLoad=\"1\"" } else { "" });
+    let _ = write!(out, "<calcPr calcId=\"171027\"{}/>", if book.calculate || book.sheets.iter().any(waits) { " fullCalcOnLoad=\"1\"" } else { "" });
+/*PARTS{*/    out.push_str(&pivot_caches_xml(book));
+/*}PARTS*/    out.push_str("</workbook>");
     out
 }
 
@@ -2232,6 +2235,7 @@ fn package(book: &Book) -> Vec<u8> {
         let _ = write!(types, "<Override PartName=\"/xl/worksheets/sheet{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>", sheet.id);
     }
 /*PARTS{*/    part_types(book, &mut types);
+    relations.extend(pivot_cache_relations(book));
 /*}PARTS*/    let mut add = |kind: &str, name: &str, content: &str, xml: String| {
         relations.push(format!("Type=\"{RELATIONS}/{kind}\" Target=\"{name}\""));
         let _ = write!(types, "<Override PartName=\"/xl/{name}\" ContentType=\"application/vnd.openxmlformats-officedocument.{content}+xml\"/>");
@@ -2278,10 +2282,10 @@ impl RustTsCellData for super::date::RustTsDate {
 const PART_LINES = /\/\*PARTS\{\*\/([\s\S]*?)\/\*\}PARTS\*\//g;
 
 /** `dates`: the program has the type Date. `reads`: it reads a file, the value of a cell or a style. `parts`: it has notes, images or a protection. */
-export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean, moves: boolean, tables: boolean, charts: boolean): string {
+export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean, moves: boolean, tables: boolean, charts: boolean, pivots: boolean): string {
   const model = MODEL.replace("/*DATES*/", () => dates ? DATES : "") + HANDLES + WRITER.replaceAll("\\${", "${");
   // A file that is read keeps its parts.
-  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + NAMES + TABLES + CHARTS + (protects ? PROTECT : "") + (moves ? MOVES : "") + (tables ? TABLE_CALLS : "") + (charts ? CHART_CALLS : "") : "");
+  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + NAMES + TABLES + CHARTS + PIVOTS + (protects ? PROTECT : "") + (moves ? MOVES : "") + (tables ? TABLE_CALLS : "") + (charts ? CHART_CALLS : "") + (pivots ? PIVOT_CALLS : "") : "");
   const first = held ? "#![allow(dead_code)]\n" : ""; // the parts that the program does not use
-  return reads ? first + text + STYLE_READER + FILE_READER + PARTS_READER + NAMES_READER + TABLES_READER + CHARTS_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : first + text;
+  return reads ? first + text + STYLE_READER + FILE_READER + PARTS_READER + NAMES_READER + TABLES_READER + CHARTS_READER + PIVOTS_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : first + text;
 }
