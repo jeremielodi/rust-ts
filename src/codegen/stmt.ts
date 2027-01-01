@@ -111,6 +111,7 @@ import { typeofBranch, typeofField, typeofOnlyName } from "./typeofCheck.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 import { hidesTested, lastTest } from "../doWhile.js";
 import { declareUrls } from "./urls.js";
+import { declareCsv } from "./csv.js";
 import { dropThrownTries } from "./expressThrown.js";
 import { changesThis, splitConstructor } from "./constructorCalls.js";
 import { emitStaticCells, liftStatics } from "./staticFields.js";
@@ -301,6 +302,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
 
 function collectDeclarations(program: Program, ctx: Ctx): void {
   declareUrls(program, ctx);
+  declareCsv(program, ctx);
   takeOperatorInterfaces(program);
   readIteratorResults(program);
   takeIteratorProtocol(program);

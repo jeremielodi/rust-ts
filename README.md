@@ -117,6 +117,7 @@ Le fichier généré ne contient que la traduction de ton programme. Le code de 
 | `rust_ts/postgres.rs` | `pg` |
 | `rust_ts/auth.rs` | `jsonwebtoken` ou `bcrypt` |
 | `rust_ts/template.rs` | `handlebars` |
+| `rust_ts/csv.rs` | `papaparse` |
 | `rust_ts/ws.rs` | `ws` (`WebSocketServer` attaché au serveur Express) |
 
 Le programme déclare seulement les modules qu'il utilise, puis importe les noms dont il a besoin :
@@ -1932,6 +1933,37 @@ console.log(page({ title: "Facture", lines }));
 - Une erreur du modèle arrive quand tu l'utilises, et `try/catch` l'intercepte. Dans une route Express, sans `try`, elle donne une réponse 500. Un `throw` dans une fonction de `registerHelper` arrête le programme.
 - Une date dans les données est refusée : donne son texte (`toISOString()` ou `toLocaleDateString(...)`).
 - Ne sont pas encore pris en charge : les blocs définis par le programme (`options.fn`), `{{#> partial}}`, les décorateurs, `Handlebars.create()` et les options de `compile` autres que `noEscape`.
+
+### Fichiers CSV avec papaparse
+
+[csvExport.ts](examples/csvExport.ts) écrit et lit du CSV avec l'API du package `papaparse` :
+
+```ts
+import Papa from "papaparse";
+
+interface Line { name: string; price: double }
+
+const lines: Line[] = [{ name: "Thé; vert", price: 2.5 }];
+const text = Papa.unparse(lines, { delimiter: ";" });       // name;price  puis  "Thé; vert";2.5
+
+const result = Papa.parse<Line>(text, { header: true, skipEmptyLines: true, dynamicTyping: { price: true } });
+for (const line of result.data) console.log(line.name, line.price);
+```
+
+**Écrire**
+
+- `Papa.unparse` reçoit des objets, des `Record`, des tableaux, ou `{ fields, data }` pour choisir les titres. Ses options : `delimiter`, `newline`, `header`, `columns`, `quotes`, `quoteChar`, `escapeChar`, `skipEmptyLines` et `escapeFormulae`.
+- Pour Excel en français, utilise `delimiter: ";"` et ajoute `Papa.BYTE_ORDER_MARK` au début du texte : les accents s'affichent alors correctement. `escapeFormulae: true` empêche un texte comme `=1+1` de devenir une formule.
+- papaparse prend les colonnes dans la première ligne. Si un champ de l'interface est optionnel, rust-ts te demande donc d'écrire `columns`, pour qu'une colonne ne disparaisse pas. Sans `columns`, les colonnes sont dans l'ordre de l'interface.
+- Dans une route Express : `res.set("Content-Type", "text/csv; charset=utf-8")`, `res.set("Content-Disposition", 'attachment; filename="lignes.csv"')`, puis `res.send(text)`.
+
+**Lire**
+
+- `Papa.parse<T>` demande le type des lignes : une interface ou un `Record<string, string>` avec `header: true`, un tableau (`string[]`) sans cette option. Le séparateur et les fins de ligne sont devinés comme dans papaparse. `result.errors` et `result.meta` ont les mêmes valeurs.
+- Autres options : `delimiter`, `newline`, `quoteChar`, `escapeChar`, `dynamicTyping`, `skipEmptyLines`, `comments`, `preview`, `transform` et `transformHeader`.
+- Sans `dynamicTyping`, papaparse donne des textes, même si l'interface annonce un nombre. rust-ts refuse donc un champ numérique sans cette option, et un champ texte avec elle : écris `dynamicTyping: { price: true }`, avec les seules colonnes à convertir.
+- Une valeur qui n'a pas le type de sa colonne donne une erreur que `try/catch` intercepte : `data[2].price: expected a number, not "abc"`. Node.js garderait le texte. Une colonne absente donne aussi une erreur, sauf si le champ est optionnel. Une ligne vide à la fin du fichier compte comme une ligne : utilise `skipEmptyLines: true`.
+- Ne sont pas pris en charge : la lecture par morceaux (`step`, `chunk`), `download`, `worker`, et les dates, à lire comme des textes.
 
 ## Analyse TypeScript avec Oxc
 

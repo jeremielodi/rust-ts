@@ -87,6 +87,8 @@ export const NUMBER_FORMAT = ty("crate::RustTsNumberFormat");
 /** A template of Handlebars, and a text that it writes as it is (handlebars.ts). */
 export const TEMPLATE = ty("crate::RustTsTemplate");
 export const SAFE_TEXT = ty("crate::RustTsSafeString");
+/** The result of Papa.parse<T>, whose argument is T (csv.ts). */
+export const CSV_RESULT = ty("crate::RustTsCsvResult"), CSV_ERROR = ty("crate::RustTsCsvError"), CSV_META = ty("crate::RustTsCsvMeta");
 /** Record<string, T>: the name of the runtime type (records.ts). */
 export const RECORD = "crate::RustTsRecord";
 /** A caught error (`catch (e)`, `e as Error`): see errors.ts. */
@@ -200,6 +202,8 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "Intl.NumberFormat" && !args.length && !userTypes.has("Intl")) return NUMBER_FORMAT;
   if (name === "HandlebarsTemplateDelegate" && !userTypes.has(name)) return TEMPLATE;
   if (name === "hb:safe") return SAFE_TEXT;
+  if (name === "csv:result") return { ...CSV_RESULT, args: args.length === 1 ? [resolveType(args[0]!, userTypes)] : [UNKNOWN] };
+  if (name === "csv:error" || name === "csv:meta") return name === "csv:error" ? CSV_ERROR : CSV_META;
   if (name === "bigint" && !args.length) return BIGINT;
   if (name === "RegExp" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("RegExp takes no type arguments", pos);
