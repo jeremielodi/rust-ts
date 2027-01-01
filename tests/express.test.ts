@@ -69,9 +69,9 @@ describe("Express routes", () => {
     const p = compileApp('let hits = 0;\nconst names: string[] = ["a"];\napp.get("/hit", (req, res) => {\n  hits += 1;\n  names.push(`hit ${hits}`);\n  res.json(names);\n});\napp.get("/names", (req, res) => res.json(names));');
     expect(p.rust).toContain("static HITS: LazyLock<Mutex<i32>> = LazyLock::new(|| Mutex::new(0));");
     expect(p.rust).toContain('static NAMES: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(vec![String::from("a")]));');
-    expect(p.rust).toContain("    let mut hits = HITS.lock().unwrap();\n    let mut names_guard = NAMES.lock().unwrap();\n    let names = &mut *names_guard;");
+    expect(p.rust).toContain("    let mut hits = HITS.lock().unwrap_or_else(PoisonError::into_inner);\n    let mut names_guard = NAMES.lock().unwrap_or_else(PoisonError::into_inner);\n    let names = &mut *names_guard;");
     expect(p.rust).toContain("*hits += 1;");
-    expect(p.rust).toContain("    let names_guard = NAMES.lock().unwrap();\n    let names = &*names_guard;");
+    expect(p.rust).toContain("    let names_guard = NAMES.lock().unwrap_or_else(PoisonError::into_inner);\n    let names = &*names_guard;");
     expect(p.rust).not.toMatch(/fn main\(\) \{\n\s+let (hits|names)/);
   });
 
@@ -104,7 +104,7 @@ describe("Express routes", () => {
 
   it("finds the shared variables of a handler by name, whatever their order of use", () => {
     const p = compileApp('let first = 0;\nlet second: string[] = [];\napp.get("/", (req, res) => {\n  second.push("x");\n  first += 1;\n  res.json(second);\n});');
-    expect(p.rust).toContain("    let mut first = FIRST.lock().unwrap();\n    let mut second_guard = SECOND.lock().unwrap();\n    let second = &mut *second_guard;");
+    expect(p.rust).toContain("    let mut first = FIRST.lock().unwrap_or_else(PoisonError::into_inner);\n    let mut second_guard = SECOND.lock().unwrap_or_else(PoisonError::into_inner);\n    let second = &mut *second_guard;");
   });
 
   it("narrows an Option with `if (!x)` into let-else, also outside Express", () => {

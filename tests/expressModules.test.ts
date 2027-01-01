@@ -76,7 +76,7 @@ describe("Express routers and controllers in modules", () => {
     });
     expect(p.rust).toContain("mod counter {");
     expect(p.rust).toContain("    static HITS: LazyLock<Mutex<i32>> = LazyLock::new(|| Mutex::new(0));");
-    expect(p.rust).toContain("    pub(crate) async fn hit() -> ExpressResponse {\n        let mut hits = HITS.lock().unwrap();");
+    expect(p.rust).toContain("    pub(crate) async fn hit() -> ExpressResponse {\n        let mut hits = HITS.lock().unwrap_or_else(PoisonError::into_inner);");
   });
 
   it("keeps the arrow handlers of a router in its module", () => {

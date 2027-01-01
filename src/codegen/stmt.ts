@@ -764,16 +764,16 @@ function emitRouteHandler(fn: FnDecl, route: Route, ctx: Ctx, comments?: Comment
       ctx.declare(name, { rustName: rn, ty: param.ty, mutable: false, ...(!isCopy(param.ty) && { mode: "ref" as const }) });
     } else if (waits) {
       ctx.handlerGuards ??= new Map();
-      ctx.handlerGuards.set(name, { lock: lockCall(shared), guard: ctx.freshName(rn + "_guard"), alias: rn,
+      ctx.handlerGuards.set(name, { lock: lockCall(shared, ctx), guard: ctx.freshName(rn + "_guard"), alias: rn,
         mutated, copy: isCopy(param.ty), ty: param.ty });
       // Locked by lockShared before its first use.
       ctx.declare(name, { rustName: rn, ty: param.ty, mutable: true });
     } else if (isCopy(param.ty)) {
-      out.line(`    let ${mutated ? "mut " : ""}${rn} = ${lockCall(shared)};`);
+      out.line(`    let ${mutated ? "mut " : ""}${rn} = ${lockCall(shared, ctx)};`);
       ctx.declare(name, { rustName: "*" + rn, ty: param.ty, mutable: true });
     } else {
       const guard = ctx.freshName(rn + "_guard");
-      out.line(`    let ${mutated ? "mut " : ""}${guard} = ${lockCall(shared)};`);
+      out.line(`    let ${mutated ? "mut " : ""}${guard} = ${lockCall(shared, ctx)};`);
       out.line(`    let ${rn} = &${mutated ? "mut " : ""}*${guard};`);
       ctx.declare(name, { rustName: rn, ty: param.ty, mutable: true, mode: mutated ? "mut" : "ref" });
     }
@@ -851,7 +851,7 @@ function emitWsConnection(fn: FnDecl, server: WsServer, ctx: Ctx, comments?: Com
     }
     // Locked by lockShared before its first use.
     ctx.handlerGuards ??= new Map();
-    ctx.handlerGuards.set(name, { lock: lockCall(shared), guard: ctx.freshName(rn + "_guard", written), alias: rn,
+    ctx.handlerGuards.set(name, { lock: lockCall(shared, ctx), guard: ctx.freshName(rn + "_guard", written), alias: rn,
       mutated: ctx.mutated.has(param), copy: isCopy(param.ty), ty: param.ty });
     ctx.declare(name, { rustName: rn, ty: param.ty, mutable: true });
   }
@@ -957,7 +957,11 @@ function emitSharedStatics(app: ExpressApp, out: Out, ctx: Ctx): void {
   out.line();
 }
 
-const lockCall = (shared: Shared) => `${shared.staticName}.lock()${shared.asyncLock ? ".await" : ".unwrap()"}`;
+/** A request that stopped with an error leaves the variable usable for the next ones (expressCaught.ts). */
+function lockCall(shared: Shared, ctx: Ctx): string {
+  if (shared.asyncLock) return `${shared.staticName}.lock().await`;
+  return `${shared.staticName}.lock().unwrap_or_else(${imported("PoisonError", "std::sync::PoisonError", ctx)}::into_inner)`;
+}
 
 /** The parameter of a handler for a shared variable (after the path parameters, in order of use). */
 function sharedParam(route: Route, name: string, ctx: Ctx): ParamInfo {

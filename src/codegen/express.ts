@@ -1255,6 +1255,7 @@ pub fn express_route(router: axum::routing::MethodRouter, allow: &'static str) -
             (headers, allow).into_response()
         })
         .fallback(express_not_found)
+        .layer(axum::middleware::from_fn(express_caught))
 }
 
 /// req.body: the JSON value parsed by express_json, \`{}\` when there was none.
@@ -1409,6 +1410,8 @@ pub async fn express_serve(app: axum::Router, port: impl Into<f64>, ready: impl 
         eprintln!("error: cannot listen on port {port}: {error}");
         std::process::exit(1)
     });
+    express_end_on_error();
+    let app = app.layer(axum::middleware::from_fn(express_caught));
     ready();
     // The address of the client: req.ip, the key of the rate limiters.
     if let Err(error) = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {

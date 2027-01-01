@@ -1720,7 +1720,7 @@ rejected: retries must not be negative
 - `catch` receives `Error`, `TypeError`, `RangeError` and `SyntaxError`, and the failures of `JSON.parse`, `new RegExp`, files, `fetch`, JWT verification and PostgreSQL, with the messages of Node.js.
 - The errors of functions, methods and constructors reach the `try`, at any depth and from any module, also through an interface. See [methodErrors.ts](examples/methodErrors.ts).
 - Only the functions and methods whose errors can reach a `try` return a `Result` in Rust. Elsewhere the code is unchanged.
-- Outside a `try`, `throw` stops the program with a panic.
+- Outside a `try`, `throw` stops the program with a panic. In an Express route or middleware, it ends the request with the 500 page, and the server goes on ([uncaught.ts](examples/http/uncaught.ts)).
 - An error thrown in the callback of `map`, `filter`, `forEach`, `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `reduce` or `reduceRight` reaches the `try` too. In Rust the method becomes a loop that stops at the first error. See [callbackErrors.ts](examples/callbackErrors.ts).
 - So does an error thrown in a callback given to your own functions, methods and constructors: `total(lines, line => check(line))` or `total(lines, check)`. The parameter then takes a function that returns a `Result`. See [functionCallbacks.ts](examples/functionCallbacks.ts).
 - So does an error thrown in an arrow function kept in a `const`: `const check = (n: int): int => ...`. See [arrowErrors.ts](examples/arrowErrors.ts).
@@ -2708,6 +2708,7 @@ use axum::routing::get;
 use axum::routing::post;
 use std::sync::LazyLock;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 
 mod rust_ts {
     pub mod express;
@@ -2725,7 +2726,7 @@ struct User {
 static USERS: LazyLock<Mutex<Vec<User>>> = LazyLock::new(|| Mutex::new(vec![User { id: 1, name: String::from("Ada") }]));
 
 async fn get_users_id(Path(id): Path<String>) -> ExpressResponse {
-    let users_guard = USERS.lock().unwrap();
+    let users_guard = USERS.lock().unwrap_or_else(PoisonError::into_inner);
     let users = &*users_guard;
     let mut res = ExpressResponse::new();
     let Some(user) = users.iter().find(|&u| {
@@ -2739,7 +2740,7 @@ async fn get_users_id(Path(id): Path<String>) -> ExpressResponse {
 }
 
 async fn post_users(incoming: ExpressIncoming, body: ExpressBody) -> ExpressResponse {
-    let mut users_guard = USERS.lock().unwrap();
+    let mut users_guard = USERS.lock().unwrap_or_else(PoisonError::into_inner);
     let users = &mut *users_guard;
     let mut res = ExpressResponse::new();
     if !require_key(&incoming, &mut res) {

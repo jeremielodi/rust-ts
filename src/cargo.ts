@@ -86,10 +86,10 @@ function dependencies(features: Features): string[] {
   return lines;
 }
 
-/** Generated destructors must run when an uncaught throw unwinds a native stack. */
+/** Generated destructors must run when an uncaught throw unwinds a native stack, and a server catches the errors of a request (expressCaught.ts). */
 export function needsUnwind(rust: string, runtime: RuntimeFile[]): boolean {
   const hasDrop = (code: string) => /^\s*impl(?:<.*>)? std::ops::Drop for /m.test(code);
-  return hasDrop(rust) || runtime.some(file => hasDrop(file.code));
+  return hasDrop(rust) || runtime.some(file => file.name === "express" || hasDrop(file.code));
 }
 
 function manifestFor(features: Features, unwind = false, embedded = false): string {

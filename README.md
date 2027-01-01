@@ -1228,6 +1228,8 @@ app.use((err, req, res, next) => {
 
 Déclarez les quatre paramètres, même si `next` ne sert pas. Le compilateur recherche les gestionnaires enregistrés après la route ou le middleware qui appelle `next(error)`. Le gestionnaire peut lire `err.name` et `err.message`, répondre ou transmettre l’erreur au suivant avec `return next(err);`. Sans gestionnaire restant, le serveur renvoie la page 500 de production.
 
+Une erreur qu’aucun `try` n’attrape dans une route ou un middleware (`throw`, `new URL("x")`, `JSON.parse`, une requête SQL…) donne aussi la page 500, et le serveur continue. Elle n’atteint pas encore les gestionnaires `(err, req, res, next)` : pour cela, attrape-la et appelle `next(error)`. Dans une route `async`, Express 4 arrête le processus ; rust-ts répond 500, comme Express 5. Une erreur dans un `setTimeout` ou un écouteur WebSocket arrête toujours le serveur, comme Node.js. Voir [uncaught.ts](examples/http/uncaught.ts).
+
 Les gestionnaires synchrones se déclarent dans le fichier de l’application avec une fonction nommée, une flèche écrite sur place ou une flèche stockée dans une constante. Dans un bloc `catch`, transmettez explicitement l’erreur avec `return next(err);`. Les rejets de promesses et les exceptions ne sont pas transmis automatiquement. Les gestionnaires d’erreur montés sur un chemin et la reprise par `next()` sans argument restent à implémenter.
 
 #### Middleware d'application et de router
