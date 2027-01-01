@@ -89,6 +89,10 @@ export const TEMPLATE = ty("crate::RustTsTemplate");
 export const SAFE_TEXT = ty("crate::RustTsSafeString");
 /** The result of Papa.parse<T>, whose argument is T (csv.ts). */
 export const CSV_RESULT = ty("crate::RustTsCsvResult"), CSV_ERROR = ty("crate::RustTsCsvError"), CSV_META = ty("crate::RustTsCsvMeta");
+/** The handles on a workbook of exceljs, and the value of a cell (excel.ts). */
+export const EXCEL_BOOK = ty("crate::RustTsWorkbook"), EXCEL_SHEET = ty("crate::RustTsWorksheet"), EXCEL_ROW = ty("crate::RustTsRow"),
+  EXCEL_COLUMN = ty("crate::RustTsColumn"), EXCEL_CELL = ty("crate::RustTsCell"), CELL_VALUE = ty("crate::RustTsCellValue");
+const EXCEL_TYPES: Record<string, Ty> = { "xl:book": EXCEL_BOOK, "xl:sheet": EXCEL_SHEET, "xl:row": EXCEL_ROW, "xl:column": EXCEL_COLUMN, "xl:cell": EXCEL_CELL, "xl:value": CELL_VALUE };
 /** Record<string, T>: the name of the runtime type (records.ts). */
 export const RECORD = "crate::RustTsRecord";
 /** A caught error (`catch (e)`, `e as Error`): see errors.ts. */
@@ -204,6 +208,7 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
   if (name === "hb:safe") return SAFE_TEXT;
   if (name === "csv:result") return { ...CSV_RESULT, args: args.length === 1 ? [resolveType(args[0]!, userTypes)] : [UNKNOWN] };
   if (name === "csv:error" || name === "csv:meta") return name === "csv:error" ? CSV_ERROR : CSV_META;
+  if (Object.hasOwn(EXCEL_TYPES, name)) return EXCEL_TYPES[name]!;
   if (name === "bigint" && !args.length) return BIGINT;
   if (name === "RegExp" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("RegExp takes no type arguments", pos);

@@ -2520,6 +2520,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Accents | `text.normalize(form)` with `"NFC"`, `"NFD"`, `"NFKC"` or `"NFKD"`, written in the call | [accents.ts](examples/accents.ts) |
 | HTML templates | `handlebars`: `compile`, `registerHelper`, `registerPartial`, `escapeExpression`, `SafeString`, and the built-in helpers `if`, `unless`, `each`, `with` and `lookup` | [handlebars.ts](examples/handlebars.ts) |
 | CSV | `papaparse`: `unparse` from objects, records or arrays, `parse<T>` into an interface, a `Record` or an array, `BYTE_ORDER_MARK` | [csvExport.ts](examples/csvExport.ts) |
+| Excel | `exceljs`: workbooks, sheets, rows, columns and cells, formulas, links, rich texts, styles, merged cells, filters, views, data validation, conditional formats, page setup, `writeBuffer`, `writeFile` | [excelExport.ts](examples/excelExport.ts) |
 | Dictionary order | `a.localeCompare(b)`, with a language, `sensitivity` and `numeric` | [dictionary.ts](examples/dictionary.ts) |
 | Totals and bases | `reduce` with a first value of `0` for ints, longs and doubles; `n.toString(16)` | [totals.ts](examples/totals.ts) |
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |
@@ -2530,6 +2531,8 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 A Handlebars template is read at run time, so it can come from a file. `const page = Handlebars.compile(source)` can be shared by the routes of a server. A helper is an arrow function or a top-level function with typed parameters: a value of another type in the template is an error that `try` catches, where Node.js goes on with it. An optional parameter that the template does not give is `undefined`, where the npm package passes its `options` object. Block helpers (`options.fn`), partial blocks and dates in the data are refused.
 
 `Papa.parse<T>` reads the rows into the type of the program. The fields must agree with the options: a number or a boolean needs `dynamicTyping`, and a text refuses it, so name the columns, as in `dynamicTyping: { price: true }`. A value of another type is an error that `try` catches, such as `data[2].price: expected a number, not "abc"`, where papaparse keeps the text. `Papa.unparse` needs `columns` when a field is optional, because papaparse takes the columns from the first row.
+
+A workbook of `exceljs` is written, not read yet: `readFile`, `load` and reading `cell.value` are refused, as are images, tables, notes, `insertRow` and `spliceRows`. `sheet.addRow` takes an array, an object, an interface or a `Record`, and the fields go to the columns with the same `key`. An unknown option is refused when compiling, where exceljs ignores it. The errors of exceljs, such as two sheets with the same name, have the same messages and `try` catches them. `await book.xlsx.writeBuffer()` gives the file to `res.send`; a function that returns it has the type `Promise<ExcelJS.Buffer>`. A `NaN` or infinite number is written as `#NUM!`.
 
 File writing and request options of `fetch` are not available yet.
 

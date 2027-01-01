@@ -2749,6 +2749,15 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
     ctx.ctorLocals = locals;
     const assignCount = new Map<string, number>();
     for (const a of assigns) if (a) assignCount.set(a.field, (assignCount.get(a.field) ?? 0) + 1);
+    // `items: int[] = [1];` then `this.n = this.items.length`: the field has its first value before the body.
+    for (const name of readBeforeAssigned(head, fieldAssign)) {
+      const decl = s.fields.find(f => f.name === name), f = info.fields.get(name);
+      if (!decl?.init || !f || sig.params.some(p => rustName(p.name) === rustName(name))) continue;
+      const mut = assignCount.has(name) || isFieldMutatedInCtor(head, name) ? "mut " : "";
+      out.line(`let ${mut}${rustName(name)}${decl.init.kind === "ArrayExpr" && !decl.init.items.length ? `: ${renderType(f.ty, ctx.uses)}` : ""} = ${emitOwned(decl.init, ctx, f.ty)};`);
+      locals.add(name);
+      values.set(name, rustName(name));
+    }
     for (const st of head) {
       const a = fieldAssign(st);
       if (a && a.op === "=" && !locals.has(a.field)) {
@@ -2800,6 +2809,19 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
   out.line("}");
   out.comments(ctor?.after);
   ctx.popScope();
+}
+
+/** The fields that a constructor reads or changes before a statement assigns them. */
+function readBeforeAssigned(body: Stmt[], assigned: (s: Stmt) => { field: string; value: Expr; op: string } | undefined): Set<string> {
+  const found = new Set<string>(), done = new Set<string>();
+  for (const st of body) {
+    const a = assigned(st), whole = a?.op === "=" ? a : undefined;
+    forEachExpr(whole ? [{ kind: "ExprStmt", expr: whole.value, pos: st.pos }] : [st], e => {
+      if (e.kind === "MemberExpr" && e.object.kind === "ThisExpr" && !done.has(e.property)) found.add(e.property);
+    });
+    if (whole) done.add(whole.field);
+  }
+  return found;
 }
 
 function isFieldMutatedInCtor(body: Stmt[], field: string): boolean {

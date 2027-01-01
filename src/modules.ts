@@ -11,6 +11,7 @@ import { lowerPg, lowerPgDateParser } from "./codegen/postgres.js";
 import { DOTENV_AT_START, isDotenvImport, lowerDotenv } from "./codegen/dotenv.js";
 import { lowerHandlebars } from "./codegen/handlebars.js";
 import { lowerCsv } from "./codegen/csv.js";
+import { lowerExcel } from "./codegen/excel.js";
 import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./codegen/moduleConstants.js";
 import { STRING } from "./codegen/types.js";
 import { authPackages, lowerAuth } from "./codegen/auth.js";
@@ -298,6 +299,7 @@ export function compileModules(source: string, file: string, program: Program, e
       const builtin = new Set([...authPackages, "@socket.io/postgres-adapter", "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
       builtin.add("handlebars");
       builtin.add("papaparse");
+      builtin.add("exceljs");
       builtin.add("os");
       builtin.add("node:os");
       builtin.add("url");
@@ -361,6 +363,10 @@ export function compileModules(source: string, file: string, program: Program, e
         }
         if (imp.source === "papaparse") {
           lowerCsv(unit.program, imp);
+          continue;
+        }
+        if (imp.source === "exceljs") {
+          lowerExcel(unit.program, imp, unit.ctx);
           continue;
         }
         if (authPackages.has(imp.source)) {

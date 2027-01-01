@@ -144,6 +144,8 @@ import { countsRounded, refuseNumberMix } from "./numberMix.js";
 import { emitStaticRead, emitStaticWrite, staticCellType } from "./staticFields.js";
 import { emitHandlebars, handlebarsSig } from "./handlebars.js";
 import { csvSig, emitCsv } from "./csv.js";
+import { emitExcel, emitExcelNew, excelNewType, excelSig, refuseExcelPrint, resolveExcelRead } from "./excel.js";
+import { doubleElements } from "./numberLists.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -295,7 +297,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (hasSpread(e)) return arraySpreadType(e, ctx);
       // [key, value] of a list of entries (entryPairs.ts).
       if (e.tuple) return e.tuple === true ? ty("Tuple", ...e.items.map(i => asStored(inferType(i.value, ctx)))) : resolveType(e.tuple, ctx.types);
-      return ty("Vec", e.items[0] ? asStored(inferType(e.items[0].value, ctx)) : UNKNOWN);
+      return ty("Vec", doubleElements(e.items, item => inferType(item, ctx)) ?? (e.items[0] ? asStored(inferType(e.items[0].value, ctx)) : UNKNOWN));
     case "SpreadExpr": return UNKNOWN; // Only arrays and calls accept it (arraySpread.ts).
     case "OptionalExpr": return optionalChainType(e, ctx); // u?.name (optionalChain.ts)
     case "RegexExpr": return REGEXP;
@@ -383,7 +385,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (e.className === "Arena" && ctx.unbound(e.className)) return arenaType(e, ctx);
       if (e.className === "Volatile" && ctx.unbound(e.className)) return volatileType(e, ctx);
       if (isDateNew(e, ctx)) return DATE;
-      const url = urlNewType(e, ctx);
+      const url = urlNewType(e, ctx) ?? excelNewType(e);
       if (url) return url;
       if (isRegExpNew(e, ctx)) return REGEXP;
       if (isNumberFormatNew(e, ctx)) return NUMBER_FORMAT;
@@ -397,7 +399,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return constructorInstance(e, ctx).sig.ret;
     }
     case "MemberExpr":
-      if (resolveGetter(e, ctx, inferType)) return inferType(e, ctx);
+      if (resolveExcelRead(e, ctx) || resolveGetter(e, ctx, inferType)) return inferType(e, ctx);
       { const cell = staticCellType(e, ctx); if (cell) return cell; }
       if (mathConstant(e, ctx) || floatConstant(e, ctx)) return F64; // Math.PI (math.ts)
       return memberType(e, ctx);
@@ -462,7 +464,7 @@ function memberType(e: MemberExpr, ctx: Ctx): Ty {
     if (e.property === "url") return STRING;
     fail("unsupported Response property " + e.property, e.pos);
   }
-  if ((objTy.typedBytes || objTy === DATA_VIEW) && ["byteLength", "byteOffset"].includes(e.property)) return I32;
+  if ((objTy.typedBytes || objTy === DATA_VIEW) && ["byteLength", "byteOffset"].includes(e.property) || isBytes(objTy) && e.property === "byteLength") return I32;
   if (e.property === "length" && (isString(objTy) || objTy.name === "Vec" || objTy.name === "Tuple")) return I32;
   const collection = collectionMemberType(objTy, e.property);
   if (collection) return collection;
@@ -582,6 +584,7 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     // console.log(d) shows the ISO text; `${d}` would be the text of toString (dates.ts).
     if (t.name === DATE.name && !part.printed) refuseDateText(part.expr);
     if (part.printed) refuseUrlPrint(t, part.expr.pos);
+    refuseExcelPrint(t, part.expr.pos);
     // An optional value shows `undefined` or the value (optionalOutput.ts).
     const optional = shownOptional(part.expr, t, ctx, !!part.printed);
     if (optional?.inner.enum) markDisplayed(optional.inner, ctx);
@@ -759,7 +762,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         const values = e.items.map((item, i) => emitOwned(item.value, ctx, pair.args[i]));
         return `(${values.join(", ")}${values.length === 1 ? "," : ""})`;
       }
-      const elem = expected?.name === "Vec" ? expected.args[0] : undefined;
+      const elem = expected?.name === "Vec" && expected.args[0] && isKnown(expected.args[0]) ? expected.args[0] : doubleElements(e.items, item => inferType(item, ctx))
+        ?? (expected?.name === "Vec" ? expected.args[0] : undefined);
       if (!elem && !e.items.length) fail("an empty array needs a type", e.pos, "const xs: int[] = [];");
       if (!elem) {
         const types = e.items.map(item => inferType(item.value, ctx));
@@ -892,7 +896,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (isStep(e)) return emitStaticWrite(e, ctx) ?? emitStep(e, emitAssignment({ ...e, gives: undefined }, ctx), ctx);
       return fail("an assignment cannot be used as a value", e.pos, "write it as a separate statement");
     case "MemberExpr":
-      if (resolveGetter(e, ctx, inferType)) return emitExpr(e, ctx, expected);
+      if (resolveExcelRead(e, ctx) || resolveGetter(e, ctx, inferType)) return emitExpr(e, ctx, expected);
       { const cell = emitStaticRead(e, ctx); if (cell) return cell; }
       if (isExitCode(e, ctx)) return "crate::rust_ts_exit_code()";
       { const constant = floatConstant(e, ctx); if (constant) return constant; }
@@ -923,7 +927,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (e.className === "Arena" && ctx.unbound(e.className)) return emitArena(e, ctx);
       if (e.className === "Volatile" && ctx.unbound(e.className)) return emitVolatile(e, ctx);
       if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
-      const url = emitUrlNew(e, ctx);
+      const url = emitUrlNew(e, ctx) ?? emitExcelNew(e, ctx);
       if (url) return url;
       if (isRegExpNew(e, ctx)) return emitRegExpNew(e, ctx);
       if (isNumberFormatNew(e, ctx)) return emitNumberFormatNew(e, ctx);
@@ -1329,7 +1333,7 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
     return emitRowCount(e, e.object.kind === "Identifier" ? ctx.lookup(e.object.name) : undefined, obj);
   }
   if (!e.delegated) checkAccess(ctx, objTy.name, e.property, e.pos);
-  if (objTy.typedBytes || objTy === DATA_VIEW) {
+  if (objTy.typedBytes || objTy === DATA_VIEW || isBytes(objTy) && e.property === "byteLength") {
     if (e.property === "byteLength") return obj + ".len() as i32";
     if (e.property === "byteOffset") {
       const info = varOf(e.object, ctx);
@@ -1424,7 +1428,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const os = libcSig(e, ctx);
   if (os) return os;
   if (isCStrRead(e, ctx)) return { params: [{ name: "pointer", ty: ty("$Ptr", ty("i8")) }], ret: STRING };
-  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? urlStaticSig(e, ctx) ?? handlebarsSig(e, ctx) ?? csvSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
+  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? urlStaticSig(e, ctx) ?? handlebarsSig(e, ctx) ?? excelSig(e, ctx) ?? csvSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1849,7 +1853,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         "only user-defined generic class methods accept type arguments");
     }
   }
-  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitUrlCall(e, ctx) ?? emitHandlebars(e, ctx) ?? emitCsv(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
+  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitUrlCall(e, ctx) ?? emitHandlebars(e, ctx) ?? emitExcel(e, ctx) ?? emitCsv(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   const dropped = emitDrop(e, ctx);

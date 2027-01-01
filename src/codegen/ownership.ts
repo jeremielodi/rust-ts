@@ -73,6 +73,7 @@ import { isTypedValue } from "./typedValues.js";
 import { namedField, presentAnd } from "./valueForms.js";
 import { placeOfConstant } from "./constantPlaces.js";
 import { lowerParamsLoop, lowerUrlNew, lowerUrlWrite, refuseNullTest, urlConstructor, urlNewType } from "./urls.js";
+import { lowerExcelLoop, lowerExcelWrite, resolveExcelRead } from "./excel.js";
 import { changedThis } from "./constructorCalls.js";
 
 
@@ -497,7 +498,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "MemberExpr":
-          if (resolveGetter(e, ctx, inferType)) { visit(e, mode); break; }
+          if (resolveExcelRead(e, ctx) || resolveGetter(e, ctx, inferType)) { visit(e, mode); break; }
           assertRecordValue(e, ctx);
           if (mode === "mut") refuseSharedChange(e, ctx);
           readsBorrow(e.object, e, ctx);
@@ -552,7 +553,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         }
         case "AssignExpr":
-          if (lowerUrlWrite(e, ctx)) { visit(e, mode); break; }
+          if (lowerUrlWrite(e, ctx) || lowerExcelWrite(e, ctx)) { visit(e, mode); break; }
           if (resolveSetter(e, ctx, inferType)) { visit(e, mode); break; }
           checkGetterUse(e, ctx, inferType);
           lowerRecordUpdate(e, ctx);
@@ -1069,7 +1070,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         case "LoopControl": if (!armDepth) flow.leave(s.op, s.levels); break;
         case "ExprStmt":
-          if (lowerParamsLoop(s, ctx)) { stmt(s); break; }
+          if (lowerParamsLoop(s, ctx) || lowerExcelLoop(s, ctx)) { stmt(s); break; }
           flow.unused(s.expr); ctx.readInPlace.add(s.expr); visit(s.expr); break;
         // A yielded value goes to the loop that reads the stream.
         case "YieldStmt": visit(s.value, "owned"); break;

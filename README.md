@@ -118,6 +118,7 @@ Le fichier généré ne contient que la traduction de ton programme. Le code de 
 | `rust_ts/auth.rs` | `jsonwebtoken` ou `bcrypt` |
 | `rust_ts/template.rs` | `handlebars` |
 | `rust_ts/csv.rs` | `papaparse` |
+| `rust_ts/excel.rs` | `exceljs` |
 | `rust_ts/ws.rs` | `ws` (`WebSocketServer` attaché au serveur Express) |
 
 Le programme déclare seulement les modules qu'il utilise, puis importe les noms dont il a besoin :
@@ -1964,6 +1965,53 @@ for (const line of result.data) console.log(line.name, line.price);
 - Sans `dynamicTyping`, papaparse donne des textes, même si l'interface annonce un nombre. rust-ts refuse donc un champ numérique sans cette option, et un champ texte avec elle : écris `dynamicTyping: { price: true }`, avec les seules colonnes à convertir.
 - Une valeur qui n'a pas le type de sa colonne donne une erreur que `try/catch` intercepte : `data[2].price: expected a number, not "abc"`. Node.js garderait le texte. Une colonne absente donne aussi une erreur, sauf si le champ est optionnel. Une ligne vide à la fin du fichier compte comme une ligne : utilise `skipEmptyLines: true`.
 - Ne sont pas pris en charge : la lecture par morceaux (`step`, `chunk`), `download`, `worker`, et les dates, à lire comme des textes.
+
+### Classeurs Excel avec exceljs
+
+[excelExport.ts](examples/excelExport.ts) crée un classeur avec l'API du package `exceljs` :
+
+```ts
+import ExcelJS from "exceljs";
+
+interface Sale { product: string; price: double }
+
+const sales: Sale[] = [{ product: "Thé", price: 2.5 }, { product: "Tasse", price: 4 }];
+const book = new ExcelJS.Workbook();
+const sheet = book.addWorksheet("Ventes", { views: [{ state: "frozen", ySplit: 1 }] });
+sheet.columns = [
+  { header: "Produit", key: "product", width: 20 },
+  { header: "Prix", key: "price", width: 12, style: { numFmt: '#,##0.00 "€"' } },
+];
+sheet.getRow(1).font = { bold: true };
+for (const sale of sales) sheet.addRow(sale);          // chaque champ va dans la colonne de même clé
+sheet.getCell("B4").value = { formula: "SUM(B2:B3)" };
+await book.xlsx.writeFile("ventes.xlsx");
+```
+
+**Ce que tu peux écrire**
+
+- Dans une cellule : un texte, un nombre, un booléen, une date, `{ formula, result }`, `{ text, hyperlink, tooltip }`, `{ richText }` ou `{ error }`. Une ligne est un tableau, un objet, une interface ou un `Record`.
+- Les styles d'une cellule, d'une ligne ou d'une colonne : `font`, `fill` (dégradés compris), `border`, `alignment`, `numFmt`, `protection`.
+- La feuille : `mergeCells`, `autoFilter`, `views` (volets figés, zoom, quadrillage), `dataValidation`, `addConditionalFormatting`, la largeur, le plan et le masquage des lignes et des colonnes, `pageSetup`, `headerFooter`, les sauts de page.
+- `eachSheet`, `eachRow` et `eachCell` parcourent le classeur. Une fonction peut recevoir `ExcelJS.Worksheet`, `ExcelJS.Row` ou `ExcelJS.Cell`, et une constante peut avoir le type `Partial<ExcelJS.Font>`.
+
+**Dans une route Express**, envoie le fichier sans l'écrire sur le disque :
+
+```ts
+res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+res.setHeader("Content-Disposition", 'attachment; filename="ventes.xlsx"');
+res.send(await book.xlsx.writeBuffer());
+```
+
+Une fonction qui renvoie ce fichier a le type `Promise<ExcelJS.Buffer>`.
+
+**À savoir**
+
+- Une option inconnue est refusée à la compilation (`the option bolt of font is not supported`). exceljs l'ignorerait.
+- Les erreurs d'exceljs, comme deux feuilles du même nom ou des cellules déjà fusionnées, ont le même message et `try/catch` les intercepte.
+- Une formule sans `result` est calculée par Excel à l'ouverture du fichier.
+- Un nombre `NaN` ou infini s'affiche `#NUM!` dans la cellule.
+- Ne sont pas encore pris en charge : la lecture d'un classeur (`readFile`, `load`, et lire `cell.value`), les images, les tableaux (`addTable`), les notes, la protection par mot de passe, `insertRow`, `spliceRows`, les graphiques et les tableaux croisés.
 
 ## Analyse TypeScript avec Oxc
 
