@@ -23,6 +23,7 @@ import { helmetUse, type HelmetHeaders } from "./expressHelmet.js";
 import { declareRateLimits, refuseRateLimitUses } from "./expressRateLimit.js";
 import { declareUploads, finishUpload, lowerUploadReads, refuseUploadLayer, refuseUploadUses, uploadOf } from "./expressMulter.js";
 import { readsEnv } from "./processEnv.js";
+import { bodyOptions } from "./expressLimits.js";
 
 export const EXPRESS_APP = ty("express.Application");
 export const EXPRESS_RES = ty("crate::ExpressResponse");
@@ -57,6 +58,8 @@ export interface Middleware {
   kind: "json" | "cors" | "morgan" | "layer" | "static" | "urlencoded" | "helmet";
   /** morgan("dev"), express.urlencoded({ extended: true }). */
   format?: "dev" | "tiny" | "extended" | "simple";
+  /** express.json({ limit: "10mb" }): in bytes (expressLimits.ts). */
+  limit?: string;
   /** `app.use(authenticate)`: the layer function (expressMiddleware.ts). */
   layer?: string;
   /** `app.use(express.static(root))` (expressStatic.ts). */
@@ -441,9 +444,9 @@ function middleware(arg: Expr, imports: ExpressImports, allowed: Set<Expr>): Mid
   if (arg.kind === "CallExpr" && !arg.awaited && !arg.typeArgs) {
     const c = arg.callee;
     if (c.kind === "MemberExpr" && c.property === "json" && c.object.kind === "Identifier" && c.object.name === imports.express) {
-      if (arg.args.length) fail("express.json() options are not supported yet", arg.pos);
+      const { limit } = bodyOptions(arg, "express.json");
       allowed.add(c.object);
-      return { kind: "json" };
+      return { kind: "json", ...(limit && { limit }) };
     }
     if (c.kind === "Identifier" && c.name === imports.cors) {
       if (arg.args.length) fail("cors() options are not supported yet", arg.pos);
@@ -1318,6 +1321,12 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ExpressBody {
 /// express.json(): body-parser's defaults (application/json, 100kb, strict).
 #[allow(dead_code)]
 pub async fn express_json(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    express_json_up_to(request, next, 102_400).await
+}
+
+/// express.json({ limit }): in bytes, 413 for a larger body.
+#[allow(dead_code)]
+pub async fn express_json_up_to(request: axum::extract::Request, next: axum::middleware::Next, limit: usize) -> axum::response::Response {
     use axum::http::{header, StatusCode};
     let (mut parts, body) = request.into_parts();
     let headers = &parts.headers;
@@ -1337,7 +1346,7 @@ pub async fn express_json(request: axum::extract::Request, next: axum::middlewar
         if !charset.starts_with("utf-") || !encoding.eq_ignore_ascii_case("identity") {
             return fail(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
-        let Ok(bytes) = axum::body::to_bytes(body, 102_400).await else {
+        let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
             return fail(StatusCode::PAYLOAD_TOO_LARGE);
         };
         let text = String::from_utf8_lossy(&bytes);

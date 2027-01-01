@@ -42,7 +42,7 @@ describe("Express form bodies", () => {
   });
 
   it("refuses what it cannot translate", () => {
-    expect(errorOf(`app.use(express.urlencoded({ limit: "1mb" }));\n${route}`).message).toMatch(/the options of express\.urlencoded are not supported yet, except extended/);
+    expect(errorOf(`app.use(express.urlencoded({ parameterLimit: 10 }));\n${route}`).message).toMatch(/the options of express\.urlencoded are not supported yet, except extended/);
     expect(errorOf(`app.use(express.urlencoded({ extended: true }));\napp.use(express.urlencoded({ extended: false }));\n${route}`).message)
       .toMatch(/this middleware is already used/);
     expect(errorOf(`${route}\napp.use(express.urlencoded({ extended: true }));`).message).toMatch(/req\.body needs app\.use\(express\.json\(\)\) before the routes/);

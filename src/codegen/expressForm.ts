@@ -12,42 +12,50 @@
 import type { Expr } from "../ast.js";
 import { fail } from "./context.js";
 import type { ExpressImports, Middleware } from "./express.js";
+import { bodyOptions } from "./expressLimits.js";
 
 /** `express.urlencoded()`, `express.urlencoded({ extended: true })`: undefined for the other middleware. */
 export function urlencodedUse(arg: Expr, imports: ExpressImports, allowed: Set<Expr>): Middleware | undefined {
   if (arg.kind !== "CallExpr" || arg.callee.kind !== "MemberExpr" || arg.callee.property !== "urlencoded" ||
       arg.callee.object.kind !== "Identifier" || arg.callee.object.name !== imports.express) return undefined;
-  const [options] = arg.args;
-  let extended = true;
-  if (options) {
-    const field = options.kind === "ObjectExpr" && options.fields.length === 1 ? options.fields[0] : undefined;
-    if (arg.args.length > 1 || !field || field.name !== "extended" || field.value.kind !== "Literal" || typeof field.value.value !== "boolean")
-      fail("the options of express.urlencoded are not supported yet, except extended", options.pos, "express.urlencoded({ extended: true })");
-    extended = field.value.value;
-  }
+  const { limit, options } = bodyOptions(arg, "express.urlencoded", ["extended"]);
+  const extended = options.extended ?? true;
+  if (typeof extended !== "boolean") fail("extended is true or false", arg.pos, "express.urlencoded({ extended: true })");
   allowed.add(arg.callee.object);
-  return { kind: "urlencoded", format: extended ? "extended" : "simple" };
+  return { kind: "urlencoded", format: extended ? "extended" : "simple", ...(limit && { limit }) };
 }
 
 export function formRuntime(rust: string): string {
-  if (!/\bexpress_urlencoded_(extended|simple)\b/.test(rust)) return "";
+  if (!/\bexpress_urlencoded_(extended|simple)(_up_to)?\b/.test(rust)) return "";
   return String.raw`
 
 /// express.urlencoded({ extended: true }): the body parsed as qs parses it.
 #[allow(dead_code)]
 pub async fn express_urlencoded_extended(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
-    express_urlencoded(request, next, true).await
+    express_urlencoded(request, next, true, 102_400).await
+}
+
+/// express.urlencoded({ extended: true, limit }): in bytes, 413 for a larger body.
+#[allow(dead_code)]
+pub async fn express_urlencoded_extended_up_to(request: axum::extract::Request, next: axum::middleware::Next, limit: usize) -> axum::response::Response {
+    express_urlencoded(request, next, true, limit).await
 }
 
 /// express.urlencoded({ extended: false }): the body parsed as querystring parses it.
 #[allow(dead_code)]
 pub async fn express_urlencoded_simple(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
-    express_urlencoded(request, next, false).await
+    express_urlencoded(request, next, false, 102_400).await
+}
+
+/// express.urlencoded({ extended: false, limit }): in bytes, 413 for a larger body.
+#[allow(dead_code)]
+pub async fn express_urlencoded_simple_up_to(request: axum::extract::Request, next: axum::middleware::Next, limit: usize) -> axum::response::Response {
+    express_urlencoded(request, next, false, limit).await
 }
 
 /// body-parser's defaults: application/x-www-form-urlencoded, utf-8, 100kb, 1000 parameters.
 #[allow(dead_code)]
-async fn express_urlencoded(request: axum::extract::Request, next: axum::middleware::Next, extended: bool) -> axum::response::Response {
+async fn express_urlencoded(request: axum::extract::Request, next: axum::middleware::Next, extended: bool, limit: usize) -> axum::response::Response {
     use axum::http::{header, StatusCode};
     let (mut parts, body) = request.into_parts();
     let headers = &parts.headers;
@@ -72,7 +80,7 @@ async fn express_urlencoded(request: axum::extract::Request, next: axum::middlew
     if charset != "utf-8" || !encoding.eq_ignore_ascii_case("identity") {
         return fail(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-    let Ok(bytes) = axum::body::to_bytes(body, 102_400).await else {
+    let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
         return fail(StatusCode::PAYLOAD_TOO_LARGE);
     };
     let text = String::from_utf8_lossy(&bytes);

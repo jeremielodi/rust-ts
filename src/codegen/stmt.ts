@@ -116,6 +116,7 @@ import { dropThrownTries } from "./expressThrown.js";
 import { changesThis, splitConstructor } from "./constructorCalls.js";
 import { emitStaticCells, liftStatics } from "./staticFields.js";
 import { shareUnnamedTypes } from "./unnamedTypes.js";
+import { limitedLayer } from "./expressLimits.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
 export class Out {
@@ -1133,7 +1134,7 @@ function emitRouter(app: ExpressApp, out: Out, ctx: Ctx): void {
     layers.forEach((m, i) => {
       const handler = m.layer ? rustName(m.layer) : m.format ? `express_${m.kind}_${m.format}` : "express_" + m.kind;
       const layer = m.files ? emitStaticLayer(m.files, ctx) : m.helmet ? emitHelmetLayer(m.helmet, ctx)
-        : `${imported("from_fn", "axum::middleware::from_fn", ctx)}(${handler})`;
+        : `${imported("from_fn", "axum::middleware::from_fn", ctx)}(${m.limit ? limitedLayer(handler, m.limit) : handler})`;
       out.indent();
       out.comments(m.comments);
       out.dedent();

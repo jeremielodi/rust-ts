@@ -1054,6 +1054,7 @@ Le même fichier tourne sous Node.js avec le vrai Express (`node --import tsx ex
 
 - Routes : `app.get`, `app.post`, `app.put`, `app.patch` et `app.delete`, avec des chemins fixes et des paramètres `:nom`. Une route masquée par une route précédente est refusée à la compilation, comme toute paire de routes qu'Axum et Express départageraient différemment.
 - Réponses : `res.status(code)`, `res.send(texte)` (`text/html`) et `res.json(valeur)`. Un littéral objet devient `serde_json::json!` dans l'ordre des clés, une interface locale dérive `Serialize`, et les nombres s'écrivent comme `JSON.stringify` (`2`, `1e+21`). `return res.json(...)` est accepté.
+- Taille maximale du corps : `express.json({ limit: "10mb" })` et `express.urlencoded({ extended: true, limit: "1mb" })`, en `kb`, `mb`, `gb` ou en octets (`2 * 1024 * 1024`). Sans `limit`, c'est 100 ko. Au-delà, la réponse est la page 413 d'Express. La taille d'un fichier envoyé par un formulaire se règle dans multer : `limits: { fileSize: 5 * 1024 * 1024 }`. Voir [bodyLimits.ts](examples/http/bodyLimits.ts).
 - Middleware : `express.json()` (règles de body-parser : `application/json`, 100 ko, mode strict), `cors()` avec ses options par défaut, et `morgan("dev")` ou `morgan("tiny")`. Il se déclare avant les routes et s'exécute dans l'ordre d'Express.
 - `const user: User = req.body;` décode le corps JSON avec Serde. Un corps mal formé renvoie la même page 400 qu'Express.
 - Une variable de niveau supérieur utilisée par les handlers devient un `static LazyLock<...>`. Si aucun handler ne la modifie (un pool pg, un réglage), elle n'a pas de verrou. Une constante de ce type peut aussi servir dans `main` avant `app.listen`. Sinon, elle est derrière un `Mutex`, et chaque handler sans `await` la verrouille pendant toute son exécution, comme le fil unique de Node.js. Une variable modifiée ne peut servir qu'aux handlers, en dehors de sa déclaration.
@@ -1529,7 +1530,7 @@ app.post("/contact", (req, res) => {
 
 - `express.urlencoded()` lit les corps `application/x-www-form-urlencoded` comme body-parser : UTF-8, 100 ko au plus (413 au-delà), 1000 paramètres au plus (413), un autre charset donne 415. `+` devient une espace, et les échappements `%XX` sont décodés comme qs (`extended: true`, le défaut) ou querystring (`extended: false`).
 - Le corps remplit le même `req.body` que `express.json()` : une même route accepte le formulaire et sa version JSON. Les valeurs d’un formulaire sont des chaînes, donc l’interface n’a que des champs `string` ou `string` facultatifs. Une clé répétée (`tag=a&tag=b`) donne un tableau et une clé à crochets (`name[first]=a`) un objet : un champ `string` les refuse, comme un champ obligatoire absent, avec la page 400 d’Express (Node.js passe ces valeurs au handler malgré le type).
-- La seule option prise en charge est `extended`.
+- Les options prises en charge sont `extended` et `limit`.
 
 Voir [forms.ts](examples/http/forms.ts), comparé à Node.js par `tests/forms.test.ts`.
 
