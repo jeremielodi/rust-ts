@@ -2012,7 +2012,48 @@ Une fonction qui renvoie ce fichier a le type `Promise<ExcelJS.Buffer>`.
 - Les erreurs d'exceljs, comme deux feuilles du même nom ou des cellules déjà fusionnées, ont le même message et `try/catch` les intercepte.
 - Une formule sans `result` est calculée par Excel à l'ouverture du fichier.
 - Un nombre `NaN` ou infini s'affiche `#NUM!` dans la cellule.
-- Ne sont pas encore pris en charge : la lecture d'un classeur (`readFile`, `load`, et lire `cell.value`), les images, les tableaux (`addTable`), les notes, la protection par mot de passe, `insertRow`, `spliceRows`, les graphiques et les tableaux croisés.
+- Ne sont pas encore pris en charge : les images, les tableaux (`addTable`), les notes, la protection par mot de passe, `insertRow`, `spliceRows`, les graphiques et les tableaux croisés.
+
+#### Lire un classeur
+
+[excelImport.ts](examples/excelImport.ts) lit une liste de prix, la vérifie, puis remplit un modèle :
+
+```ts
+const book = new ExcelJS.Workbook();
+await book.xlsx.readFile("prix.xlsx");                 // ou load(fichier), avec un Buffer
+const sheet = book.worksheets[0];
+sheet.eachRow((row, number) => {
+  const value = row.getCell(2).value;
+  if (typeof value === "number") console.log(number, value * 2);           // un double
+  else if (typeof value === "string") console.log(number, value.trim());   // un texte
+  else if (value instanceof Date) console.log(number, value.toISOString());
+  else if (value === null) console.log(number, "vide");
+});
+```
+
+- Le type d'une cellule n'est connu qu'à l'exécution. Un test le prouve, comme en TypeScript : dans la branche, après un `return` ou un `continue`, et dans `&&` et `? :`. Le compilateur refuse `value.trim()` sans test.
+- `cell.text` donne le texte de n'importe quelle cellule, et `cell.result` le résultat d'une formule. Tu peux aussi écrire `String(value)`, `Number(value)`, `value ?? ""` ou `` `${value}` ``.
+- `value as string`, `as double`, `as int`, `as boolean` et `as Date` vérifient la cellule. Un autre contenu lève une erreur que `try/catch` intercepte (`the cell holds a text, not a number`). Node.js ne vérifie pas un cast.
+- Une cellule vide vaut `null`. C'est le seul endroit où rust-ts accepte `null`, et seulement dans un fichier qui importe `exceljs`.
+- Un classeur lu se modifie et s'enregistre : c'est un modèle dont tu remplis les cellules. Les styles se copient (`cell.style = model.style`, `{ ...cell.font, bold: true }`).
+
+Dans une route, lis le fichier envoyé par un formulaire, avec une taille maximale :
+
+```ts
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+app.post("/import", upload.single("file"), async (req, res) => {
+  const file = req.file;
+  if (!file) { res.status(400).json({ error: "no file" }); return; }
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(file.buffer as unknown as ExcelJS.Buffer);   // le cast que demandent les types d'exceljs
+  res.json({ rows: book.worksheets[0].rowCount });
+});
+```
+
+> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : images, notes, tableaux, protection des feuilles, graphiques et tableaux croisés. Garde le fichier d'origine.
+
+Le texte d'une date (`cell.text`) est au format ISO, où Node.js écrit la date longue de JavaScript. Une formule partagée par plusieurs cellules est lue en entier dans chacune.
 
 ## Analyse TypeScript avec Oxc
 

@@ -122,7 +122,7 @@ import { checkStored, emitSearchRef, storedSearch, lendFilter, emitStored, emitS
 // By this module: importing it directly from the spread modules changes the load order.
 export { spreadCopy };
 import { bigIntBinaryType, bigIntSig, emitBigIntAssign, emitBigIntBinary, emitBigIntCall, emitBigIntLiteral, emitBigIntUnary } from "./bigInts.js";
-import { BIGINT, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
+import { BIGINT, CELL_VALUE, isBigInt, BOOL, F64, I32, STRING, UNIT, UNKNOWN, asStored, containsTrait, enumTy, isBoxed, lentValue, isCopy, isDisplay, isFloat, isInt, isKnown, isNumeric, isString, renderType, resolveType, ty, type Ty } from "./types.js";
 import { selfView } from "./selfViews.js";
 import { declareBoxes, keepsBox } from "./boxedArgs.js";
 import { emitFromEntries, fromEntriesSig } from "./entries.js";
@@ -144,7 +144,7 @@ import { countsRounded, refuseNumberMix } from "./numberMix.js";
 import { emitStaticRead, emitStaticWrite, staticCellType } from "./staticFields.js";
 import { emitHandlebars, handlebarsSig } from "./handlebars.js";
 import { csvSig, emitCsv } from "./csv.js";
-import { emitExcel, emitExcelNew, excelNewType, excelSig, refuseExcelPrint, resolveExcelRead } from "./excel.js";
+import { emitCellValue, lowerCell, emitExcel, emitExcelNew, excelNewType, excelSig, refuseExcelPrint, resolveExcelRead } from "./excel.js";
 import { doubleElements } from "./numberLists.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -273,6 +273,7 @@ function emitArrayFrom(arg: Expr, pos: number, ctx: Ctx): string {
 // ---------- type inference ----------
 
 export function inferType(e: Expr, ctx: Ctx): Ty {
+  if (lowerCell(e, ctx)) return inferType(e, ctx);
   switch (e.kind) {
     case "ArrowExpr": {
       if (e.params.some(p => !p.type)) return UNKNOWN;
@@ -642,6 +643,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
   const decided = typeofRewrite(e, ctx);
   if (decided) return emitOwned(decided, ctx, expected);
   if (e.kind === "CastExpr" && isErrorCast(e, ctx)) return emitOwned(e.value, ctx, ERROR);
+  if (expected?.name === CELL_VALUE.name && inferType(e, ctx).name !== CELL_VALUE.name) return emitCellValue(e, ctx);
   // A value of an array of SQL parameters of several types (sqlValues.ts).
   if (expected?.name === "crate::RustTsPgValue" && inferType(e, ctx).name !== expected.name) return emitSqlValue(e, ctx);
   if (e.kind === "ConditionalExpr") return emitExpr(e, ctx, expected);
@@ -722,6 +724,7 @@ export function emitOwned(e: Expr, ctx: Ctx, expected?: Ty): string {
 
 export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
   // `typeof x === "string"`: a constant, or a presence test for an optional value (typeofCheck.ts).
+  if (lowerCell(e, ctx, true)) return emitExpr(e, ctx, expected); // excelValues.ts
   const decided = typeofRewrite(e, ctx);
   if (decided) return emitExpr(decided, ctx, expected);
   switch (e.kind) {
@@ -816,7 +819,9 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
         // A value where an Option is expected: Some(value).
         const vt = t.name === "Option" && !isNone(v, ctx) && inferType(v, ctx).name !== "Option" ? innerOf(t) : t;
         if (isKnown(t) && v.kind !== "ConditionalExpr") checkFieldValue(v, vt, "ternary branch", ctx);
-        return emitOwned(v, ctx, t);
+        // `{ let argv = ...; argv }[2]`: at the start of a branch, Rust reads the block as a statement.
+        const code = emitOwned(v, ctx, t);
+        return code.startsWith("{") && !code.endsWith("}") ? `let value = ${code}; value` : code;
       };
       const c = splitTernary(presentFirst(e, ctx), ctx);
       if (c !== e) return emitExpr(c, ctx, expected);
@@ -957,7 +962,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
 /** Check field values before Rust generation, allowing context-typed numeric literals. */
 export function checkFieldValue(value: Expr, expected: Ty, label: string, ctx: Ctx): void {
   // An SQL parameter of several types: emitSqlValue checks the value (sqlValues.ts).
-  if (expected.name === "crate::RustTsPgValue") return;
+  if (expected.name === "crate::RustTsPgValue" || expected.name === CELL_VALUE.name) return;
   if (value.kind === "ArrayExpr" && expected.name === "Vec") {
     for (const element of value.items) checkFieldValue(element.value, innerOf(expected), label, ctx);
     return;

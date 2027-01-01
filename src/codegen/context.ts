@@ -567,6 +567,9 @@ export function forEachExpr(node: Block | Stmt[], visit: (e: Expr) => void): voi
   (Array.isArray(node) ? node : node.body).forEach(visitStmt);
 }
 
+/** The mark of a file that imports exceljs, in `ctx.getters`. */
+export const EXCEL_FILE = "$excel";
+
 export function fail(message: string, pos: number, hint?: string): never {
   throw new CompileError(message, pos, hint);
 }

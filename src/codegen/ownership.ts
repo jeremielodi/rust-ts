@@ -73,7 +73,7 @@ import { isTypedValue } from "./typedValues.js";
 import { namedField, presentAnd } from "./valueForms.js";
 import { placeOfConstant } from "./constantPlaces.js";
 import { lowerParamsLoop, lowerUrlNew, lowerUrlWrite, refuseNullTest, urlConstructor, urlNewType } from "./urls.js";
-import { lowerExcelLoop, lowerExcelWrite, resolveExcelRead } from "./excel.js";
+import { lowerCell, lowerExcelLoop, lowerExcelWrite, narrowCells, resolveExcelRead } from "./excel.js";
 import { changedThis } from "./constructorCalls.js";
 
 
@@ -356,6 +356,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
     }
     function visit(e: Expr, mode?: ParamInfo["mode"]): void {
       // typeof, decided at compile time: only what runs is visited (typeofCheck.ts).
+      if (lowerCell(e, ctx)) return visit(e, mode);
       const decided = typeofRewrite(e, ctx);
       if (decided) {
         typeofRead(e);
@@ -909,6 +910,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
       const depth = ctx.narrowings.length;
       for (let i = 0; i < list.length; i++) {
         // `if (typeof x === "number")`: the branch that runs takes the place of the if (typeofCheck.ts).
+        narrowCells(list[i], list.slice(i + 1), ctx);
         foldTypeofIf(list, i, ctx, typeofRead);
         // `if (typeof id === "string") return ...;` narrows the code after it (primitiveUnions.ts).
         mergeTypeofExit(list, i, ctx);
@@ -1119,6 +1121,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         }
         case "IfStmt":
+          narrowCells(s, [], ctx);
           // `else if (typeof x === "string")` decided at compile time: the else becomes its branch.
           for (let decided = s.else?.kind === "IfStmt" ? typeofBranch(s.else, ctx) : undefined; decided && "branch" in decided;
             decided = s.else?.kind === "IfStmt" ? typeofBranch(s.else, ctx) : undefined) {

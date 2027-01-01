@@ -372,6 +372,8 @@ class Lowering {
   private initializers = new Map<number, LetDecl>();
   private constant?: ReturnType<typeof patternLinker>;
   private bases = new Set<string>();
+  /** The file imports exceljs: an empty cell is `null`, and load() takes `file as any`. */
+  private excel = false;
 
   constructor(private source: string, comments: OxcComment[], private moduleDir: string, private tree: O.Program, private deferPatterns: boolean) {
     this.comments = new SourceComments(source, comments);
@@ -385,6 +387,7 @@ class Lowering {
       // Imported bases are checked against their resolved type during code generation.
       if (decl?.type === "ImportDeclaration") for (const spec of decl.specifiers) this.bases.add(spec.local.name);
     }
+    this.excel = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "exceljs");
     this.socketIO = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "socket.io");
     const body: Stmt[] = [];
     const builtinTest = !bindsTest(n.body);
@@ -1223,6 +1226,8 @@ class Lowering {
       case "TSNonNullExpression":
         return { kind: "CastExpr", value: this.expr(n.expression), target: nonNullTarget(pos), pos };
       case "TSAsExpression": {
+        if (this.excel && (n.typeAnnotation.type === "TSAnyKeyword" || n.typeAnnotation.type === "TSUnknownKeyword"))
+          return { kind: "CastExpr", value: this.expr(n.expression), target: { kind: "TypeRef", name: "xl:any", args: [], pos }, pos };
         if (n.typeAnnotation.type === "TSAnyKeyword") return unsupported(n);
         const value = this.expr(n.expression), target = typeNode(n.typeAnnotation);
         return lowerTupleCast(value, target) ?? { kind: "CastExpr", value, target, pos };
@@ -1230,6 +1235,7 @@ class Lowering {
       case "Literal":
         // /\s+/g: kept as written, translated by codegen/regexSyntax.ts.
         if ("regex" in n && n.regex) return { kind: "RegexExpr", pattern: n.regex.pattern, flags: n.regex.flags, pos };
+        if (this.excel && n.value === null && n.raw === "null") return { kind: "Identifier", name: "xl:null", pos };
         return this.literal(n);
       case "TemplateLiteral": {
         const head = n.quasis[0]!.value.cooked;
@@ -1349,7 +1355,7 @@ class Lowering {
         return { kind: "ConditionalExpr", test: this.expr(n.test), then: this.expr(n.consequent), else: this.expr(n.alternate), pos };
       case "LogicalExpression": case "BinaryExpression":
         if (n.operator === "instanceof") {
-          if (n.right.type !== "Identifier" || !ERROR_CLASSES.has(n.right.name))
+          if (n.right.type !== "Identifier" || !ERROR_CLASSES.has(n.right.name) && !(this.excel && n.right.name === "Date"))
             return fail(n, "instanceof tests only a caught error", "e instanceof Error");
           return { kind: "BinaryExpr", op: "instanceof", left: this.expr(n.left), right: { kind: "Identifier", name: n.right.name, pos: n.right.start }, pos };
         }

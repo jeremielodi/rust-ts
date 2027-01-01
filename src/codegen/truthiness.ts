@@ -9,7 +9,7 @@
 // The values that are not optional are in plainTruth.ts.
 
 import type { BinaryExpr, Expr, IfStmt, Stmt } from "../ast.js";
-import { fail, forEachExpr, rustName, type Ctx, type VarInfo } from "./context.js";
+import { EXCEL_FILE, fail, forEachExpr, rustName, type Ctx, type VarInfo } from "./context.js";
 import { ATOM, UNARY, emitExpr, emitRecordRef, inferType, wrap } from "./expr.js";
 import { binding, movesCallback, narrowed, noneTest, presentValue, writes, type OptionNarrowing } from "./optional.js";
 import { openFields } from "./narrowing.js";
@@ -29,6 +29,8 @@ const isNot = (e: Expr): e is Expr & { kind: "UnaryExpr" } => e.kind === "UnaryE
 /** The condition tests a value that is not a boolean, directly or through `!`, `&&` and `||`. */
 export function isTruthyCondition(e: Expr, ctx: Ctx): boolean {
   if (isNot(e)) return isTruthyCondition(e.operand, ctx);
+  // typeof value === "number" && value > 4: the first test gives the type of the second one.
+  if (isLogical(e) && ctx.getters.has(EXCEL_FILE)) inferType(e, ctx);
   if (isLogical(e)) return isTruthyCondition(e.left, ctx) || isTruthyCondition(e.right, ctx);
   return !!optionInner(e, ctx) || isTestedValue(inferType(e, ctx), ctx);
 }

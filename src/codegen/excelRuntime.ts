@@ -3,6 +3,8 @@
 // A workbook is a model in memory, which the sheets, rows, columns and cells of the program share: they are
 // handles, cheap to clone, as the objects of exceljs. The file is written from this model, with the zip crate.
 
+import { DATE_READ, FILE_READER, STYLE_READER, VALUE_READER } from "./excelReader.js";
+
 /** The model and its rules: those of exceljs for the styles, the columns, the keys and the merged cells. */
 const MODEL = String.raw`use super::error::RustTsError;
 use serde_json::Value;
@@ -28,6 +30,8 @@ pub enum RustTsCellValue {
     /// A cell of a merged range, but its first one: the row and the column of that one.
     #[doc(hidden)]
     Merged(u32, u32),
+    /// The value of an empty cell, when the program reads it: null in JavaScript.
+    Empty,
 }
 
 #[allow(dead_code)]
@@ -88,7 +92,7 @@ impl RustTsCellData for String {
 
 impl RustTsCellData for RustTsCellValue {
     fn cell(&self) -> Option<RustTsCellValue> {
-        Some(self.clone())
+        if let Self::Empty = self { None } else { Some(self.clone()) }
     }
 }
 
@@ -202,7 +206,7 @@ struct Sheet {
     views: Vec<Value>,
     filter: Option<String>,
     /// By column, then row.
-    validations: BTreeMap<(u32, u32), Value>,
+    validations: BTreeMap<(u32, u32), Arc<Value>>,
     formats: Vec<Value>,
     breaks: Vec<(u32, u32, u32)>,
 }
@@ -214,6 +218,8 @@ struct Book {
     views: Vec<Value>,
     date1904: bool,
     calculate: bool,
+    /// The colors and the fonts of a file that was read.
+    theme: Option<String>,
 }
 
 fn json(value: impl serde::Serialize) -> Value {
@@ -395,6 +401,10 @@ impl Sheet {
 }
 
 impl Book {
+    fn empty() -> Book {
+        Book { sheets: Vec::new(), texts: Default::default(), properties: BTreeMap::new(), views: Vec::new(), date1904: false, calculate: false, theme: None }
+    }
+
     fn sheet(&mut self, id: u32) -> &mut Sheet {
         let at = self.sheets.iter().position(|s| s.id == id).expect("the worksheet was removed from its workbook");
         &mut self.sheets[at]
@@ -463,7 +473,7 @@ impl std::fmt::Debug for RustTsWorkbook {
 impl RustTsWorkbook {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        Self { book: Arc::new(Mutex::new(Book { sheets: Vec::new(), texts: Default::default(), properties: BTreeMap::new(), views: Vec::new(), date1904: false, calculate: false })) }
+        Self { book: Arc::new(Mutex::new(Book::empty())) }
     }
 
     fn open(&self) -> MutexGuard<'_, Book> {
@@ -753,7 +763,7 @@ impl RustTsWorksheet {
 
     pub fn add_cells(&self, cells: Vec<Option<RustTsCellValue>>) -> RustTsRow {
         let row = self.next_row();
-        row.fill(cells);
+        row.fill_cells(cells);
         row
     }
 
@@ -893,7 +903,7 @@ impl RustTsRow {
         self.sheet.with(|s| action(s.row(self.row)))
     }
 
-    fn fill(&self, cells: Vec<Option<RustTsCellValue>>) {
+    fn fill_cells(&self, cells: Vec<Option<RustTsCellValue>>) {
         self.sheet.with(|s| {
             s.row(self.row).cells = Vec::with_capacity(cells.len());
             for (value, column) in cells.into_iter().zip(1u32..=LAST_COLUMN) {
@@ -917,11 +927,11 @@ impl RustTsRow {
     }
 
     pub fn set_values(&self, cells: &[&dyn RustTsCellData]) {
-        self.fill(rust_ts_cells(cells));
+        self.fill_cells(rust_ts_cells(cells));
     }
 
     pub fn set_cells(&self, cells: Vec<Option<RustTsCellValue>>) {
-        self.fill(cells);
+        self.fill_cells(cells);
     }
 
     pub fn set_keyed_values(&self, cells: &[(&str, &dyn RustTsCellData)]) {
@@ -1148,7 +1158,7 @@ impl RustTsCell {
     }
 
     pub fn set_data_validation(&self, rule: impl serde::Serialize) {
-        let rule = json(rule);
+        let rule = Arc::new(json(rule));
         self.sheet.with(|s| s.validations.insert((self.column, self.row), rule));
     }
 
@@ -1594,7 +1604,7 @@ fn value_xml(out: &mut String, value: &RustTsCellValue, strings: &mut Strings, m
             let result = if kind.is_empty() && result.is_empty() { result } else { format!("<v>{result}</v>") };
             write!(out, "{kind}><f>{}</f>{result}", escaped(&formula.0))
         }
-        RustTsCellValue::Merged(..) => write!(out, ">"),
+        RustTsCellValue::Merged(..) | RustTsCellValue::Empty => write!(out, ">"),
     };
 }
 
@@ -1727,7 +1737,7 @@ fn columns_xml(out: &mut String, sheet: &Sheet, formats: &mut Formats, limit: u3
     }
     out.push_str("<cols>");
     for (first, last, column) in groups {
-        let _ = write!(out, "<col min=\"{first}\" max=\"{last}\" width=\"{}\"", column.width.unwrap_or(COLUMN_WIDTH));
+        let _ = write!(out, "<col min=\"{first}\" max=\"{last}\" width=\"{}\"", column.width.filter(|w| *w != 0.0).unwrap_or(COLUMN_WIDTH));
         let style = formats.number(column.style, false);
         if style != 0 {
             let _ = write!(out, " style=\"{style}\"");
@@ -1865,10 +1875,10 @@ fn day_number(text: &str) -> Option<f64> {
 
 fn validations_xml(out: &mut String, sheet: &Sheet) {
     // The cells of a column that follow one another with the same rule are one range.
-    let mut groups: Vec<(Area, &Value)> = Vec::new();
+    let mut groups: Vec<(Area, &Arc<Value>)> = Vec::new();
     for ((column, row), rule) in &sheet.validations {
         match groups.last_mut() {
-            Some((area, last)) if area[1] == *column && area[2] + 1 == *row && *last == rule => area[2] = *row,
+            Some((area, last)) if area[1] == *column && area[2] + 1 == *row && (Arc::ptr_eq(last, rule) || *last == rule) => area[2] = *row,
             _ => groups.push(([*row, *column, *row, *column], rule)),
         }
     }
@@ -2216,7 +2226,7 @@ fn package(book: &Book) -> Vec<u8> {
         files.push((format!("xl/{name}"), xml));
     };
     add("styles", "styles.xml", "spreadsheetml.styles", formats.document());
-    add("theme", "theme/theme1.xml", "theme", theme_xml());
+    add("theme", "theme/theme1.xml", "theme", book.theme.clone().unwrap_or_else(theme_xml));
     if strings.used > 0 {
         add("sharedStrings", "sharedStrings.xml", "spreadsheetml.sharedStrings", format!("{HEAD}<sst xmlns=\"{MAIN}\" count=\"{}\" uniqueCount=\"{}\">{}</sst>", strings.used, strings.found.len(), strings.xml));
     }
@@ -2249,7 +2259,8 @@ impl RustTsCellData for super::date::RustTsDate {
 }
 `;
 
-/** `dates`: the program has the type Date. */
-export function excelText(dates: boolean): string {
-  return MODEL.replace("/*DATES*/", () => dates ? DATES : "") + HANDLES + WRITER.replaceAll("\\${", "${");
+/** `dates`: the program has the type Date. `reads`: it reads a file, the value of a cell or a style. */
+export function excelText(dates: boolean, reads: boolean): string {
+  const text = MODEL.replace("/*DATES*/", () => dates ? DATES : "") + HANDLES + WRITER.replaceAll("\\${", "${");
+  return reads ? "#![allow(dead_code)]\n" + text + STYLE_READER + FILE_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : text;
 }

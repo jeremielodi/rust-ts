@@ -11,20 +11,21 @@
 // change through one of them is seen by the others, and a constant can be changed. Before the ownership of
 // a node is known, a read or a write of their properties becomes a call ("get:number", "set:font"), and
 // eachRow a loop. The runtime is in excelRuntime.ts.
-import type { ArrowExpr, AssignExpr, CallExpr, Expr, ExprStmt, ImportDecl, MemberExpr, NewExpr, ObjectExpr, Program } from "../ast.js";
-import { fail, type Ctx, type FnSig, type ParamInfo } from "./context.js";
+import type { Stmt, ArrowExpr, AssignExpr, CallExpr, Expr, ExprStmt, ImportDecl, MemberExpr, NewExpr, ObjectExpr, Program } from "../ast.js";
+import { EXCEL_FILE, fail, type Ctx, type FnSig, type ParamInfo } from "./context.js";
 import { catches, propagate } from "./errors.js";
-import { UNARY, ATOM, checkFieldValue, emitExpr, inferType, jsonReference, rustStringLiteral, wrap } from "./expr.js";
+import { UNARY, ATOM, checkFieldValue, emitExpr, emitOwned, inferType, jsonReference, rustStringLiteral, wrap } from "./expr.js";
 import { excelText } from "./excelRuntime.js";
+import { EXCEL_NULL, VALUE_CALLS, lowerCellValue, narrowCellIf, narrowCellLoop, refuseNull } from "./excelValues.js";
 import { forEachNode } from "./lending.js";
-import { BOOL, BYTES, CELL_VALUE, DATE, EXCEL_BOOK, EXCEL_CELL, EXCEL_COLUMN, EXCEL_ROW, EXCEL_SHEET, F64, I32, RECORD, STRING, UNIT, isBigInt, isInt, isKnown, isNumeric, isString, renderType, ty, type Ty } from "./types.js";
+import { BOOL, BYTES, CELL_VALUE, DATE, EXCEL_BOOK, EXCEL_CELL, EXCEL_COLUMN, EXCEL_ROW, EXCEL_SHEET, F64, I32, RECORD, STRING, UNIT, isBigInt, isBytes, isInt, isKnown, isNumeric, isString, renderType, ty, type Ty } from "./types.js";
 
 type Node = Record<string, unknown> & { kind: string; pos: number };
-type Kind = "book" | "sheet" | "row" | "column" | "cell";
-const KINDS = new Map<string, Kind>([[EXCEL_BOOK.name, "book"], [EXCEL_SHEET.name, "sheet"], [EXCEL_ROW.name, "row"], [EXCEL_COLUMN.name, "column"], [EXCEL_CELL.name, "cell"]]);
-const NAMES: Record<Kind, string> = { book: "a workbook", sheet: "a worksheet", row: "a row", column: "a column", cell: "a cell" };
+type Kind = "book" | "sheet" | "row" | "column" | "cell" | "value";
+const KINDS = new Map<string, Kind>([[EXCEL_BOOK.name, "book"], [EXCEL_SHEET.name, "sheet"], [EXCEL_ROW.name, "row"], [EXCEL_COLUMN.name, "column"], [EXCEL_CELL.name, "cell"], [CELL_VALUE.name, "value"]]);
+const NAMES: Record<Kind, string> = { book: "a workbook", sheet: "a worksheet", row: "a row", column: "a column", cell: "a cell", value: "the value of a cell" };
 
-const HANDLE_TYPES: Record<string, string> = { Workbook: "xl:book", Worksheet: "xl:sheet", Row: "xl:row", Column: "xl:column", Cell: "xl:cell", CellValue: "xl:value", Buffer: "Buffer" };
+const HANDLE_TYPES: Record<string, string> = { Workbook: "xl:book", Worksheet: "xl:sheet", Row: "xl:row", Column: "xl:column", Cell: "xl:cell", CellValue: "xl:value", CellFormulaValue: "xl:value", CellHyperlinkValue: "xl:value", CellRichTextValue: "xl:value", CellErrorValue: "xl:value", Buffer: "Buffer" };
 /** The option objects of exceljs: JSON values. */
 const OPTION_TYPES = new Set(["Font", "Fill", "FillPattern", "FillGradientAngle", "FillGradientPath", "Borders", "Border", "Alignment", "Protection", "Style", "Color", "Margins",
   "PageSetup", "HeaderFooter", "WorksheetView", "WorkbookView", "WorksheetProperties", "AddWorksheetOptions", "DataValidation", "ConditionalFormattingOptions", "ConditionalFormattingRule", "RichText"]);
@@ -76,13 +77,21 @@ function checkShape(e: Expr, shape: Shape | [Shape] | true, what: string): void 
 const optional = (t: Ty): Ty => ty("Option", t);
 const list = (t: Ty): Ty => ty("Vec", t);
 
+/** A style is read as a JSON value, to be given to another cell. */
+const JSON_VALUE = ty("serde_json::Value");
+const STYLE_READS: Record<string, Ty> = { numFmt: optional(STRING), font: JSON_VALUE, alignment: JSON_VALUE, border: JSON_VALUE, fill: JSON_VALUE, protection: JSON_VALUE, style: JSON_VALUE };
+/** The properties that need the reader (excelReader.ts). */
+const READER = new Set([...Object.keys(STYLE_READS), "value", "text", "formula", "result", "hyperlink", "type", "effectiveType", "values"]);
+
 /** The properties that are read: their type, and the method when its name is another one. */
 const READS: Record<Kind, Record<string, Ty>> = {
   book: { worksheets: list(EXCEL_SHEET) },
   sheet: { id: I32, name: STRING, state: STRING, rowCount: I32, actualRowCount: I32, columnCount: I32, actualColumnCount: I32, hasMerges: BOOL, lastRow: optional(EXCEL_ROW), columns: list(EXCEL_COLUMN) },
-  row: { number: I32, cellCount: I32, actualCellCount: I32, hasValues: BOOL, height: optional(F64), hidden: BOOL, outlineLevel: I32 },
-  column: { number: I32, letter: STRING, key: optional(STRING), width: optional(F64), hidden: BOOL, outlineLevel: I32 },
-  cell: { address: STRING, isMerged: BOOL },
+  row: { number: I32, cellCount: I32, actualCellCount: I32, hasValues: BOOL, height: optional(F64), hidden: BOOL, outlineLevel: I32, values: list(CELL_VALUE), ...STYLE_READS },
+  column: { number: I32, letter: STRING, key: optional(STRING), width: optional(F64), hidden: BOOL, outlineLevel: I32, values: list(CELL_VALUE), ...STYLE_READS },
+  cell: { address: STRING, isMerged: BOOL, value: CELL_VALUE, text: STRING, formula: optional(STRING), result: CELL_VALUE, hyperlink: optional(STRING), type: I32, effectiveType: I32, ...STYLE_READS },
+  // (cell.value as ExcelJS.CellFormulaValue).formula
+  value: { formula: STRING, result: CELL_VALUE, text: STRING, hyperlink: STRING, tooltip: optional(STRING), error: STRING },
 };
 /** The texts of the book: its properties in the window of Excel. */
 const BOOK_TEXTS = ["creator", "lastModifiedBy", "company", "manager", "title", "subject", "keywords", "category", "description", "language", "contentStatus"];
@@ -100,6 +109,7 @@ const WRITES: Record<Kind, Record<string, Write>> = {
   row: { height: "number", hidden: "flag", outlineLevel: "integer", values: "cells", ...STYLES },
   column: { key: "text", header: all(), width: "number", hidden: "flag", outlineLevel: "integer", values: "list", style: STYLE, ...STYLES },
   cell: { value: "value", dataValidation: VALIDATION, style: STYLE, ...STYLES },
+  value: {},
 };
 
 function options(owner: string, shape: Shape): Record<string, Write> {
@@ -107,35 +117,44 @@ function options(owner: string, shape: Shape): Record<string, Write> {
 }
 
 const CALLS: Record<Kind, Record<string, Ty>> = {
-  book: { addWorksheet: EXCEL_SHEET, getWorksheet: optional(EXCEL_SHEET), removeWorksheet: UNIT, writeBuffer: BYTES, writeFile: UNIT, "each:eachSheet": list(ty("Tuple", EXCEL_SHEET, I32)) },
+  book: { addWorksheet: EXCEL_SHEET, getWorksheet: optional(EXCEL_SHEET), removeWorksheet: UNIT, writeBuffer: BYTES, writeFile: UNIT, load: EXCEL_BOOK, readFile: EXCEL_BOOK, "each:eachSheet": list(ty("Tuple", EXCEL_SHEET, I32)) },
   sheet: { getRow: EXCEL_ROW, getRows: optional(list(EXCEL_ROW)), findRow: optional(EXCEL_ROW), getColumn: EXCEL_COLUMN, getCell: EXCEL_CELL, addRow: EXCEL_ROW, mergeCells: UNIT, unMergeCells: UNIT,
     addConditionalFormatting: UNIT, "each:eachRow": list(ty("Tuple", EXCEL_ROW, I32)) },
   row: { getCell: EXCEL_CELL, commit: UNIT, addPageBreak: UNIT, "each:eachCell": list(ty("Tuple", EXCEL_CELL, I32)) },
   column: { "each:eachCell": list(ty("Tuple", EXCEL_CELL, I32)) },
   cell: {},
+  value: Object.fromEntries(Object.entries(VALUE_CALLS).map(([name, { ret }]) => ["val:" + name, ret])),
 };
 const LOOPS = ["eachSheet", "eachRow", "eachCell"];
-const FILE = ["writeBuffer", "writeFile"];
+const FILE = ["writeBuffer", "writeFile", "load", "readFile"];
 
 /** `sheet.rowCount` → row_count */
 const snake = (name: string): string => name.replace(/[A-Z]/g, c => "_" + c.toLowerCase());
 
 // ---------- before the analyses ----------
 
-const MARK = "$excel";
+const VALUE_TYPES = ["Null", "Merge", "Number", "String", "Date", "Hyperlink", "Formula", "SharedString", "RichText", "Boolean", "Error"];
+
 /** A module of the program imports exceljs: the modules that it imports come before it. */
-const used = (ctx: Ctx): boolean => ctx.getters.has(MARK);
+const used = (ctx: Ctx): boolean => ctx.getters.has(EXCEL_FILE);
 
 /** `import ExcelJS from "exceljs"`, and `import { Workbook, type Worksheet } from "exceljs"`. */
 export function lowerExcel(program: Program, imp: ImportDecl, ctx: Ctx): void {
-  ctx.getters.set(MARK, new Set());
+  ctx.getters.set(EXCEL_FILE, new Set());
   const named = new Map(imp.bindings.map(b => [b.local, b.name]));
   const member = (name: string): string | undefined => {
     const dot = name.indexOf("."), owner = named.get(dot < 0 ? name : name.slice(0, dot));
     return !owner ? undefined : owner !== "default" ? dot < 0 ? owner : undefined : dot < 0 ? undefined : name.slice(dot + 1);
   };
-  for (const b of imp.bindings) if (b.name !== "default" && !Object.hasOwn(HANDLE_TYPES, b.name) && !OPTION_TYPES.has(b.name))
+  for (const b of imp.bindings) if (b.name !== "default" && b.name !== "ValueType" && !Object.hasOwn(HANDLE_TYPES, b.name) && !OPTION_TYPES.has(b.name))
     fail(`${b.name} of exceljs is not supported yet`, b.pos, 'import ExcelJS from "exceljs";');
+  /** ExcelJS.ValueType.Number, or ValueType.Number. */
+  const valueType = (node: Node): boolean => {
+    const of = node.object as Node;
+    return of.kind === "MemberExpr" ? of.property === "ValueType" && (of.object as Node).kind === "Identifier" && named.get(String((of.object as Node).name)) === "default"
+      : of.kind === "Identifier" && named.get(String(of.name)) === "ValueType";
+  };
+  const typeName = (node: Node): string | undefined => { const name = String((node.target as Node).name); return member(name) ?? name; };
   const lower = (n: { kind: string }): void => {
     const node = n as unknown as Node;
     if (node.kind === "TypeRef") {
@@ -147,12 +166,21 @@ export function lowerExcel(program: Program, imp: ImportDecl, ctx: Ctx): void {
     } else if (node.kind === "NewExpr" && member(String(node.className))) {
       if (member(String(node.className)) !== "Workbook") fail(`new ${node.className} is not supported`, node.pos, "new ExcelJS.Workbook()");
       node.className = "xl:book";
+    } else if (node.kind === "MemberExpr" && valueType(node)) {
+      const type = VALUE_TYPES.indexOf(String(node.property));
+      if (type < 0) fail(`ExcelJS.ValueType.${node.property} is not supported`, node.pos, "supported: " + VALUE_TYPES.join(", "));
+      replace(node as unknown as Expr, { kind: "Literal", litKind: "number", value: type, raw: String(type), pos: node.pos });
     } else if (node.kind === "Identifier" && named.has(String(node.name))) {
       fail("only new ExcelJS.Workbook() and the types of exceljs are supported", node.pos);
     } else if (node.kind === "CallExpr" && node.awaited && isFileCall(node as unknown as CallExpr)) {
       // The file is made in memory: the call does not wait.
       delete node.awaited;
       node.ready = true;
+      // load(file as any), load(file as unknown as ExcelJS.Buffer)
+      const args = node.args as Node[];
+      while (args[0]?.kind === "CastExpr" && ["xl:any", "Buffer", "ArrayBuffer"].includes(typeName(args[0]) ?? "")) args[0] = args[0].value as Node;
+    } else if (node.kind === "CastExpr" && (node.target as Node).name === "xl:any") {
+      fail("`any` and `unknown` are only for the argument of book.xlsx.load", node.pos, "await book.xlsx.load(file as any)");
     } else if (node.kind === "CastExpr" && (node.target as Node).name === "Buffer" && ["Identifier", "CallExpr"].includes((node.value as Node).kind)) {
       // `file as Buffer`: the bytes of a file are those of a Buffer.
       replace(node as unknown as Expr, node.value as Node);
@@ -177,12 +205,33 @@ function replace(e: Expr | ExprStmt, by: object): void {
   Object.assign(node, by);
 }
 
+/** The value of a cell, in the forms of JavaScript (excelValues.ts). True: read the expression again. */
+export function lowerCell(e: Expr, ctx: Ctx, emitted = false): boolean {
+  if (emitted) refuseNull(e);
+  return used(ctx) && lowerCellValue(e, ctx);
+}
+
+/** `if (typeof cell.value === "string")`: the type that the test proves, in the branches and in the statements after it. */
+export function narrowCells(s: Stmt | undefined, rest: Stmt[], ctx: Ctx): void {
+  if (!s || !used(ctx)) return;
+  if (s.kind === "IfStmt") narrowCellIf(s, rest, ctx);
+  else if (s.kind === "LoopStmt") narrowCellLoop(s, ctx);
+}
+
+/** `const v: ExcelJS.CellValue = "x"` */
+export function emitCellValue(e: Expr, ctx: Ctx): string {
+  need(ctx);
+  ctx.features.add("excelRead");
+  return `crate::RustTsCellValue::of(${cellArg(e, ctx)})`;
+}
+
 /** `row.number` becomes a call, in its place in the tree. */
 export function resolveExcelRead(e: Expr, ctx: Ctx): boolean {
   if (!used(ctx) || e.kind !== "MemberExpr" || e.property.includes(":")) return false;
   const kind = handle(e.object, ctx);
   if (!kind || kind === "book" && e.property === "xlsx") return false;
   if (!Object.hasOwn(READS[kind], e.property)) {
+    if (kind === "value") fail(`the type of a cell is known when the program runs: \`${e.property}\` needs a test`, e.pos, 'const v = cell.value; if (typeof v === "string") { ... }, or cell.text');
     if (Object.hasOwn(CALLS[kind], e.property) || LOOPS.includes(e.property)) fail(`call ${e.property} directly`, e.pos);
     fail(`\`${e.property}\` of ${NAMES[kind]} cannot be read yet`, e.pos, "read: " + Object.keys(READS[kind]).join(", "));
   }
@@ -308,15 +357,17 @@ function excelCall(e: Expr, ctx: Ctx): Call | undefined {
   if (file) object = (object as MemberExpr).object;
   const kind = handle(object, ctx);
   if (!kind) return undefined;
+  if (kind === "value" && lowerCellValue(e, ctx)) return excelCall(e, ctx);
   if (file && kind === "book") {
-    if (!FILE.includes(name)) fail(`book.xlsx.${name} is not supported yet`, e.pos, name === "write" ? "res.send(await book.xlsx.writeBuffer()), or writeFile(path)" : "supported: writeBuffer() and writeFile(path)");
-    if (!(e as { ready?: boolean }).ready) fail(`await book.xlsx.${name}(...)`, e.pos, name === "writeBuffer" ? "const file = await book.xlsx.writeBuffer();" : 'await book.xlsx.writeFile("sales.xlsx");');
+    if (!FILE.includes(name)) fail(`book.xlsx.${name} is not supported yet`, e.pos, name === "write" ? "res.send(await book.xlsx.writeBuffer()), or writeFile(path)" : "supported: readFile(path), load(buffer), writeFile(path) and writeBuffer()");
+    if (!(e as { ready?: boolean }).ready) fail(`await book.xlsx.${name}(...)`, e.pos, name === "writeBuffer" ? "const file = await book.xlsx.writeBuffer();" : name === "load" ? "await book.xlsx.load(file);" : `await book.xlsx.${name}("sales.xlsx");`);
   } else if (FILE.includes(name)) fail(`\`${name}\` is a method of book.xlsx`, e.pos);
   if (name.startsWith("get:")) return { kind, receiver: object, name, ret: READS[kind][name.slice(4)]! };
   if (name.startsWith("set:")) return { kind, receiver: object, name, ret: UNIT };
   if (Object.hasOwn(CALLS[kind], name)) return { kind, receiver: object, name, ret: CALLS[kind][name]! };
   if (name === "addRows") return fail("the rows that addRows returns are not supported", e.pos, "call sheet.addRows(list) alone, or addRow for each item");
   if (LOOPS.includes(name) && Object.hasOwn(CALLS[kind], "each:" + name)) return fail(`call ${name} alone, in a statement`, e.pos);
+  if (kind === "value") fail(`the type of a cell is known when the program runs: \`${name}\` needs a test`, e.pos, 'const v = cell.value; if (typeof v === "string") { ... }, or cell.text');
   return fail(`\`${name}\` of ${NAMES[kind]} is not supported yet`, e.pos, "supported: " + Object.keys(CALLS[kind]).map(n => n.replace("each:", "")).join(", "));
 }
 
@@ -344,14 +395,15 @@ export function excelFails(e: Expr, ctx: Ctx): boolean {
   if (!call) return false;
   const near = (a: Expr | undefined, most: number): boolean => a?.kind === "Literal" && typeof a.value === "number" && a.value >= 1 && a.value <= most;
   switch (call.name) {
-    case "addWorksheet": case "mergeCells": case "writeFile": case "set:name": return true;
+    case "addWorksheet": case "mergeCells": case "writeFile": case "set:name": case "load": case "readFile": return true;
+    case "get:formula": case "get:hyperlink": case "get:error": return call.kind === "value";
     case "getRow": return !near(args[0], 1048576);
     case "getRows": return !isLiteral(args[0]!) || !isLiteral(args[1]!);
     case "unMergeCells": return !text(args[0])?.split(":").every(isPlace);
     case "getColumn": return text(args[0]) !== undefined ? !COLUMN_LETTERS.test(text(args[0])!) : !near(args[0], 16384);
     case "getCell": return call.kind === "sheet" && args.length === 1 ? !isPlace(text(args[0]) ?? "") : text(args[0]) !== undefined ? !COLUMN_LETTERS.test(text(args[0])!)
       : !near(args.at(-1), 16384) || args.length > 1 && !near(args[0], 1048576);
-    default: return false;
+    default: return !!(call.name.startsWith("val:") && VALUE_CALLS[call.name.slice(4)]!.fails);
   }
 }
 
@@ -379,6 +431,20 @@ function numberArg(e: Expr, what: string, ctx: Ctx): string {
 function jsonArg(e: Expr, shape: Shape | [Shape] | true, what: string, ctx: Ctx): string {
   checkShape(e, shape, what);
   if (text(e) !== undefined) return rustStringLiteral(text(e)!);
+  // { ...cell.font, italic: true }: the last value of a field is kept.
+  if (e.kind === "ObjectSpreadExpr" && e.parts.some(p => "spread" in p && inferType(p.spread, ctx).name === JSON_VALUE.name)) {
+    ctx.features.add("excelRead");
+    const parts: string[] = [];
+    let run: ObjectExpr["fields"] = [];
+    const end = (): void => { if (run.length) parts.push(jsonArg({ kind: "ObjectExpr", fields: run, pos: e.pos } as Expr, shape, what, ctx)); run = []; };
+    for (const p of e.parts) {
+      if (!("spread" in p)) { run.push(p); continue; }
+      end();
+      parts.push(inferType(p.spread, ctx).name === JSON_VALUE.name ? emitOwned(p.spread, ctx) : jsonArg(p.spread, true, what, ctx));
+    }
+    end();
+    return `crate::rust_ts_options([${parts.join(", ")}])`;
+  }
   return e.kind === "Identifier" && e.name === "None" ? "serde_json::Value::Null" : jsonReference(e, ctx, what).replace(/^&(?=serde_json::json!|\{)/, "");
 }
 
@@ -414,7 +480,7 @@ function specialCell(e: ObjectExpr, ctx: Ctx): string {
 /** A value of a cell, borrowed: a `&dyn RustTsCellData`. */
 function cellArg(e: Expr, ctx: Ctx): string {
   if (e.kind === "ObjectExpr") return "&" + specialCell(e, ctx);
-  if (e.kind === "Identifier" && e.name === "None") return "&None::<bool>";
+  if (e.kind === "Identifier" && (e.name === "None" || e.name === EXCEL_NULL)) return "&None::<bool>";
   if (e.kind === "Literal" && e.litKind !== "bigint") return "&" + (typeof e.value === "string" ? rustStringLiteral(e.value) : emitExpr(e, ctx));
   const t = inferType(e, ctx), inner = t.name === "Option" ? t.args[0]! : t;
   // The text of a string enum, the number of the others.
@@ -530,11 +596,25 @@ export function emitExcel(e: CallExpr, ctx: Ctx): string | undefined {
   const isText = (x: Expr | undefined): boolean => !!x && isString(inferType(x, ctx));
   if (name.startsWith("get:")) {
     const read = name.slice(4);
+    if (kind === "value" || READER.has(read)) ctx.features.add("excelRead");
+    if (kind === "value" && call.ret === STRING && read !== "text") return fallible(`as_${read}()`);
+    if (read === "type") return `${receiver}.value_type()`;
     return kind === "book" && BOOK_TEXTS.includes(read) ? `${receiver}.property("${read}")` : `${receiver}.${snake(read)}()`;
   }
   if (name.startsWith("set:")) return name === "set:name" ? fallible(emitWrite(call, a!, ctx)) : `${receiver}.${emitWrite(call, a!, ctx)}`;
   if (name.startsWith("each:")) return `${receiver}.${snake(name.slice(5))}(${kind === "book" ? "" : a ? emitExpr(a, ctx) : "false"})`;
+  if (name.startsWith("val:")) {
+    const { method } = VALUE_CALLS[name.slice(4)]!;
+    ctx.features.add("excelRead");
+    if (name === "val:typeof") return `${receiver}.is_type(${textArg(a!, "the name of a type", ctx)})`;
+    return fallible(`${method}(${a ? cellArg(a, ctx) : ""})`);
+  }
   switch (name) {
+    case "load": takes(1, 1, "await book.xlsx.load(file)"); ctx.features.add("excelRead");
+      if (!isBytes(inferType(a!, ctx))) fail("load takes the bytes of the file", a!.pos, "a Buffer: req.file.buffer, or await readFile(path)");
+      return fallible(`load(&${wrap(a!, ctx, UNARY)})`);
+    case "readFile": takes(1, 1, 'await book.xlsx.readFile("sales.xlsx")'); ctx.features.add("excelRead");
+      return fallible(`read_file(${textArg(a!, "the path of the file", ctx)})`);
     case "addWorksheet": {
       takes(0, 2, 'book.addWorksheet("Sales", { views: [{ state: "frozen", ySplit: 1 }] })');
       const named = !a || a.kind === "Identifier" && a.name === "None" ? "None" : `Some(${textArg(a, "the name of a worksheet", ctx)})`;
@@ -594,4 +674,4 @@ export function refuseExcelPrint(t: Ty, pos: number): void {
 }
 
 /** rust_ts/excel.rs */
-export const excelRuntime = (rust: string): string | undefined => /\bRustTs(?:Workbook|Worksheet|Row|Column|Cell|CellValue)\b/.test(rust) ? excelText(/\bRustTsDate\b/.test(rust)) : undefined;
+export const excelRuntime = (rust: string, reads: boolean): string | undefined => /\bRustTs(?:Workbook|Worksheet|Row|Column|Cell|CellValue)\b/.test(rust) ? excelText(/\bRustTsDate\b|\bas_date\(/.test(rust), reads) : undefined;

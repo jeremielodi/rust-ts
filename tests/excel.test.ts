@@ -26,10 +26,29 @@ sheet.addRow(["x", 2, undefined]);`);
     expect(rust('console.log("a.xlsx");')).not.toContain("RustTsWorkbook");
   });
 
+  it("narrows a value as TypeScript does", () => {
+    const code = rust(START + `const all: ExcelJS.CellValue[] = [sheet.getCell("A1").value];
+function show(v: ExcelJS.CellValue): string {
+  if (v === null) return "-";
+  if (typeof v === "string") return v.trim();
+  else if (typeof v === "number") return v.toFixed(1);
+  return v instanceof Date ? v.toISOString() : "other";
+}
+console.log(show(all[0]), all.some(v => typeof v === "number" && v > 4));`);
+    expect(code).toContain('if v.is_type("string") {');
+    expect(code).toContain('} else if v.is_type("number") {');
+    expect(code).toContain("if v.is_date() { v.as_date().to_iso_string() }");
+    expect(code).toContain('v.is_type("number") && v.as_number() > 4.0');
+  });
+
   it.each([
-    ["the value of a cell", 'const v = sheet.getCell("A1").value;', "`value` of a cell cannot be read yet"],
-    ["the text of a cell", 'console.log(sheet.getCell("A1").text);', "`text` of a cell cannot be read yet"],
-    ["a file to read", 'await book.xlsx.readFile("a.xlsx");', "book.xlsx.readFile is not supported yet"],
+    ["a value without a test", 'const v = sheet.getCell("A1").value; console.log(v.trim());', "the type of a cell is known when the program runs: `trim` needs a test"],
+    ["a value in a calculation", 'const v = sheet.getCell("A1").value; if (v > 3) console.log(1);', "the type of a cell is known when the program runs: `>` needs a number"],
+    ["a value to print", 'console.log(sheet.getCell("A1").value);', "the value of a cell of exceljs cannot be printed"],
+    ["undefined for an empty cell", 'if (sheet.getCell("A1").value === undefined) console.log(1);', "exceljs gives null for an empty cell, not undefined"],
+    ["null outside a cell", 'const x: string | undefined = null; console.log(x);', "`null` is not allowed in rust-ts"],
+    ["any", "const a = 1 as any; console.log(a);", "`any` and `unknown` are only for the argument of book.xlsx.load"],
+    ["a file to read without await", 'book.xlsx.readFile("a.xlsx");', "await book.xlsx.readFile(...)"],
     ["an image", 'book.addImage({ buffer: Buffer.from("a"), extension: "png" });', "`addImage` of a workbook is not supported yet"],
     ["a table", 'sheet.addTable({ name: "T", ref: "A1", columns: [], rows: [] });', "`addTable` of a worksheet is not supported yet"],
     ["a note", 'sheet.getCell("A1").note = "hello";', "`note` of a cell cannot be written yet"],
@@ -63,11 +82,14 @@ describe.skipIf(!hasRustc())("excel, native and Node.js", () => {
   beforeAll(async () => {
     // The generated Rust is written beside the programs, and Node.js finds exceljs from their folder.
     const fixtures = join(root, "tests/fixtures/excel");
-    for (const file of readdirSync(fixtures).filter(f => f.endsWith(".ts"))) copyFileSync(join(fixtures, file), join(dir, file));
+    for (const file of readdirSync(fixtures).filter(f => /\.(ts|xlsx)$/.test(f))) copyFileSync(join(fixtures, file), join(dir, file));
     writeFileSync(join(dir, "package.json"), '{ "type": "module" }');
     copyFileSync(join(root, "examples/excelExport.ts"), join(dir, "example.ts"));
+    copyFileSync(join(root, "examples/excelImport.ts"), join(dir, "import.ts"));
+    // rust-ts calls main, Node.js does not.
+    for (const name of ["template", "values", "import"]) writeFileSync(join(dir, `${name}-node.ts`), readFileSync(join(dir, name + ".ts"), "utf8") + "\nawait main();\n");
     symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "junction");
-    const builds = await Promise.all(["wide", "parts", "small", "route", "example"].map(name =>
+    const builds = await Promise.all(["wide", "parts", "small", "route", "example", "reading", "template", "values", "import", "upload"].map(name =>
       run(process.execPath, ["--import", "tsx", "src/index.ts", "build", join(dir, name + ".ts"), "--dev", "-o", exe(name)], { cwd: root })));
     for (const build of builds) expect(build.stderr).not.toMatch(/warning/);
   }, 900000);
@@ -87,6 +109,62 @@ describe.skipIf(!hasRustc())("excel, native and Node.js", () => {
     expect(native.stdout).toBe(expected.stdout);
     expect(expected.stdout.trim()).not.toBe("");
     await compare(native.file, expected.file, least);
+  }, 120000);
+
+  // What the rest of P9-3b will keep, and the values that exceljs reads wrongly in a file of Excel.
+  const KNOWN = /pageSetup|\.sheetProtection\.|\.x14Id:|\.conditionalFormattings\.4\.rules\.0\.style\.font\.italic:/;
+
+  // made-by-excel.xlsx was saved by Excel: shared formulas, a theme, an array of conditional formats...
+  it.each([["reading", "made-by-excel", 200, 1500], ["reading", "parts", 20, 300], ["template", "made-by-excel", 14, 1500], ["values", "made-by-excel", 200, 0], ["import", "made-by-excel", 6, 60]])(
+    "%s reads %s as Node.js", async (name, input, lines, least) => {
+      const source = input === "parts" ? join(dir, "parts-read.xlsx") : join(dir, input + ".xlsx");
+      if (input === "parts") expect(spawnSync(exe("parts"), [source], { cwd: dir }).status).toBe(0);
+      const start = (command: string, args: string[], out: string) => {
+        const file = join(dir, `${name}-${input}-${out}.xlsx`), result = spawnSync(command, [...args, file, source], { cwd: dir, encoding: "utf8" });
+        expect(result.status, result.stderr).toBe(0);
+        return { file, stdout: result.stdout };
+      };
+      const native = start(exe(name), [], "native"), expected = start(process.execPath, node(name === "reading" ? name : name + "-node"), "node");
+      // A wrong cast is an error natively, and the value as it is in Node.js.
+      const text = (out: string) => out.split("\n").filter(line => !/^(A1|Z1|D32): |^(null|Region|\{.*\})$|^ {2}|^\}$/.test(line)).join("\n");
+      expect(text(native.stdout)).toBe(text(expected.stdout));
+      expect(native.stdout.split("\n").length).toBeGreaterThan(lines);
+      if (name === "template") expect(native.stdout).toContain("A1: the cell holds a text, not a number");
+      if (!least) return;
+      const { count, differences } = await differencesOf(native.file, expected.file);
+      expect(differences.filter(d => !KNOWN.test(d) && !/^\.(created|modified): /.test(d))).toEqual([]);
+      expect(count).toBeGreaterThan(least);
+    }, 120000);
+
+  const serve = async <T>(command: string, args: string[], use: (port: number) => Promise<T>): Promise<T> => {
+    const probe = createServer().listen(0, "127.0.0.1");
+    await new Promise(done => probe.once("listening", done));
+    const { port } = probe.address() as AddressInfo;
+    await new Promise(done => probe.close(done));
+    const server = spawn(command, args, { cwd: dir, env: { ...process.env, PORT: String(port), NODE_ENV: "production" }, stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      await new Promise((done, failed) => { server.stdout.once("data", done); server.once("exit", code => failed(new Error(`the server stopped: ${code}`))); });
+      return await use(port);
+    } finally {
+      server.kill();
+    }
+  };
+
+  it("reads the workbook of a form, up to the size that multer accepts", async () => {
+    const answers = async (port: number) => {
+      const all: [number, string][] = [];
+      for (const content of [readFileSync(join(dir, "made-by-excel.xlsx")), Buffer.from("not a zip"), Buffer.alloc(50_001), undefined]) {
+        const form = new FormData();
+        if (content) form.append("file", new Blob([new Uint8Array(content)]), "a.xlsx");
+        else form.append("other", "1");
+        const sent = await fetch(`http://127.0.0.1:${port}/import`, { method: "POST", body: form });
+        all.push([sent.status, await sent.text()]);
+      }
+      return all;
+    };
+    const native = await serve(exe("upload"), [], answers), expected = await serve(process.execPath, node("upload"), answers);
+    expect(native).toEqual(expected);
+    expect(native.map(([status]) => status)).toEqual([200, 400, 500, 400]);
   }, 120000);
 
   it("sends a workbook from a route", async () => {

@@ -11,7 +11,7 @@
 // so `if (typeof x === "string") { x... }` narrows x as `if (x !== undefined)` does.
 
 import type { Expr, IfStmt, Literal, Stmt } from "../ast.js";
-import { fail, type Ctx } from "./context.js";
+import { EXCEL_FILE, fail, type Ctx } from "./context.js";
 import { inferType } from "./expr.js";
 import { isBigInt, isKnown, isNumeric, renderType, type Ty } from "./types.js";
 import { isUnionTypeof } from "./primitiveUnions.js";
@@ -76,6 +76,11 @@ function hasTypeof(e: Expr): boolean {
  */
 export function typeofRewrite(e: Expr, ctx: Ctx): Expr | undefined {
   if (!hasTypeof(e)) return undefined;
+  // The type of the value of a cell is known at run time: its tests become calls (excelValues.ts).
+  if (ctx.getters.has(EXCEL_FILE)) {
+    inferType(e, ctx);
+    if (!hasTypeof(e)) return undefined;
+  }
   if (arrayTestOperand(e)) {
     const known = arrayTest(e, ctx);
     return known === undefined ? undefined : known === "optional" ? presence(arrayTestOperand(e)!, true, e.pos) : literal(known, e.pos);
