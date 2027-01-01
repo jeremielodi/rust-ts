@@ -935,6 +935,8 @@ name,id ok
 - Kept functions: a stored function can call a callback that it received (`return { ok: n => !f(n) }`) or give back a generic value (`this.makers.push(() => value)`). A callback is kept by one stored function: a second use is refused. A module constant can hold functions. See [keptCallbacks.ts](examples/keptCallbacks.ts).
 - Names of Rust: a class, an interface or an enum named `Box`, `Option`, `Vec` or `Result` is written `Box_` in Rust when the generated code also needs the type of Rust.
 - Interface methods can return a function: `prepare(rate: int): (price: int) => int` gives `Box<dyn Fn(i32) -> i32>`, so that the objects can be kept in a `Step[]`. See [interfaceFunctions.ts](examples/interfaceFunctions.ts).
+- Values of short forms: `i++` and `++i` give a value (`{ id: this.next++ }`), refused when the same variable is read beside it. `user && user.city` is `user ? user.city : undefined` for an optional object. `user["name"]` reads the field. See [valueForms.ts](examples/valueForms.ts).
+- The end of the program: `process.exit(code)` ends it at once, `process.exitCode = code` lets it finish with this code.
 - `for (const key in record)` goes through the keys. `{ ...others, [key]: value }` is a `Record`: its values have one type. `[a, b] = [b, a];` exchanges variables, fields or elements. See [objectForms.ts](examples/objectForms.ts).
 - Keys may be integers, strings, booleans, enums, or classes with `equals`. Two equal objects are then the same key, while Node.js compares identities.
 - A `Record` has string keys and supports `key in r`, `delete r[key]`, `Object.keys`, `values` and `entries`.

@@ -136,6 +136,8 @@ import { NO_KEY, assertRecordValue, defaultedType, emitDefaulted, emitRecordPlac
 // Read from here by the modules loaded before recordValues.ts.
 export { NO_KEY, emitRecordPlace, emitRecordRef, isRecordAssertion, isRecordPlace };
 import { emitUriText, uriTextSig } from "./uriText.js";
+import { emitExitCode, isExitCode } from "./processExit.js";
+import { emitStep, isStep, namedField, presentAnd, stepType } from "./valueForms.js";
 import { emitStructuredClone, structuredCloneSig } from "./structuredClones.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
@@ -189,7 +191,7 @@ function precOf(e: Expr, ctx: Ctx): number {
     const t = inferType(e.callee.object, ctx);
     if (t === DATA_VIEW || (e.callee.property === "push" && t.name === "Vec")) return 0;
   }
-  if (e.kind === "AssignExpr") return 1;
+  if (e.kind === "AssignExpr") return isStep(e) ? 0 : 1;
   if (e.kind === "MatchExpr") return 0; // `match x { ... }`: parenthesized when used as an operand
   return ATOM;
 }
@@ -274,6 +276,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     case "ObjectSpreadExpr": return objectSpreadType(e, ctx);
     case "TemplateExpr": return STRING;
     case "IndexExpr": {
+      if (namedField(e, ctx)) return inferType(e, ctx);
       assertRecordValue(e, ctx);
       const env = envType(e, ctx) ?? recordReadType(e, ctx);
       if (env) return env;
@@ -329,6 +332,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return fullyKnown(a) || !isKnown(b) ? a : b;
     }
     case "BinaryExpr": {
+      if (presentAnd(e, ctx)) return inferType(e, ctx);
       if (isDefaulted(e)) return defaultedType(e, ctx);
       // `text || "default"`: the value of `||` (valueOr.ts).
       const chosen = e.op === "||" ? valueOrType(e, ctx) : undefined;
@@ -362,7 +366,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       return negationType(e, ctx) ??
         (e.op === "!" || e.op === "delete" ? BOOL : e.op === "typeof" ? STRING : inferType(e.operand, ctx));
     case "AssignExpr":
-      return UNIT;
+      return isStep(e) ? stepType(e, ctx) : UNIT;
     case "NewExpr": {
       if (ERROR_TYPES.has(e.className) && !ctx.types.has(e.className)) return ERROR;
       if (e.className === "Uint8Array" && ctx.unbound(e.className)) return UINT8_ARRAY;
@@ -416,12 +420,13 @@ export function enumVariant(e: MemberExpr, owner: string, info: EnumInfo): strin
 
 function processArgv(e: MemberExpr, ctx: Ctx): boolean {
   if (e.object.kind !== "Identifier" || e.object.name !== "process" || !ctx.unbound("process")) return false;
-  if (e.property === "env") return false;
+  if (e.property === "env" || e.property === "exitCode") return false;
   if (e.property !== "argv") fail("unsupported process property " + e.property, e.pos);
   return true;
 }
 
 function memberType(e: MemberExpr, ctx: Ctx): Ty {
+  if (isExitCode(e, ctx)) return I32;
   assertRecordValue(e, ctx);
   const constant = integerConstant(e, ctx);
   if (constant) return constant.type;
@@ -874,9 +879,11 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return `${e.op}${wrap(e.operand, ctx, UNARY, expected)}`;
     }
     case "AssignExpr":
+      if (isStep(e)) return emitStep(e, emitAssignment({ ...e, gives: undefined }, ctx), ctx);
       return fail("an assignment cannot be used as a value", e.pos, "write it as a separate statement");
     case "MemberExpr":
       if (resolveGetter(e, ctx, inferType)) return emitExpr(e, ctx, expected);
+      if (isExitCode(e, ctx)) return "crate::rust_ts_exit_code()";
       { const constant = floatConstant(e, ctx); if (constant) return constant; }
       // Math.PI → std::f64::consts::PI (math.ts)
       if (mathConstant(e, ctx)) return mathConstant(e, ctx)!;
@@ -2743,7 +2750,7 @@ export const emitAssign = (e: AssignExpr, ctx: Ctx): string => assignIndicesFirs
 function emitAssignment(e: AssignExpr, ctx: Ctx): string {
   const alias = emitAliasAssign(e, ctx);
   if (alias) return alias;
-  const env = emitEnvWrite(e, ctx) ?? emitRecordWrite(e, ctx);
+  const env = emitEnvWrite(e, ctx) ?? emitExitCode(e, ctx) ?? emitRecordWrite(e, ctx);
   if (env) return env;
   const next = outerTarget(e, ctx, (value, expected) => emitOwned(value, ctx, expected));
   if (next) return next;

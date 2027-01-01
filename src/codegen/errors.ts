@@ -12,6 +12,7 @@ import { checkFieldValue, emitExpr, emitOwned, emitPanic, inferType } from "./ex
 import { leavesFuture, noteFailure } from "./joinedCalls.js";
 import { forEachNode } from "./lending.js";
 import { ERROR, STRING, ty, type Ty } from "./types.js";
+import { emitExit } from "./processExit.js";
 
 /** The declared signature: a generic method is specialized for each receiver. */
 export const declared = (sig: FnSig): FnSig => sig.origin ?? sig;
@@ -217,6 +218,7 @@ export function generatorStep(code: string, node: object, t: Ty, ctx: Ctx): stri
 
 /** `throw new Error(message)` and `throw e`. */
 export function emitThrow(s: ThrowStmt, ctx: Ctx): string {
+  if (s.exit) return emitExit(s, ctx);
   if (s.rethrow) {
     if (inferType(s.message, ctx).name !== ERROR.name) fail("throw a caught error or new Error(message)", s.pos);
     return raise(s.message.kind === "Identifier" ? emitOwned(s.message, ctx, ERROR) : emitExpr(s.message, ctx), s, ctx);

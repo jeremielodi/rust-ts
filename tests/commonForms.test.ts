@@ -44,7 +44,6 @@ describe("common forms: the generated code", () => {
     ["class A { n = 1; }\nconst a = new A();\nconst b = structuredClone(a);", "an object of the class `A` would lose its methods"],
     ["class A { n = 1; }\ninterface B { list: A[] }\nconst b: B = { list: [] };\nconst c = structuredClone(b);", "an object of the class `A` would lose its methods"],
     ["const x = decodeURIComponent(3);", "decodeURIComponent expects one string"],
-    ["let i = 0;\nconst j = ++i;", "prefix increment is not supported"],
     ["let i = 0;\nconst j = (i++, 3);", "SequenceExpression"],
   ])("refuses %s", (code, message) => {
     expect(() => compile(code)).toThrow(message);

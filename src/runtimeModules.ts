@@ -26,6 +26,7 @@ import { dateRuntime } from "./codegen/dates.js";
 import { regexRuntime } from "./codegen/regex.js";
 import { searchRuntime } from "./codegen/textSearch.js";
 import { textRuntime } from "./codegen/textMethods.js";
+import { exitRuntime } from "./codegen/processExit.js";
 import { envRuntime } from "./codegen/processEnv.js";
 import { numberParseRuntime } from "./codegen/numberParse.js";
 import { recordRuntime } from "./codegen/records.js";
@@ -91,6 +92,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "json", about: "JSON.stringify", code: (_, __, rust) => jsonTextRuntime(rust) },
   { name: "record", about: "Record<string, T>, with the key order of JavaScript", code: (features, _, rust) => recordRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },
   { name: "number", about: "Number(), parseFloat and Number.parseInt as in JavaScript", code: (_, __, rust) => numberParseRuntime(rust) },
+  { name: "exit", about: "process.exitCode", code: (_, __, rust) => exitRuntime(rust) },
   { name: "env", about: "process.env and the .env files of dotenv", code: (_, __, rust) => envRuntime(rust) },
   { name: "postgres", about: "pg on SQLx (pools, queries, rows)", code: (features, _, rust) =>
     features.has("postgres") ? withPgErrorFields(pgRuntime, errorFieldsOf(rust)) + pgExtraRuntime(rust) + sqlValuesRuntime(rust) : undefined },

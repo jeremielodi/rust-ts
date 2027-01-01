@@ -10,6 +10,7 @@ import { shareInterfaces } from "./codegen/sharedInterfaces.js";
 import { compileModules } from "./modules.js";
 import { inlineRuntime, linkRuntime, runtimeFiles } from "./runtimeModules.js";
 import { withoutErrorLines } from "./codegen/errorFields.js";
+import { endWithCode } from "./codegen/processExit.js";
 import { withRustNames } from "./rustNames.js";
 import { requireApplication } from "./codegen/expressMiddleware.js";
 
@@ -45,6 +46,7 @@ function compileOnce(source: string, file: string | undefined, options: ProjectO
   if (program.imports?.length || program.namespaces?.length) {
     const project = compileModules(source, file ?? "input.ts", program, options.entryTestsOnly, options.modulePath, options.sharedModules, options.sendsFutures, options.keepsLocal);
     // The modules in their own files (folders.ts) use the runtime as the entry does.
+    project.rust = endWithCode(project.rust, [project.rust, ...project.moduleFiles.map(m => m.code)].join("\n"));
     const all = [project.rust, ...project.moduleFiles.map(m => m.code)].join("\n");
     const runtime = runtimeFiles(project.features, project.ordered, all);
     // The entry imports the runtime names it uses, and those the modules reach through it
@@ -61,6 +63,7 @@ function compileOnce(source: string, file: string | undefined, options: ProjectO
   let rust = generate(program, { file: file && basename(file), library: options.cLibrary || !!embedded }, ctx);
   if (heap) rust += "\n" + heap + "\n";
   if (embedded) rust = emitEmbedded(rust, embedded, ctx.features);
+  rust = endWithCode(rust);
   const runtime = runtimeFiles(ctx.features, ctx.iterated, rust);
   return { rust: linkRuntime(rust, runtime), runtime, files: file ? [file] : [], testCount, program, features: ctx.features, moduleFiles: [] };
 }

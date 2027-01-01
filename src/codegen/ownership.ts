@@ -70,6 +70,7 @@ import { filesFail } from "./files.js";
 import { assertRecordValue, checkDefaulted, isDefaulted, lowerRecordUpdate } from "./recordValues.js";
 import { checkGetterUse, resolveGetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
+import { namedField, presentAnd } from "./valueForms.js";
 import { placeOfConstant } from "./constantPlaces.js";
 
 
@@ -502,6 +503,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           visit(e.object, mode === "mut" ? "mut" : "ref");
           break;
         case "IndexExpr":
+          if (namedField(e, ctx)) { visit(e, mode); break; }
           assertRecordValue(e, ctx);
           if (isNonNull(e.object)) ctx.readInPlace.add(e.object);
           readsBorrow(e.object, e, ctx);
@@ -584,6 +586,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           branches([() => visit(e.then, "owned"), () => visit(e.else, "owned")]);
           break;
         case "BinaryExpr":
+          if (presentAnd(e, ctx)) { visit(e, mode); break; }
           if (isDefaulted(e)) {
             checkDefaulted(e, mode);
             visit(e.left, "mut");
@@ -1016,7 +1019,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           if (s.kind === "ReturnStmt" && s.value && predicate && predicate === callbackDepth) s.value = testedValue(s.value, ctx);
           if (s.kind === "ThrowStmt") {
             visit(s.message, s.rethrow ? "owned" : "ref");
-            site(s, s.rethrow ? "rethrow" : "throw", s.pos);
+            if (!s.exit) site(s, s.rethrow ? "rethrow" : "throw", s.pos);
           } else if (s.value?.kind === "ArrowExpr" && (closures.length || !(sig?.ret.asyncFn || sig?.ret.stored))) {
             returnedArrows.add(s.value);
             giveReturned(s.value, closures.length ? undefined : sig?.returns);

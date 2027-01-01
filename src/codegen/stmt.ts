@@ -92,6 +92,7 @@ import { writeClassClauses, writeTraitClauses } from "./operatorClasses.js";
 import { namesProjection, projectionClauses } from "./projections.js";
 import { discoverImplReturns } from "./implTrait.js";
 import { boxInterfaceReturns } from "./interfaceFunctions.js";
+import { markValues } from "./valueForms.js";
 import { firstValue } from "./unreadFirstValues.js";
 import { implArg } from "./implArgs.js";
 import { selfViewMethods, supertraits } from "./selfViews.js";
@@ -144,6 +145,7 @@ export function prepare(program: Program, ctx = new Ctx()): Ctx {
   ctx.tagUnion = e => tagAccess(e, ctx)?.union;
   setOrderedCollections(new Set());
   writeStored(undefined);
+  markValues(program);
   readGetters(program, ctx);
   liftGeneratorExpressions(program);
   liftArrows(program, ctx);

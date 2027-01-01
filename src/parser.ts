@@ -17,7 +17,7 @@ import { expandPromises } from "./promiseExecutors.js";
 import { lowerBoolean } from "./booleanCalls.js";
 import { stringifyArguments } from "./jsonCalls.js";
 import { computedObject, isExchange, keysOf, lowerExchange } from "./objectForms.js";
-import { lowerDiscarded } from "./expressionStatements.js";
+import { exitStatement, lowerDiscarded } from "./expressionStatements.js";
 import { lowerGroups } from "./groups.js";
 import { lowerArrayLength } from "./arrayLengths.js";
 import { Labels } from "./labels.js";
@@ -697,6 +697,8 @@ class Lowering {
         if (s.expression.type === "YieldExpression") return yieldStatement(s.expression, e => this.expr(e));
         // if (test) x = yield v: two statements (sentValues.ts).
         if (splitYield(s).length > 1) return this.block({ type: "BlockStatement", body: [s], start: s.start, end: s.end } as unknown as O.FunctionBody);
+        const exit = exitStatement(s.expression, e => this.expr(e));
+        if (exit) return exit;
         return { kind: "ExprStmt", expr: lowerDiscarded(s.expression, e => this.expr(e)), pos };
       case "IfStatement": return { kind: "IfStmt", test: this.expr(s.test), then: this.statement(s.consequent),
         else: s.alternate ? this.statement(s.alternate) : undefined, pos };
@@ -1351,9 +1353,8 @@ class Lowering {
         if (!assignments.has(n.operator)) return unsupported(n);
         return { kind: "AssignExpr", op: n.operator, target: this.target(n.left), value: this.expr(n.right), pos };
       case "UpdateExpression":
-        if (n.prefix) return fail(n, "prefix increment is not supported", "use x++ or x--");
         return { kind: "AssignExpr", op: n.operator === "++" ? "+=" : "-=", target: this.target(n.argument),
-          postfix: true, value: { kind: "Literal", litKind: "number", raw: "1", value: 1, pos }, pos };
+          postfix: true, gives: n.prefix ? "after" : "before", value: { kind: "Literal", litKind: "number", raw: "1", value: 1, pos }, pos };
       default: return unsupported(n);
     }
   }

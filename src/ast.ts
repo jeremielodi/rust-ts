@@ -223,6 +223,8 @@ export interface UnaryExpr {
 export interface AssignExpr {
   kind: "AssignExpr";
   postfix?: boolean;
+  /** `i++` gives the value before, `++i` the value after, where it is read (valueForms.ts). */
+  gives?: "before" | "after";
   op: string; // = += -= *= /= %=
   target: Expr;
   value: Expr;
@@ -370,6 +372,8 @@ export interface ThrowStmt extends Commented {
   /** Class of the new error: "Error", "TypeError"... */
   name: string;
   rethrow?: boolean;
+  /** `process.exit(message);`, or with the code of process.exitCode (processExit.ts). */
+  exit?: "code" | "current";
   pos: number;
 }
 

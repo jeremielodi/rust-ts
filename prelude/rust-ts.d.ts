@@ -82,7 +82,11 @@ interface Kind { readonly T: unknown; readonly type: unknown; }
  */
 type Apply<F extends Kind, T> = (F & { readonly T: T })["type"];
 
-declare const process: { readonly argv: string[]; readonly env: { [name: string]: string | undefined } };
+declare const process: { readonly argv: string[]; readonly env: { [name: string]: string | undefined };
+  /** Ends the program now, with this code (process.exitCode or 0 without an argument). */
+  exit(code?: int): never;
+  /** The code that the program ends with, once it has nothing left to do. */
+  exitCode: int };
 declare module "rust:uuid" {
   export class Uuid {
     private constructor();
