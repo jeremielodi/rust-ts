@@ -2517,6 +2517,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Addresses | `new URL(text, base)` with its parts and their changes, `url.searchParams`, `URL.canParse`, `URLSearchParams` built from a text, an object, a list of pairs or a `Map` | [urls.ts](examples/urls.ts) |
 | Numbers as text | `toFixed`, `toLocaleString` and `Intl.NumberFormat` in the same languages: decimals, percentages and currencies | [numberTexts.ts](examples/numberTexts.ts) |
 | Default order | `xs.sort()` and `xs.toSorted()` without a function: the order of the texts of the elements, also for numbers | [defaultSort.ts](examples/defaultSort.ts) |
+| Accents | `text.normalize(form)` with `"NFC"`, `"NFD"`, `"NFKC"` or `"NFKD"`, written in the call | [accents.ts](examples/accents.ts) |
 | Dictionary order | `a.localeCompare(b)`, with a language, `sensitivity` and `numeric` | [dictionary.ts](examples/dictionary.ts) |
 | Totals and bases | `reduce` with a first value of `0` for ints, longs and doubles; `n.toString(16)` | [totals.ts](examples/totals.ts) |
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |
@@ -3972,7 +3973,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | Area | Missing |
 |---|---|
 | Language | inheritance between concrete classes, `super.method()`, static fields, setters, top-level `await`, `null`, `any`, unions of literals (`"a" \| "b"`) |
-| Arrays and strings | `normalize` |
+| Arrays and strings | `substr` |
 | Node.js | writing files with `node:fs/promises`, streams, `fetch` options, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
 | Traits and macros | values of a generic interface (`Repo<T>`) that has a generic method, Cargo features of an imported derive crate, `break` or an export in a function with any number of arguments, other uses of `macro_rules!` |

@@ -52,7 +52,7 @@ describe("array and string methods", () => {
     ["the result of reverse on a variable", "let xs = [1];\nconst ys = xs.reverse();\nconsole.log(ys.length);", "its result is the same array"],
     ["the result of unshift", "let xs = [1];\nconsole.log(xs.unshift(1));", "the length that unshift returns"],
     ["the result of copyWithin", "let xs = [1];\nconsole.log(xs.copyWithin(0, 1).length);", "its result is the same array"],
-    ["an unknown string method", 'console.log("a".normalize());', "the string method normalize is not supported yet"],
+    ["an unknown string method", 'console.log("a".substr(0));', "the string method substr is not supported yet"],
   ])("refuse %s", (_, source, message) => {
     const error = compileError(source);
     expect(error.message + " " + error.hint).toContain(message);

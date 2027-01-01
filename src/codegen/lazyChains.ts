@@ -157,7 +157,7 @@ export function lazyCallType(e: CallExpr, c: MemberExpr, recvTy: Ty, ctx: Ctx): 
 
 // ---------- purity (array chains) ----------
 
-const PURE_STRING = new Set(["toUpperCase", "toLowerCase", "trim", "trimStart", "trimEnd", "startsWith", "endsWith", "includes", "indexOf", "padStart", "padEnd", "repeat", "charAt"]);
+const PURE_STRING = new Set(["normalize", "toUpperCase", "toLowerCase", "trim", "trimStart", "trimEnd", "startsWith", "endsWith", "includes", "indexOf", "padStart", "padEnd", "repeat", "charAt"]);
 const PURE_MATH = new Set(["abs", "min", "max", "floor", "ceil", "round", "trunc", "sign", "sqrt", "cbrt", "pow", "hypot", "exp", "log", "log2", "log10", "sin", "cos", "tan", "atan2"]);
 
 /** No call with an effect, no write, no index that could stop the program: the order of evaluation cannot show. */

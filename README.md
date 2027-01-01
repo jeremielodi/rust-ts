@@ -3865,10 +3865,22 @@ Ces méthodes donnent les mêmes résultats que sous Node.js :
 - `xs.length = n` ne peut que raccourcir le tableau. JavaScript ajouterait des trous : le programme Rust s’arrête avec un message.
 - `reverse` et `fill` modifient le tableau. Pour en obtenir un nouveau, écris `[...xs].reverse()`.
 - `shift` et `unshift` déplacent tous les éléments. Évite-les dans une longue boucle.
-- Une méthode que rust-ts ne connaît pas encore, comme `normalize`, est refusée avec un message.
+- Une méthode que rust-ts ne connaît pas encore, comme `substr`, est refusée avec un message.
 - `a.localeCompare(b)` compare deux textes dans l'ordre du dictionnaire : voir [Ordre du dictionnaire](#ordre-du-dictionnaire-localecompare).
 
 Lance [arrayMethods.ts](examples/arrayMethods.ts) avec `rust-ts run examples/arrayMethods.ts`.
+
+### Accents (`normalize`)
+
+```ts
+const bare = name.normalize("NFD").replace(/[\u0300-\u036f]/g, ""); // "Élodie" → "Elodie"
+```
+
+- Les formes sont `NFC` (par défaut), `NFD`, `NFKC` et `NFKD`. Écris la forme directement dans l'appel : une variable est refusée.
+- En Rust, c'est la bibliothèque `unicode-normalization`, ajoutée seulement si le programme utilise `normalize`.
+- Ses tables peuvent être plus récentes que celles de ton Node.js : seuls des caractères ajoutés depuis peu à Unicode peuvent donner un autre résultat.
+
+Voir [accents.ts](examples/accents.ts).
 
 ### Ordre du dictionnaire (`localeCompare`)
 

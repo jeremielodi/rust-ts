@@ -21,7 +21,7 @@ export interface ThrownScope {
 const QUIET = new Set(["console", "Math", "Date", "performance"]);
 const QUIET_FUNCTIONS = new Set(["String", "Number", "Boolean", "parseInt", "parseFloat", "isNaN", "isFinite", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]);
 const QUIET_CLASSES = new Set(["Map", "Set", "Date", "Error", "TypeError", "RangeError", "SyntaxError"]);
-const TEXT_METHODS = new Set(["startsWith", "endsWith", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "split", "indexOf", "slice", "substring", "charAt", "join"]);
+const TEXT_METHODS = new Set(["startsWith", "endsWith", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "split", "indexOf", "slice", "substring", "charAt", "join", "normalize"]);
 const LIST_METHODS = new Set(["includes", "push", "pop", "map", "filter", "find", "findIndex", "some", "every", "forEach", "get", "set", "has", "delete", "keys", "values", "entries", "concat", "reverse", "sort"]);
 const CALLING_METHODS = new Set(["map", "filter", "find", "findIndex", "some", "every", "forEach", "sort"]);
 

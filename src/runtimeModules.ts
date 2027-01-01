@@ -27,6 +27,7 @@ import { timersRuntime } from "./codegen/timers.js";
 import { dateRuntime } from "./codegen/dates.js";
 import { regexRuntime } from "./codegen/regex.js";
 import { searchRuntime } from "./codegen/textSearch.js";
+import { normalizeRuntime } from "./codegen/normalize.js";
 import { textRuntime } from "./codegen/textMethods.js";
 import { exitRuntime } from "./codegen/processExit.js";
 import { envRuntime } from "./codegen/processEnv.js";
@@ -90,6 +91,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
     dateRuntime(rust, features.has("json") || features.has("http") || features.has("serde"), features.has("postgres")) },
   { name: "regex", about: "regular expressions on the regex crate, as JavaScript matches them", code: (_, __, rust) => regexRuntime(rust) },
   { name: "text", about: "replace, padStart and padEnd as in JavaScript", code: (_, __, rust) => textRuntime(rust) },
+  { name: "normalize", about: "the Unicode forms of a text, on the unicode-normalization crate", code: (_, __, rust) => normalizeRuntime(rust) },
   { name: "search", about: "text positions in UTF-16 units: charCodeAt, substring, indexOf(text, start)...", code: (_, __, rust) => searchRuntime(rust) },
   { name: "base64", about: "the base64 texts of a Buffer", code: (_, __, rust) => base64Runtime(rust) },
   { name: "fs", about: "the files of node:fs, with the errors of Node.js", code: (_, __, rust) => filesRuntime(rust, errorFieldsOf(rust).get("code") === "Option<String>") },

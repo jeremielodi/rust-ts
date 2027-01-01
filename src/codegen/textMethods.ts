@@ -11,9 +11,10 @@ import type { ArrowExpr, CallExpr, Expr, MemberExpr } from "../ast.js";
 import { fail, type Ctx, type FnSig } from "./context.js";
 import { emitClosure, emitExpr, inferType, UNARY, wrap } from "./expr.js";
 import { regexText } from "./regex.js";
+import { emitNormalize } from "./normalize.js";
 import { I32, isInt, isKnown, isString, renderType, STRING, ty, type Ty } from "./types.js";
 
-const BUILDERS = new Set(["replace", "replaceAll", "padStart", "padEnd", "repeat", "trimStart", "trimEnd"]);
+const BUILDERS = new Set(["replace", "replaceAll", "padStart", "padEnd", "repeat", "trimStart", "trimEnd", "normalize"]);
 
 /** The result is a string; the arguments are read, never moved. */
 export function textMethodSig(e: CallExpr, c: MemberExpr, t: Ty, ctx: Ctx): FnSig | undefined {
@@ -26,6 +27,7 @@ export function emitTextMethod(e: CallExpr, c: MemberExpr, recv: string, ctx: Ct
     case "replace": case "replaceAll": return replace(e, c, recv, ctx);
     case "padStart": case "padEnd": return pad(e, c, ctx);
     case "repeat": return repeat(e, recv, ctx);
+    case "normalize": return emitNormalize(e, c, ctx);
     case "trimStart": case "trimEnd":
       if (e.args.length) fail(`${c.property} takes no argument`, e.pos);
       return `${recv}.${c.property === "trimStart" ? "trim_start" : "trim_end"}().to_string()`;

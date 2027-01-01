@@ -23,7 +23,7 @@ import { varOf } from "./unions.js";
 const ARRAY = new Set(["indexOf", "lastIndexOf", "at", "shift", "unshift", "splice", "reverse", "toReversed", "fill", "copyWithin"]);
 const TEXT = new Set(["indexOf", "lastIndexOf", "at"]);
 const UNKNOWN_ARRAY = new Set(["entries", "keys", "toString", "toLocaleString"]);
-const UNKNOWN_TEXT = new Set(["normalize", "substr", "search"]);
+const UNKNOWN_TEXT = new Set(["substr", "search"]);
 
 const isPlace = (e: Expr): boolean => ["Identifier", "ThisExpr", "MemberExpr", "IndexExpr"].includes(e.kind);
 

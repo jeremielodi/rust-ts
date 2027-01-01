@@ -148,7 +148,7 @@ describe("copies of arrays and positions in texts", () => {
     ["entries without a pattern", "const xs = [1];\nfor (const e of xs.entries()) console.log(1);", "iterate entries() with a [index, value] pattern"],
     ["an array changed in its loop", "let xs = [1];\nfor (const i of xs.keys()) xs.push(i);", "`xs` is modified while it is iterated"],
     ["a double as a position", 'console.log("a".charCodeAt(1.5));', "charCodeAt expects an integer index"],
-    ["normalize", 'console.log("a".normalize());', "the string method normalize is not supported yet"],
+    ["substr", 'console.log("a".substr(0));', "the string method substr is not supported yet"],
   ])("refuses %s", (_, source, message) => {
     expect(compileError(source).message).toBe(message);
   });
