@@ -13,5 +13,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["**/*.ts", "../prelude/rust-ts.d.ts"]
+  "include": ["**/*.ts", "../prelude/rust-ts.d.ts", "../prelude/exceljs.d.ts"]
 }

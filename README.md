@@ -2012,7 +2012,7 @@ Une fonction qui renvoie ce fichier a le type `Promise<ExcelJS.Buffer>`.
 - Les erreurs d'exceljs, comme deux feuilles du même nom ou des cellules déjà fusionnées, ont le même message et `try/catch` les intercepte.
 - Une formule sans `result` est calculée par Excel à l'ouverture du fichier.
 - Un nombre `NaN` ou infini s'affiche `#NUM!` dans la cellule.
-- Ne sont pas encore pris en charge : les graphiques et les tableaux croisés.
+- Ne sont pas encore pris en charge : les tableaux croisés.
 
 #### Lire un classeur
 
@@ -2062,7 +2062,7 @@ app.get("/sales.xlsx", async (req, res) => {
 });
 ```
 
-> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : graphiques, formes dessinées et tableaux croisés. Garde le fichier d'origine.
+> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : les formes dessinées, les tableaux croisés et les graphiques récents d'Excel, comme la cascade ou la carte. Garde le fichier d'origine.
 
 #### Images, notes et protection
 
@@ -2135,6 +2135,33 @@ table.commit();                                               // écrit les chan
 - Le nom d'un tableau sert dans les formules : `SUM(Stock[Prix])`. rust-ts refuse un nom qu'Excel refuserait, comme `Mon stock` ou `AB12`.
 
 Le programme complet est dans [examples/excelTables.ts](examples/excelTables.ts).
+
+#### Graphiques
+
+`exceljs` ne sait pas faire de graphiques. rust-ts ajoute `addChart` aux feuilles :
+
+```ts
+sheet.addChart({
+  type: "column",                                // bar, line, pie, doughnut, area, scatter
+  title: "Ventes de 2026",
+  categories: "A2:A13",
+  series: [
+    { name: "Nord", values: "B2:B13", color: { argb: "FF2E75B6" } },
+    { name: "Sud", values: "C2:C13" },
+  ],
+  valueTitle: "Euros",
+  range: "E2:L18",                               // la place du graphique sur la feuille
+});
+```
+
+- Excel dessine le graphique à partir des cellules : il suit les valeurs que tu changes ensuite. `"Ventes!B2:B13"` prend les cellules d'une autre feuille.
+- `stacked: true` empile les séries, et `stacked: "percent"` les ramène à 100 %.
+- `legend` vaut `"right"`, `"left"`, `"top"`, `"bottom"` ou `"none"`. `labels: true` affiche les valeurs, et `labels: "percent"` les pourcentages d'un camembert. `categoryTitle` et `valueTitle` donnent un titre aux axes.
+- Dans un nuage de points (`scatter`), `categories` contient les valeurs de x.
+- Un classeur lu puis enregistré garde ses graphiques.
+- Sous Node.js, le prélude affiche un avertissement et le classeur est écrit sans ses graphiques.
+
+Pour que l'éditeur connaisse `addChart`, ajoute `"node_modules/rust-ts/prelude/exceljs.d.ts"` à `include` dans ton `tsconfig.json`. Le programme complet est dans [examples/excelCharts.ts](examples/excelCharts.ts).
 
 Le texte d'une date (`cell.text`) est au format ISO, où Node.js écrit la date longue de JavaScript. Une formule partagée par plusieurs cellules est lue en entier dans chacune.
 

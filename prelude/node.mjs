@@ -3,6 +3,7 @@
 //   node --import tsx --import rust-ts/prelude/node.mjs app.ts
 
 import { spawnSync } from "node:child_process";
+import Module from "node:module";
 
 // Ordered list patterns. Only the selected arm runs.
 const ANY = Symbol("_"), REST = Symbol("rest"), TEST = Symbol("test");
@@ -144,3 +145,18 @@ if (!Object.hasOwn(Array.prototype, "subarray")) {
 // drop(x): releases a resource declared with const now. A `using` would call its method again at the
 // end of its block (JavaScript reads the method at the declaration): declare the value with const.
 globalThis.drop ??= value => { value?.[Symbol.dispose]?.(); };
+
+// sheet.addChart(...) of rust-ts: exceljs has no charts, so the workbook is written without them. The
+// worksheets get the method when the program loads exceljs, and other programs do not load it.
+const loadModule = Module._load;
+Module._load = function (request, ...rest) {
+  const loaded = Reflect.apply(loadModule, this, [request, ...rest]);
+  if (typeof loaded === "function" && loaded.name === "Worksheet" && loaded.prototype.addTable && !loaded.prototype.addChart)
+    loaded.prototype.addChart = function addChart() { warnOnce("sheet.addChart: Node.js writes the workbook without its charts"); };
+  return loaded;
+};
+const warned = new Set();
+function warnOnce(message) {
+  if (!warned.has(message)) console.warn(`rust-ts: ${message}`);
+  warned.add(message);
+}

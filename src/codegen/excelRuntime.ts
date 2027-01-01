@@ -5,6 +5,7 @@
 
 import { MOVES, NAMES, NAMES_READER } from "./excelMoves.js";
 import { TABLES, TABLES_READER, TABLE_CALLS } from "./excelTables.js";
+import { CHARTS, CHARTS_READER, CHART_CALLS } from "./excelCharts.js";
 import { PARTS, PARTS_READER, PROTECT } from "./excelParts.js";
 import { DATE_READ, FILE_READER, STYLE_READER, VALUE_READER } from "./excelReader.js";
 
@@ -2277,10 +2278,10 @@ impl RustTsCellData for super::date::RustTsDate {
 const PART_LINES = /\/\*PARTS\{\*\/([\s\S]*?)\/\*\}PARTS\*\//g;
 
 /** `dates`: the program has the type Date. `reads`: it reads a file, the value of a cell or a style. `parts`: it has notes, images or a protection. */
-export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean, moves: boolean, tables: boolean): string {
+export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean, moves: boolean, tables: boolean, charts: boolean): string {
   const model = MODEL.replace("/*DATES*/", () => dates ? DATES : "") + HANDLES + WRITER.replaceAll("\\${", "${");
   // A file that is read keeps its parts.
-  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + NAMES + TABLES + (protects ? PROTECT : "") + (moves ? MOVES : "") + (tables ? TABLE_CALLS : "") : "");
+  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + NAMES + TABLES + CHARTS + (protects ? PROTECT : "") + (moves ? MOVES : "") + (tables ? TABLE_CALLS : "") + (charts ? CHART_CALLS : "") : "");
   const first = held ? "#![allow(dead_code)]\n" : ""; // the parts that the program does not use
-  return reads ? first + text + STYLE_READER + FILE_READER + PARTS_READER + NAMES_READER + TABLES_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : first + text;
+  return reads ? first + text + STYLE_READER + FILE_READER + PARTS_READER + NAMES_READER + TABLES_READER + CHARTS_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : first + text;
 }

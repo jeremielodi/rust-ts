@@ -14,6 +14,7 @@ struct Parts {
     background: Option<usize>,
     protection: Option<serde_json::Map<String, Value>>,
     tables: Vec<Table>,
+    charts: Vec<Chart>,
 }
 
 /// An image of the book.
@@ -224,7 +225,7 @@ fn parts_xml(out: &mut String, sheet: &Sheet, relations: &mut Vec<String>, book:
         relations.push(format!("Type=\"{RELATIONS}/{kind}\" Target=\"../{target}\""));
         format!(" r:id=\"rId{}\"", relations.len())
     };
-    if !parts.images.is_empty() {
+    if !parts.images.is_empty() || !parts.charts.is_empty() {
         let id = add("drawing", format!("drawings/drawing{}.xml", sheet.id));
         let _ = write!(out, "<drawing{id}/>");
     }
@@ -261,7 +262,7 @@ fn media_name(number: usize, media: &Media) -> String {
 
 const DRAWING_MAIN: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
-/// The images of a sheet, and the files that they name.
+/// The images and the charts of a sheet, and the files that they name.
 fn drawing_xml(sheet: &Sheet, book: &Book) -> (String, Vec<String>) {
     let mut out = format!("{HEAD}<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"{DRAWING_MAIN}\">");
     let mut relations: Vec<String> = Vec::new();
@@ -290,6 +291,14 @@ fn drawing_xml(sheet: &Sheet, book: &Book) -> (String, Vec<String>) {
             out.push_str("/>");
         }
         let _ = write!(out, "</xdr:cNvPr><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r=\"{RELATIONS}\" r:embed=\"rId{file}\" cstate=\"print\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:{kind}>");
+    }
+    for (chart, number) in sheet.parts.charts.iter().zip(chart_numbers(sheet, book)) {
+        relations.push(format!("Type=\"{RELATIONS}/chart\" Target=\"../charts/chart{number}.xml\""));
+        let frame = chart_frame_xml(chart, sheet.parts.images.len() + number, relations.len());
+        let _ = match &chart.to {
+            Some(to) => write!(out, "<xdr:twoCellAnchor editAs=\"{}\">{}{}{frame}<xdr:clientData/></xdr:twoCellAnchor>", escaped(&chart.edit_as), place("from", &chart.from), place("to", to)),
+            None => write!(out, "<xdr:oneCellAnchor>{}<xdr:ext cx=\"{}\" cy=\"{}\"/>{frame}<xdr:clientData/></xdr:oneCellAnchor>", place("from", &chart.from), chart.size.0, chart.size.1),
+        };
     }
     out.push_str("</xdr:wsDr>");
     (out, relations)
@@ -345,7 +354,7 @@ fn part_files(sheet: &Sheet, book: &Book, formats: &mut Formats, files: &mut Vec
         }
         files.push((name, xml));
     };
-    if !sheet.parts.images.is_empty() {
+    if !sheet.parts.images.is_empty() || !sheet.parts.charts.is_empty() {
         let (xml, relations) = drawing_xml(sheet, book);
         add(format!("xl/drawings/drawing{id}.xml"), "drawing", xml);
         add(format!("xl/drawings/_rels/drawing{id}.xml.rels"), "", relations_xml(&relations));
@@ -353,6 +362,13 @@ fn part_files(sheet: &Sheet, book: &Book, formats: &mut Formats, files: &mut Vec
     if !sheet.parts.notes.is_empty() {
         add(format!("xl/comments{id}.xml"), "spreadsheetml.comments", comments_xml(sheet));
         add(format!("xl/drawings/vmlDrawing{id}.vml"), "", note_shapes_xml(sheet));
+    }
+    for (chart, number) in sheet.parts.charts.iter().zip(chart_numbers(sheet, book)) {
+        let xml = match &chart.body {
+            ChartBody::Made(model) => chart_xml(model, book),
+            ChartBody::Kept(text) => text.clone(),
+        };
+        add(format!("xl/charts/chart{number}.xml"), "drawingml.chart", xml);
     }
     for (table, number) in sheet.parts.tables.iter().zip(table_numbers(sheet, book)) {
         add(format!("xl/tables/table{number}.xml"), "spreadsheetml.table", table_xml(sheet, table, number, formats));
@@ -471,7 +487,9 @@ fn read_parts(files: &mut Files, sheet: &mut Sheet, links: &HashMap<String, (Str
     if let Some(name) = place("drawing") {
         let Some(text) = files.text(name) else { return };
         let links = files.relations(name);
-        sheet.parts.images = Node::of(&text).children.iter().filter_map(|anchor| read_image(anchor, &links, media)).collect();
+        let drawing = Node::of(&text);
+        sheet.parts.images = drawing.children.iter().filter_map(|anchor| read_image(anchor, &links, media)).collect();
+        sheet.parts.charts = drawing.children.iter().filter_map(|anchor| read_chart(anchor, &links, files)).collect();
     }
 }
 
