@@ -974,6 +974,7 @@ fn read_book(bytes: Vec<u8>) -> Result<Book, RustTsError> {
     }
     if let Some(names) = root.child("definedNames") {
         read_names(names, &mut book);
+        read_given_names(names, &mut book);
     }
     Ok(book)
 }

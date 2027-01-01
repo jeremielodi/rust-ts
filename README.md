@@ -2075,6 +2075,26 @@ await sheet.protect("secret", { formatColumns: true });
 
 Le programme complet est dans [examples/excelParts.ts](examples/excelParts.ts).
 
+#### Insérer des lignes, nommer des cellules
+
+```ts
+sheet.insertRow(2, ["Bureau", 180.5], "i");                          // "i" : le style de la ligne au-dessus, "o" : de celle du dessous
+sheet.insertRows(3, lines.map(l => [l.name, l.price]), "i+");        // "+" : aussi le style des cellules vides
+sheet.spliceRows(5, 2);                                              // supprime deux lignes
+sheet.spliceColumns(2, 1, ["Prix", 10, 20]);                         // remplace une colonne
+sheet.duplicateRow(4, 3, true);                                      // trois copies de la ligne 4
+sheet.addRow(["Lampe", 32.25], "i");
+
+book.definedNames.add("Devis!$D$2:$D$9", "montants");
+sheet.getCell("D10").value = { formula: "SUM(montants)" };
+sheet.getCell("D10").name = "total";
+```
+
+- Les styles, les notes, les listes de choix, les cellules fusionnées et les noms suivent leurs cellules. `exceljs` laisse les notes et les listes de choix à leur ancienne place, et perd des cellules fusionnées.
+- Les formules, les images, les filtres et les mises en forme conditionnelles ne bougent pas, comme avec `exceljs`. Écris les formules après avoir inséré les lignes.
+
+Le programme complet est dans [examples/excelRows.ts](examples/excelRows.ts).
+
 Le texte d'une date (`cell.text`) est au format ISO, où Node.js écrit la date longue de JavaScript. Une formule partagée par plusieurs cellules est lue en entier dans chacune.
 
 ## Analyse TypeScript avec Oxc

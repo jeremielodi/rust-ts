@@ -51,7 +51,7 @@ console.log(show(all[0]), all.some(v => typeof v === "number" && v > 4));`);
     ["a file to read without await", 'book.xlsx.readFile("a.xlsx");', "await book.xlsx.readFile(...)"],
     ["the model", 'console.log(book.model);', "`model` of a workbook cannot be read yet"],
     ["a table", 'sheet.addTable({ name: "T", ref: "A1", columns: [], rows: [] });', "`addTable` of a worksheet is not supported yet"],
-    ["the names of a cell", 'sheet.getCell("A1").name = "total";', "`name` of a cell cannot be written yet"],
+    ["the address of a cell", 'sheet.getCell("A1").address = "A2";', "`address` of a cell cannot be written"],
     ["a file without await", "book.xlsx.writeBuffer();", "await book.xlsx.writeBuffer(...)"],
     ["an unknown option of a font", 'sheet.getCell("A1").font = { bolt: true };', "the option bolt of font is not supported"],
     ["an unknown option of a column", 'sheet.columns = [{ header: "a", widht: 3 }];', "the option widht of columns is not supported"],

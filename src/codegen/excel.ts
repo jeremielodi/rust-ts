@@ -16,6 +16,7 @@ import type { Features } from "../cargo.js";
 import { EXCEL_FILE, fail, type Ctx, type FnSig, type ParamInfo } from "./context.js";
 import { catches, propagate } from "./errors.js";
 import { UNARY, ATOM, checkFieldValue, emitExpr, emitOwned, inferType, jsonReference, rustStringLiteral, wrap } from "./expr.js";
+import { ROW_CALL, ROW_DATA, emitExcelMove, lowerRowLists, rowStyle, type MoveArgs } from "./excelMoveCalls.js";
 import { emitExcelPart, emitNote, excelPartFails } from "./excelPartCalls.js";
 import { excelText } from "./excelRuntime.js";
 import { EXCEL_NULL, VALUE_CALLS, lowerCellValue, narrowCellIf, narrowCellLoop, refuseNull } from "./excelValues.js";
@@ -98,7 +99,7 @@ const READS: Record<Kind, Record<string, Ty>> = {
   sheet: { id: I32, name: STRING, state: STRING, rowCount: I32, actualRowCount: I32, columnCount: I32, actualColumnCount: I32, hasMerges: BOOL, lastRow: optional(EXCEL_ROW), columns: list(EXCEL_COLUMN) },
   row: { number: I32, cellCount: I32, actualCellCount: I32, hasValues: BOOL, height: optional(F64), hidden: BOOL, outlineLevel: I32, values: list(CELL_VALUE), ...STYLE_READS },
   column: { number: I32, letter: STRING, key: optional(STRING), width: optional(F64), hidden: BOOL, outlineLevel: I32, values: list(CELL_VALUE), ...STYLE_READS },
-  cell: { address: STRING, isMerged: BOOL, value: CELL_VALUE, text: STRING, formula: optional(STRING), result: MAYBE_VALUE, hyperlink: optional(STRING), type: I32, effectiveType: I32, note: MAYBE_VALUE, ...STYLE_READS },
+  cell: { address: STRING, isMerged: BOOL, value: CELL_VALUE, text: STRING, formula: optional(STRING), result: MAYBE_VALUE, hyperlink: optional(STRING), type: I32, effectiveType: I32, names: list(STRING), note: MAYBE_VALUE, ...STYLE_READS },
   // (cell.value as ExcelJS.CellFormulaValue).formula
   value: { formula: STRING, result: MAYBE_VALUE, text: STRING, hyperlink: STRING, tooltip: optional(STRING), error: STRING },
 };
@@ -117,7 +118,7 @@ const WRITES: Record<Kind, Record<string, Write>> = {
     ...options("pageSetup", PAGE), ...options("headerFooter", HEADER_FOOTER), ...options("properties", PROPERTIES) },
   row: { height: "number", hidden: "flag", outlineLevel: "integer", values: "cells", ...STYLES },
   column: { key: "text", header: all(), width: "number", hidden: "flag", outlineLevel: "integer", values: "list", style: STYLE, ...STYLES },
-  cell: { value: "value", dataValidation: VALIDATION, note: "note", style: STYLE, ...STYLES },
+  cell: { value: "value", dataValidation: VALIDATION, name: "text", note: "note", style: STYLE, ...STYLES },
   value: {},
 };
 
@@ -126,12 +127,12 @@ function options(owner: string, shape: Shape): Record<string, Write> {
 }
 
 const CALLS: Record<Kind, Record<string, Ty>> = {
-  book: { addWorksheet: EXCEL_SHEET, getWorksheet: optional(EXCEL_SHEET), removeWorksheet: UNIT, writeBuffer: BYTES, writeFile: UNIT, load: EXCEL_BOOK, readFile: EXCEL_BOOK, addImage: I32, "each:eachSheet": list(ty("Tuple", EXCEL_SHEET, I32)) },
+  book: { addWorksheet: EXCEL_SHEET, getWorksheet: optional(EXCEL_SHEET), removeWorksheet: UNIT, writeBuffer: BYTES, writeFile: UNIT, load: EXCEL_BOOK, readFile: EXCEL_BOOK, addImage: I32, "names:add": UNIT, "names:remove": UNIT, "each:eachSheet": list(ty("Tuple", EXCEL_SHEET, I32)) },
   sheet: { getRow: EXCEL_ROW, getRows: optional(list(EXCEL_ROW)), findRow: optional(EXCEL_ROW), getColumn: EXCEL_COLUMN, getCell: EXCEL_CELL, addRow: EXCEL_ROW, mergeCells: UNIT, unMergeCells: UNIT,
-    addConditionalFormatting: UNIT, addImage: UNIT, addBackgroundImage: UNIT, protect: UNIT, unprotect: UNIT, "each:eachRow": list(ty("Tuple", EXCEL_ROW, I32)) },
+    addConditionalFormatting: UNIT, addImage: UNIT, addBackgroundImage: UNIT, protect: UNIT, unprotect: UNIT, insertRow: EXCEL_ROW, insertRows: list(EXCEL_ROW), spliceRows: UNIT, spliceColumns: UNIT, duplicateRow: UNIT, [ROW_CALL]: ROW_DATA, "each:eachRow": list(ty("Tuple", EXCEL_ROW, I32)) },
   row: { getCell: EXCEL_CELL, commit: UNIT, addPageBreak: UNIT, "each:eachCell": list(ty("Tuple", EXCEL_CELL, I32)) },
   column: { "each:eachCell": list(ty("Tuple", EXCEL_CELL, I32)) },
-  cell: {},
+  cell: { addName: UNIT, removeName: UNIT, removeAllNames: UNIT },
   value: Object.fromEntries(Object.entries(VALUE_CALLS).map(([name, { ret }]) => ["val:" + name, ret])),
 };
 const LOOPS = ["eachSheet", "eachRow", "eachCell"];
@@ -248,7 +249,7 @@ export function emitCellValue(e: Expr, ctx: Ctx): string {
 export function resolveExcelRead(e: Expr, ctx: Ctx): boolean {
   if (!used(ctx) || e.kind !== "MemberExpr" || e.property.includes(":")) return false;
   const kind = handle(e.object, ctx);
-  if (!kind || kind === "book" && e.property === "xlsx") return false;
+  if (!kind || kind === "book" && (e.property === "xlsx" || e.property === "definedNames")) return false;
   if (!Object.hasOwn(READS[kind], e.property)) {
     if (kind === "value") fail(`the type of a cell is known when the program runs: \`${e.property}\` needs a test`, e.pos, 'const v = cell.value; if (typeof v === "string") { ... }, or cell.text');
     if (Object.hasOwn(CALLS[kind], e.property) || LOOPS.includes(e.property)) fail(`call ${e.property} directly`, e.pos);
@@ -374,6 +375,13 @@ function excelCall(e: Expr, ctx: Ctx): Call | undefined {
   let { object } = e.callee;
   const { property: name } = e.callee, file = isFileCall(e);
   if (file) object = (object as MemberExpr).object;
+  // book.definedNames.add(place, name)
+  if (object.kind === "MemberExpr" && object.property === "definedNames" && handle(object.object, ctx) === "book") {
+    if (name !== "add" && name !== "remove") fail(`book.definedNames.${name} is not supported yet`, e.pos, "supported: add(place, name) and remove(place, name), and cell.names");
+    e.callee.object = object.object;
+    e.callee.property = "names:" + name;
+    return excelCall(e, ctx);
+  }
   const kind = handle(object, ctx);
   if (!kind) return undefined;
   if (kind === "value" && lowerCellValue(e, ctx)) return excelCall(e, ctx);
@@ -381,13 +389,14 @@ function excelCall(e: Expr, ctx: Ctx): Call | undefined {
     if (!FILE.includes(name)) fail(`book.xlsx.${name} is not supported yet`, e.pos, name === "write" ? "res.send(await book.xlsx.writeBuffer()), or writeFile(path)" : "supported: readFile(path), load(buffer), writeFile(path) and writeBuffer()");
     if (!(e as { ready?: boolean }).ready) fail(`await book.xlsx.${name}(...)`, e.pos, name === "writeBuffer" ? "const file = await book.xlsx.writeBuffer();" : name === "load" ? "await book.xlsx.load(file);" : `await book.xlsx.${name}("sales.xlsx");`);
   } else if (FILE.includes(name)) fail(`\`${name}\` is a method of book.xlsx`, e.pos);
+  if (kind === "sheet") lowerRowLists(e, object);
   if (name.startsWith("get:")) return { kind, receiver: object, name, ret: READS[kind][name.slice(4)]! };
   if (name.startsWith("set:")) return { kind, receiver: object, name, ret: UNIT };
   if (Object.hasOwn(CALLS[kind], name)) return { kind, receiver: object, name, ret: CALLS[kind][name]! };
   if (name === "addRows") return fail("the rows that addRows returns are not supported", e.pos, "call sheet.addRows(list) alone, or addRow for each item");
   if (LOOPS.includes(name) && Object.hasOwn(CALLS[kind], "each:" + name)) return fail(`call ${name} alone, in a statement`, e.pos);
   if (kind === "value") fail(`the type of a cell is known when the program runs: \`${name}\` needs a test`, e.pos, 'const v = cell.value; if (typeof v === "string") { ... }, or cell.text');
-  return fail(`\`${name}\` of ${NAMES[kind]} is not supported yet`, e.pos, "supported: " + Object.keys(CALLS[kind]).map(n => n.replace("each:", "")).join(", "));
+  return fail(`\`${name}\` of ${NAMES[kind]} is not supported yet`, e.pos, "supported: " + Object.keys(CALLS[kind]).filter(n => n !== ROW_CALL && !n.startsWith("names:")).map(n => n.replace("each:", "")).join(", "));
 }
 
 /** Everything is read in place: the handles change what they share. */
@@ -415,8 +424,10 @@ export function excelFails(e: Expr, ctx: Ctx): boolean {
   const near = (a: Expr | undefined, most: number): boolean => a?.kind === "Literal" && typeof a.value === "number" && a.value >= 1 && a.value <= most;
   switch (call.name) {
     case "addImage": case "addBackgroundImage": return excelPartFails(e as CallExpr, call.kind);
-    case "addWorksheet": case "mergeCells": case "writeFile": case "set:name": case "load": case "readFile": return true;
+    case "addWorksheet": case "mergeCells": case "writeFile": case "load": case "readFile": return true;
+    case "set:name": return call.kind === "sheet";
     case "get:formula": case "get:hyperlink": case "get:error": return call.kind === "value";
+    case "names:add": case "names:remove": case "insertRow": case "insertRows": case "spliceRows": case "spliceColumns": case "duplicateRow": return true;
     case "getRow": return !near(args[0], 1048576);
     case "getRows": return !isLiteral(args[0]!) || !isLiteral(args[1]!);
     case "unMergeCells": return !text(args[0])?.split(":").every(isPlace);
@@ -573,6 +584,7 @@ function rangeArg(args: Expr[], what: string, usage: string, ctx: Ctx): string {
 }
 
 function emitWrite(call: Call, value: Expr, ctx: Ctx): string {
+  if (call.name === "set:name" && call.kind === "cell") ctx.features.add("excelParts");
   const { kind } = call, name = call.name.slice(4), write = WRITES[kind][name]!, what = `\`${name}\``;
   const dot = name.indexOf("."), owner = name.slice(0, Math.max(dot, 0)), option = name.slice(dot + 1);
   if (kind === "book") {
@@ -619,10 +631,11 @@ export function emitExcel(e: CallExpr, ctx: Ctx): string | undefined {
     const read = name.slice(4);
     if (kind === "value" || READER.has(read)) ctx.features.add("excelRead");
     if (kind === "value" && call.ret === STRING && read !== "text") return fallible(`as_${read}()`);
+    if (read === "names") ctx.features.add("excelParts");
     if (read === "type") return `${receiver}.value_type()`;
     return kind === "book" && BOOK_TEXTS.includes(read) ? `${receiver}.property("${read}")` : `${receiver}.${snake(read)}()`;
   }
-  if (name.startsWith("set:")) return name === "set:name" ? fallible(emitWrite(call, a!, ctx)) : `${receiver}.${emitWrite(call, a!, ctx)}`;
+  if (name.startsWith("set:")) return name === "set:name" && kind === "sheet" ? fallible(emitWrite(call, a!, ctx)) : `${receiver}.${emitWrite(call, a!, ctx)}`;
   if (name.startsWith("each:")) return `${receiver}.${snake(name.slice(5))}(${kind === "book" ? "" : a ? emitExpr(a, ctx) : "false"})`;
   if (name.startsWith("val:")) {
     const { method } = VALUE_CALLS[name.slice(4)]!;
@@ -668,8 +681,7 @@ export function emitExcel(e: CallExpr, ctx: Ctx): string | undefined {
       return fallible(`cell(${textArg(a!, "the address of a cell", ctx)})`);
     case "addRow":
       takes(1, 2, "sheet.addRow([line.name, line.price])");
-      if (b) fail("the style of addRow is not supported yet", b.pos, "set the font, the fill... of the row that addRow returns");
-      return `${receiver}.${cellsArg(a!, ["add_row", "add_cells", "add_keyed_row"], ctx)}`;
+      return `${receiver}.${cellsArg(a!, ["add_row", "add_cells", "add_keyed_row"], ctx)}${b ? rowStyle(b, { text: (x, what) => textArg(x, what, ctx) }, ctx) : ""}`;
     case "mergeCells":
       if (args.length === 4) return fallible(`merge_area(${args.map(x => integerArg(x, "the place of a cell", ctx)).join(", ")})`);
       return fallible(`merge_cells(${rangeArg(args, "mergeCells", 'sheet.mergeCells("A1:C1")', ctx)})`);
@@ -679,10 +691,14 @@ export function emitExcel(e: CallExpr, ctx: Ctx): string | undefined {
     case "commit": takes(0, 0, "row.commit()"); return `${receiver}.commit()`;
     case "addPageBreak": takes(0, 2, "row.addPageBreak()"); return `${receiver}.add_page_break(${a ? integerArg(a, "a column", ctx) : 0}, ${b ? integerArg(b, "a column", ctx) : 0})`;
   }
-  return emitExcelPart(e, kind, name, {
+  const common: MoveArgs = {
     receiver, fallible,
     text: (x, what) => textArg(x, what, ctx),
     integer: (x, what) => integerArg(x, what, ctx),
+    row: (x, keys) => cellsArg(x, ["crate::RustTsRowData::of", "crate::RustTsRowData::cells", keys ? "crate::RustTsRowData::keys" : undefined], ctx),
+  };
+  return emitExcelMove(e, name, common, ctx) ?? emitExcelPart(e, kind, name, {
+    ...common,
     options: (x, of) => of === "image" ? jsonArg(x, IMAGE_PLACE, "addImage", ctx) : jsonArg(x, SHEET_PROTECTION, "protect", ctx),
     isRange: range => range.split(":").length <= 2 && range.split(":").every(isPlace),
   }, ctx);
@@ -701,4 +717,4 @@ export function refuseExcelPrint(t: Ty, pos: number): void {
 }
 
 /** rust_ts/excel.rs */
-export const excelRuntime = (rust: string, features: Features): string | undefined => /\bRustTs(?:Workbook|Worksheet|Row|Column|Cell|CellValue)\b/.test(rust) ? excelText(/\bRustTsDate\b|\bas_date\(/.test(rust), features.has("excelRead"), features.has("excelParts"), features.has("excelProtect")) : undefined;
+export const excelRuntime = (rust: string, features: Features): string | undefined => /\bRustTs(?:Workbook|Worksheet|Row|Column|Cell|CellValue)\b/.test(rust) ? excelText(/\bRustTsDate\b|\bas_date\(/.test(rust), features.has("excelRead"), features.has("excelParts"), features.has("excelProtect"), features.has("excelMoves")) : undefined;

@@ -3,6 +3,7 @@
 // A workbook is a model in memory, which the sheets, rows, columns and cells of the program share: they are
 // handles, cheap to clone, as the objects of exceljs. The file is written from this model, with the zip crate.
 
+import { MOVES, NAMES, NAMES_READER } from "./excelMoves.js";
 import { PARTS, PARTS_READER, PROTECT } from "./excelParts.js";
 import { DATE_READ, FILE_READER, STYLE_READER, VALUE_READER } from "./excelReader.js";
 
@@ -223,6 +224,7 @@ struct Book {
     /// The colors and the fonts of a file that was read.
     theme: Option<String>,
 /*PARTS{*/    media: Vec<Media>,
+    names: Vec<Name>,
 /*}PARTS*/}
 
 fn json(value: impl serde::Serialize) -> Value {
@@ -405,7 +407,7 @@ impl Sheet {
 
 impl Book {
     fn empty() -> Book {
-        Book { sheets: Vec::new(), texts: Default::default(), properties: BTreeMap::new(), views: Vec::new(), date1904: false, calculate: false, theme: None/*PARTS{*/, media: Vec::new()/*}PARTS*/ }
+        Book { sheets: Vec::new(), texts: Default::default(), properties: BTreeMap::new(), views: Vec::new(), date1904: false, calculate: false, theme: None/*PARTS{*/, media: Vec::new(), names: Vec::new()/*}PARTS*/ }
     }
 
     fn sheet(&mut self, id: u32) -> &mut Sheet {
@@ -2107,7 +2109,8 @@ fn names_xml(book: &Book) -> String {
         let titles = [text_of(&page, "printTitlesColumn"), text_of(&page, "printTitlesRow")];
         add("Print_Titles", titles.iter().filter(|t| !t.is_empty()).map(|t| place(t)).collect());
     }
-    if out.is_empty() { out } else { format!("<definedNames>{out}</definedNames>") }
+/*PARTS{*/    out.push_str(&given_names_xml(book));
+/*}PARTS*/    if out.is_empty() { out } else { format!("<definedNames>{out}</definedNames>") }
 }
 
 fn workbook_xml(book: &Book) -> String {
@@ -2273,9 +2276,9 @@ impl RustTsCellData for super::date::RustTsDate {
 const PART_LINES = /\/\*PARTS\{\*\/([\s\S]*?)\/\*\}PARTS\*\//g;
 
 /** `dates`: the program has the type Date. `reads`: it reads a file, the value of a cell or a style. `parts`: it has notes, images or a protection. */
-export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean): string {
+export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean, moves: boolean): string {
   const model = MODEL.replace("/*DATES*/", () => dates ? DATES : "") + HANDLES + WRITER.replaceAll("\\${", "${");
   // A file that is read keeps its parts.
-  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + (protects ? PROTECT : "") : "");
-  return reads ? "#![allow(dead_code)]\n" + text + STYLE_READER + FILE_READER + PARTS_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : text;
+  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + NAMES + (protects ? PROTECT : "") + (moves ? MOVES : "") : "");
+  return reads ? "#![allow(dead_code)]\n" + text + STYLE_READER + FILE_READER + PARTS_READER + NAMES_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : text;
 }
