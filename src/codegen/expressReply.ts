@@ -13,12 +13,13 @@ import type { CallExpr, Expr, MemberExpr } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { UNARY, inferType, rustStringLiteral, wrap, emitExpr } from "./expr.js";
 import { isBytes, isNumeric, isString } from "./types.js";
+import { emitCookie } from "./expressCookie.js";
 import { emitDownload } from "./expressDownload.js";
 import { emitRedirect } from "./expressRedirect.js";
 import { emitSendFile } from "./expressStatic.js";
 
 /** Methods that set a header and return the response, for chaining: not a reply. */
-export const HEADER_METHODS = new Set(["set", "setHeader", "header", "type", "contentType", "attachment", "location"]);
+export const HEADER_METHODS = new Set(["set", "setHeader", "header", "type", "contentType", "attachment", "location", "cookie", "clearCookie", "append"]);
 /** Methods of the response beyond status, json and send. */
 export const REPLY_METHODS = ["set", "setHeader", "header", "end"];
 
@@ -41,6 +42,8 @@ export function emitReplyCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string | un
   if (download) return download;
   const redirect = emitRedirect(e, method, c.object, ctx);
   if (redirect) return redirect;
+  const cookie = emitCookie(e, method, c.object, ctx);
+  if (cookie) return cookie;
   if (!REPLY_METHODS.includes(method)) return undefined;
   if (e.typeArgs || e.awaited) fail(`res.${method} is not awaited`, e.pos);
   const recv = emitExpr(c.object, ctx);

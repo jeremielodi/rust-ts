@@ -1461,7 +1461,7 @@ async fn get_document_pdf() -> ExpressResponse {
 - Une valeur d’en-tête qui contient un caractère hors Latin-1 ou de contrôle donne une erreur 500, comme Node.js (`ERR_INVALID_CHAR`). Un en-tête posé après le corps est ignoré et signalé sur la sortie d’erreur (`ERR_HTTP_HEADERS_SENT`), et la première réponse part.
 - `encodeURIComponent(texte)` et `encodeURI(texte)` encodent comme JavaScript. `decodeURIComponent(texte)` et `decodeURI(texte)` décodent ; un texte incorrect donne `URIError: URI malformed`, qu'un `try` attrape.
 - Différences connues : à une requête `HEAD` sur une route qui répond par `res.end(...)`, ou qui reçoit un 304, Node.js n’envoie pas de `Content-Length`, le serveur natif l’envoie. Express ajoute aux réponses de `res.json` et `res.send` un `ETag` calculé sur le corps (et répond 304 quand il n’a pas changé) : le serveur natif ne le fait pas encore.
-- `res.cookie`, `res.sendStatus` et `res.append` ne sont pas encore pris en charge.
+- `res.sendStatus` n'est pas encore pris en charge.
 
 Voir [headers.ts](examples/http/headers.ts), comparé à Node.js par `tests/headers.test.ts`.
 
@@ -1541,6 +1541,36 @@ res.redirect(&incoming, 301, format!("/orders/{id}").as_str());
 - Ne redirige pas vers une adresse qui vient telle quelle de la requête (`req.query.next`) : vérifie d'abord qu'elle appartient à ton site. Comme Express, le serveur ne le fait pas pour toi.
 
 Voir [redirects.ts](examples/http/redirects.ts), comparé à Node.js par `tests/redirects.test.ts`.
+
+#### Cookies
+
+```ts
+app.post("/login", (req, res) => {
+  res.cookie("session", token, { httpOnly: true, secure: true, sameSite: "lax", maxAge: 3600000 });
+  res.json({ ok: true });
+});
+
+app.post("/logout", (req, res) => {
+  res.clearCookie("session");
+  res.status(204).end();
+});
+```
+
+Rust généré (extrait) :
+
+```rust
+res.cookie("session", token.as_str(), ExpressCookie { http_only: true, secure: true, same_site: Some("lax"), max_age: Some(3600000.0), ..Default::default() });
+res.clear_cookie("session", ExpressCookie::default());
+```
+
+- `res.cookie(nom, valeur, options?)` ajoute un `Set-Cookie`, encodé comme par Express. La valeur est un texte, un nombre, un booléen, ou un objet (`j:` suivi de son JSON, le format que lit cookie-parser). Plusieurs cookies s'ajoutent, aussi entre un middleware et la route.
+- Les options s'écrivent dans l'appel : `maxAge` (millisecondes), `expires` (une `Date`), `path` (`/` par défaut), `domain`, `httpOnly`, `secure`, `sameSite`, `priority` et `partitioned`.
+- `res.clearCookie(nom, options?)` efface le cookie. Donne le même `path` et le même `domain` qu'à sa création.
+- `res.append(nom, valeur)` ajoute une valeur à un en-tête (`Link`, `Vary`, `Set-Cookie`) sans remplacer les précédentes. Les valeurs sont réunies sur une ligne avec une virgule, sauf les cookies.
+- Un nom ou une option incorrects dans le programme sont refusés à la compilation. Un nom, un domaine ou un chemin incorrects à l'exécution donnent une erreur 500, comme Express.
+- Ne sont pas pris en charge : les cookies signés, `encode`, et `req.cookies` (paquet cookie-parser). Lis `req.headers.cookie`, comme dans l'exemple.
+
+Voir [cookies.ts](examples/http/cookies.ts), comparé à Node.js par `tests/cookies.test.ts`.
 
 #### Fichiers à télécharger
 

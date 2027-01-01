@@ -39,7 +39,7 @@ const SETTERS = new Map<string, [string, number]>(Object.entries({
 const TEXTS = new Map(Object.entries({ toISOString: "to_iso_string", toUTCString: "to_utc_string", toGMTString: "to_utc_string" }));
 const LOCALIZED = new Set(["toString", "toDateString", "toTimeString", "toJSON"]);
 
-const isDate = (t: Ty) => t.name === DATE.name;
+export const isDate = (t: Ty) => t.name === DATE.name;
 
 /** `new Date(...)`, unless the program declares its own Date. */
 export function isDateNew(e: NewExpr, ctx: Ctx): boolean {

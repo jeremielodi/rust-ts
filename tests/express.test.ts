@@ -128,7 +128,7 @@ describe("Express diagnostics", () => {
     ['app.post("/u", (req, res) => {\n  const user: User = req.body;\n  res.json(user);\n});', /needs app.use\(express.json\(\)\)/],
     ['app.use(express.json());\napp.post("/u", (req, res) => {\n  const user = req.body;\n  res.send("x");\n});', /req.body needs an explicit type/],
     ['app.get("/", (req, res) => res.send(req.ip));', /only req.params.<name> and req.body/],
-    ['app.get("/", (req, res) => res.cookie("a", "b"));', /res.cookie is not supported yet/],
+    ['app.get("/", (req, res) => res.sendStatus(404));', /res.sendStatus is not supported yet/],
     ['app.get("/", (req, res) => {\n  reply(res);\n});', /the response can only be used to send a reply/],
     ['app.get("/", (req, res) => {\n  return 5;\n});', /a route handler returns no value/],
     ['app.get("/", (req, res, next) => res.send("x"));', /next\(\) is not supported/],

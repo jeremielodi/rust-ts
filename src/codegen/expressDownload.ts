@@ -41,7 +41,7 @@ function disposition(name: string): string {
 const set = (name: string, value: string): string => `.set("${name}", ${rustStringLiteral(value)})`;
 
 /** A name that can be undefined: `Some(name)`, `None`, or the Option of the variable. */
-function optionalText(e: Expr | undefined, what: string, ctx: Ctx): string {
+export function optionalText(e: Expr | undefined, what: string, ctx: Ctx): string {
   if (!e || e.kind === "Identifier" && e.name === "None") return "None";
   const t = inferType(e, ctx);
   if (t.name === "Option" && isString(t.args[0]!)) return `${wrap(e, ctx, ATOM)}.as_deref()`;

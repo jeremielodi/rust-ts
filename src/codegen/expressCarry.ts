@@ -15,7 +15,7 @@ import type { Expr, FnDecl } from "../ast.js";
 import { forEachExpr } from "./context.js";
 
 /** The methods of the response that set a header without replying. */
-const SETTERS = new Set(["set", "setHeader", "header", "type", "contentType", "attachment", "location"]);
+const SETTERS = new Set(["set", "setHeader", "header", "type", "contentType", "attachment", "location", "cookie", "clearCookie", "append"]);
 
 /** A lowered middleware whose last parameter, its response, gets a header: `res.set(...)`. */
 export function setsHeaders(fn: FnDecl): boolean {
