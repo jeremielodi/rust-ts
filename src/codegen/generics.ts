@@ -118,6 +118,15 @@ export function finishBounds(ctx: Ctx): void {
   for (const finish of ctx.genericHeaders) finish();
 }
 
+/** A value with these parameters goes in a box that outlives the call: `T: 'static`. */
+export function requireStatic(t: Ty, ctx: Ctx): void {
+  if (!ctx.derives.has(t.name) && !ctx.types.get(t.name)?.fields.size) {
+    closedBounds(t, ctx)?.add("'static");
+    ctx.types.get(t.name)?.bounds?.add("'static");
+  }
+  for (const arg of t.args) requireStatic(arg, ctx);
+}
+
 export function requireBound(t: Ty, bound: string, ctx: Ctx): void {
   // Copies of a shared pointer share its value: they never clone it.
   if (bound === "Clone" && ["Rc", "Arc", "Weak"].includes(t.name)) return;
@@ -143,7 +152,7 @@ export function substitute(t: Ty, bindings: Bindings): Ty {
 
 function specialized<S extends FnSig>(sig: S, bindings: Bindings): S {
   if (!bindings.size) return sig;
-  return { ...sig, origin: sig.origin ?? sig, ret: substitute(sig.ret, bindings), params: sig.params.map(p => ({
+  return { ...sig, origin: sig.origin ?? sig, ret: sig.ret.name === "Fn" ? storedInstance(sig.ret, a => substitute(a, bindings)) : substitute(sig.ret, bindings), params: sig.params.map(p => ({
     ...p, ty: substitute(p.ty, bindings), input: p.input && substitute(p.input, bindings),
     ...(p.ty.name === "Fn" && { genericFn: p.genericFn ?? p.ty }),
     genericRef: p.genericRef || (bindings.has(p.ty.name) && p.mode === "ref"),

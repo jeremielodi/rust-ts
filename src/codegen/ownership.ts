@@ -683,6 +683,14 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             const place = ctx.lookup(e.callee.name)?.ty, held = place && optionOf(place);
             if (!failing && held?.name === "Fn" && (held.stored || (decl?.kind === "LetDecl" && !held.asyncFn))) failing = [held.stored ? "call" : "arrow", shapeOf(held)];
             if (bound) leaving(bound);
+            // A callback that a stored function calls is kept with it: the caller gives it in a box.
+            if (bound?.param && optionOf(bound.param.ty).name === "Fn") {
+              if (sig?.ret.name !== "Fn" && closures.some(c => bound.depth < c.depth && keptArrows.has(c.arrow)) && keepsFunction(bound.param)) {
+                if (bound.param.mode && !bound.param.fixed) bound.param.mode = "owned";
+                changed = true;
+              }
+              uses.push(live => { live.add(bound); });
+            }
           }
           if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr") {
             const { object, property } = e.callee;

@@ -551,6 +551,8 @@ export function compileModules(source: string, file: string, program: Program, e
   if (sendsFutures) for (const unit of emission) unit.ctx.sendsFutures = true;
   keepsLocal ||= emission.some(unit => unit.ctx.keepsLocal);
   if (keepsLocal) for (const unit of emission) unit.ctx.keepsLocal = true;
+  const held = emission.find(unit => unit.ctx.constantFunctions)?.ctx.constantFunctions;
+  if (held) for (const unit of emission) unit.ctx.constantFunctions ??= held;
   let timerWork = "work";
   if (root.ctx.timers) for (const unit of emission) {
     if (![...unit.ctx.asyncStores.values()].some(store => !store.imported)) continue;

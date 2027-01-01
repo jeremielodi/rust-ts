@@ -306,6 +306,8 @@ export class Ctx {
   readonly requestStoreKeys = new Set<string>();
   /** The futures of the stored async functions move between threads (modules.ts). */
   sendsFutures = false;
+  /** The module constant that holds functions: every thread can read a static (moduleConstants.ts). */
+  constantFunctions?: { name: string; pos: number };
   /** A stored function reads a value that stays on its thread (sentFunctions.ts). */
   keepsLocal = false;
   captureTimerStores = false;

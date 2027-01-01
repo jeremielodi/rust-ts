@@ -10,7 +10,7 @@ import { isNonNull } from "../nonNull.js";
 import { emitKey } from "./collections.js";
 import { fail, rustName, type Ctx, type FnSig } from "./context.js";
 import { ATOM, callbackType, closureSig, emitClosure, emitExpr, inferType, wrap } from "./expr.js";
-import { fieldType, requireBound } from "./generics.js";
+import { fieldType, requireBound, requireStatic } from "./generics.js";
 import { checkKept, path } from "./lending.js";
 import { givenTo, heldFails, keepArrow } from "./callbackParams.js";
 import { adaptMade, arrowFails, madeBy } from "./returnedFunctions.js";
@@ -345,8 +345,11 @@ function boxArrow(arrow: ArrowExpr, expected: Ty, ctx: Ctx, returned = false): s
         requireBound(v.ty, "Clone", ctx);
         futureCaptures.push(`let ${v.rustName} = ${v.rustName}.clone();`);
       }
-      const borrowed = v.mode === "ref" || v.mode === "mut";
+      if (!returned) requireStatic(v.ty, ctx);
+      const borrowed = !storedFn(v.ty) && (v.mode === "ref" || v.mode === "mut");
       if (!isCopy(v.ty) && (again || borrowed)) {
+        if (storedFn(v.ty)) fail(`\`${name}\` is used again, and a function cannot be copied into the stored function`, arrow.pos,
+          `call \`${name}\` before, or keep only one function that uses it`);
         if (containsTrait(v.ty)) fail(`\`${name}\` cannot be copied into the stored function`, arrow.pos, "use it only there, or share it with Rc");
         requireBound(v.ty, "Clone", ctx);
         lets.push(`let ${v.decl && writes?.has(v.decl) ? "mut " : ""}${v.rustName} = ${v.rustName}.${borrowed && isString(v.ty) ? "to_string" : "clone"}();`);

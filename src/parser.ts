@@ -34,6 +34,7 @@ import { patternLinker } from "./patternConstants.js";
 import { armName, isStructuredArm, listArms, structuredArms, type ArmLowering } from "./matchArms.js";
 import { nonNullTarget } from "./nonNull.js";
 import { ASYNC_DISPOSE, disposeAfter, splitDeclarations } from "./declarations.js";
+import { renameRustNames } from "./rustNames.js";
 import { RECEIVED, splitYield } from "./sentValues.js";
 import { generatorReturnType, shortGenerator, yieldStatement } from "./asyncGenerators.js";
 
@@ -45,6 +46,7 @@ export function parse(source: string, file = "input.ts", deferPatterns = false):
   const error = result.errors[0];
   if (error) throw syntaxError(source, error);
   expandNamespaceImports(result.program);
+  renameRustNames(result.program);
   if (source.includes("new Promise")) expandPromises(result.program);
   return lowerDestructuring(new Lowering(source, result.comments, dirname(resolve(file)), result.program, deferPatterns).program());
 }

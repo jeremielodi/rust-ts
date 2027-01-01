@@ -28,6 +28,7 @@ import { isLiteralArithmetic } from "./numbers.js";
 import { regexConstant } from "./regex.js";
 import { readAtCompileTime } from "./constantText.js";
 import { callsConst, isConstInit } from "./constFunctions.js";
+import { holdsStored } from "./storedFunctions.js";
 import { constantPlace, namesConstant, type ConstantKey } from "./constantPlaces.js";
 
 export interface ModuleConstant {
@@ -196,6 +197,7 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
       (isNumeric(t) && isLiteralArithmetic(decl.init)) || ((isCopy(t) || isString(t)) && !t.size && isConstInit(decl.init, t, ctx));
     const computed = !literal && isConstInit(decl.init, t, ctx);
     const staticName = staticNameOf(decl, taken, literal);
+    if (holdsStored(t, ctx)) ctx.constantFunctions ??= { name: decl.name, pos: decl.pos };
     constants.set(decl.name, { name: decl.name, path: staticName, staticName, ty: t, decl, place: constantPlace(decl), ...(literal && { literal }), ...(computed && { computed }) });
     // The importers call the methods of its class.
     if (decl.exported) {

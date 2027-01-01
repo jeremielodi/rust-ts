@@ -10,10 +10,10 @@
 import type * as O from "oxc-parser";
 import { CompileError } from "./diagnostics.js";
 
-type Node = { type: string; start: number; end: number; [key: string]: unknown };
+export type Node = { type: string; start: number; end: number; [key: string]: unknown };
 
 /** The keys whose identifier is a name, not a reference to a binding (`x.name`, `{ name: v }`). */
-function isName(parent: Node | undefined, key: string): boolean {
+export function isName(parent: Node | undefined, key: string): boolean {
   if (!parent) return false;
   switch (parent.type) {
     case "MemberExpression": return key === "property" && !parent.computed;
@@ -29,7 +29,7 @@ function isName(parent: Node | undefined, key: string): boolean {
   }
 }
 
-function isNode(value: unknown): value is Node {
+export function isNode(value: unknown): value is Node {
   return !!value && typeof value === "object" && typeof (value as Node).type === "string";
 }
 
@@ -37,7 +37,7 @@ function isNode(value: unknown): value is Node {
  * Visits the nodes of a tree with their parent and key; `visit` returns a node to put in
  * place of the one visited (its children are not visited then).
  */
-function rewrite(node: Node, visit: (node: Node, parent: Node | undefined, key: string) => Node | undefined,
+export function rewrite(node: Node, visit: (node: Node, parent: Node | undefined, key: string) => Node | undefined,
   parent?: Node, key = ""): Node {
   const replaced = visit(node, parent, key);
   if (replaced) return replaced;

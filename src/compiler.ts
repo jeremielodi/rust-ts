@@ -10,6 +10,7 @@ import { shareInterfaces } from "./codegen/sharedInterfaces.js";
 import { compileModules } from "./modules.js";
 import { inlineRuntime, linkRuntime, runtimeFiles } from "./runtimeModules.js";
 import { withoutErrorLines } from "./codegen/errorFields.js";
+import { withRustNames } from "./rustNames.js";
 import { requireApplication } from "./codegen/expressMiddleware.js";
 
 /** The program as one Rust file: the runtime modules it needs are inline. */
@@ -18,9 +19,14 @@ export function compile(source: string, file?: string): string {
   return inlineRuntime(project.rust, project.runtime);
 }
 
+interface ProjectOptions { entryTestsOnly?: boolean; modulePath?: (source: string) => string; cLibrary?: boolean; sharedModules?: boolean; sendsFutures?: boolean; keepsLocal?: boolean }
+
 /** The program (`rust`) and the runtime modules it declares, to write in rust_ts/ next to it. */
-export function compileProject(source: string, file?: string,
-  options: { entryTestsOnly?: boolean; modulePath?: (source: string) => string; cLibrary?: boolean; sharedModules?: boolean; sendsFutures?: boolean; keepsLocal?: boolean } = {}) {
+export function compileProject(source: string, file?: string, options: ProjectOptions = {}) {
+  return withRustNames(() => compileOnce(source, file, options), p => [p.rust, ...p.moduleFiles.map(m => m.code)].join("\n"));
+}
+
+function compileOnce(source: string, file: string | undefined, options: ProjectOptions) {
   const program = parse(source, file, true);
   const embedded = embeddedProgram(program);
   const heap = allocator(program);

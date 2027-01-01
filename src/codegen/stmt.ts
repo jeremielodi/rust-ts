@@ -156,7 +156,11 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   // setTimeout / setInterval: main runs in Tokio and waits for the timers (timers.ts).
   ctx.timers ||= usesTimers(program.body);
   const sends = ctx.sendsFutures || ctx.timers;
-  writeStored(ctx.errors, sends, sends && !ctx.keepsLocal);
+  const held = ctx.constantFunctions;
+  if (held && ctx.keepsLocal)
+    fail(`\`${held.name}\` is a module constant that holds functions, and another stored function of the program reads a value that cannot be shared between threads`, held.pos,
+      "create the functions of the constant in a function, or use Arc and Mutex instead of Rc and RefCell");
+  writeStored(ctx.errors, sends, (sends || !!held) && !ctx.keepsLocal);
   declareRestStructs(program, ctx);
   prepareDerives(program, ctx);
   dropUnread(program, ctx);
