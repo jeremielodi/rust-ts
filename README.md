@@ -2051,6 +2051,17 @@ app.post("/import", upload.single("file"), async (req, res) => {
 });
 ```
 
+Pour envoyer un classeur au navigateur, écris-le dans la réponse de la route. `res.end()` n'est pas obligatoire après :
+
+```ts
+app.get("/sales.xlsx", async (req, res) => {
+  const book = makeBook();
+  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.setHeader("Content-Disposition", "attachment; filename=sales.xlsx");
+  await book.xlsx.write(res);
+});
+```
+
 > **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : graphiques, formes dessinées et tableaux croisés. Garde le fichier d'origine.
 
 #### Images, notes et protection

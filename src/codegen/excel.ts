@@ -190,6 +190,11 @@ export function lowerExcel(program: Program, imp: ImportDecl, ctx: Ctx): void {
       replace(node as unknown as Expr, { kind: "Literal", litKind: "number", value: type, raw: String(type), pos: node.pos });
     } else if (node.kind === "Identifier" && named.has(String(node.name))) {
       fail("only new ExcelJS.Workbook() and the types of exceljs are supported", node.pos);
+    } else if (node.kind === "ExprStmt" && writesReply(node.expr as unknown as Expr)) {
+      // await book.xlsx.write(res);  →  res.end(await book.xlsx.writeBuffer());
+      const write = node.expr as unknown as CallExpr, [res] = write.args, callee = write.callee as MemberExpr;
+      node.expr = { kind: "CallExpr", callee: { kind: "MemberExpr", object: res, property: "end", pos: write.pos }, pos: write.pos,
+        args: [{ ...write, callee: { ...callee, property: "writeBuffer" }, args: [] }] } as unknown as Node;
     } else if (node.kind === "CallExpr" && node.awaited && isFileCall(node as unknown as CallExpr)) {
       // The file is made in memory: the call does not wait.
       delete node.awaited;
@@ -217,6 +222,9 @@ export function lowerExcel(program: Program, imp: ImportDecl, ctx: Ctx): void {
   };
   forEachNode(program.body, lower);
 }
+
+/** `await book.xlsx.write(res)`, which ends the reply */
+const writesReply = (e: Expr): boolean => e.kind === "CallExpr" && !!e.awaited && isFileCall(e) && (e.callee as MemberExpr).property === "write" && e.args.length === 1 && e.args[0]!.kind === "Identifier";
 
 /** `book.xlsx.writeBuffer()` */
 const isFileCall = (e: CallExpr): boolean => e.callee.kind === "MemberExpr" && e.callee.object.kind === "MemberExpr" && e.callee.object.property === "xlsx" && !!e.callee.property;
@@ -394,7 +402,7 @@ function excelCall(e: Expr, ctx: Ctx): Call | undefined {
   if (!kind) return undefined;
   if (kind === "value" && lowerCellValue(e, ctx)) return excelCall(e, ctx);
   if (file && kind === "book") {
-    if (!FILE.includes(name)) fail(`book.xlsx.${name} is not supported yet`, e.pos, name === "write" ? "res.send(await book.xlsx.writeBuffer()), or writeFile(path)" : "supported: readFile(path), load(buffer), writeFile(path) and writeBuffer()");
+    if (!FILE.includes(name)) fail(`book.xlsx.${name} is not supported yet`, e.pos, name === "write" ? "await book.xlsx.write(res); with the response of a route, or writeFile(path)" : "supported: readFile(path), load(buffer), writeFile(path) and writeBuffer()");
     if (!(e as { ready?: boolean }).ready) fail(`await book.xlsx.${name}(...)`, e.pos, name === "writeBuffer" ? "const file = await book.xlsx.writeBuffer();" : name === "load" ? "await book.xlsx.load(file);" : `await book.xlsx.${name}("sales.xlsx");`);
   } else if (FILE.includes(name)) fail(`\`${name}\` is a method of book.xlsx`, e.pos);
   if (kind === "sheet") lowerRowLists(e, object);

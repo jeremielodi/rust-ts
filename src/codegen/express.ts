@@ -1132,7 +1132,10 @@ impl ExpressResponse {
     /// res.end(): the body as is, with the headers set before.
     pub fn end(&mut self, bytes: &[u8]) {
         if self.body.is_some() {
-            eprintln!("Error [ERR_STREAM_WRITE_AFTER_END]: write after end");
+            // Node.js ignores a second res.end() without body.
+            if !bytes.is_empty() {
+                eprintln!("Error [ERR_STREAM_WRITE_AFTER_END]: write after end");
+            }
             return;
         }
         self.body = Some(bytes.to_vec().into());
