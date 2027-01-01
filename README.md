@@ -1509,7 +1509,7 @@ fn main() {
 - `res.sendFile(chemin)` prend un chemin absolu, ou un nom et `{ root: dossier }`. Un fichier absent donne la page 404 d’Express et l’erreur sur la sortie d’erreur, comme Node.js.
 - `app.get("*", handler)` (ou `"/*"`) répond aux requêtes GET qu’aucune route déclarée avant ne prend, y compris celles d’un chemin qui n’a que d’autres méthodes (`app.post("/orders")`). Une route GET déclarée après est refusée, puisqu’Express ne l’atteindrait jamais. Un chemin mal encodé (`/%zz`) donne 400, comme Express.
 - Tokio lit le fichier par blocs de 64 Kio, dans les limites de la plage demandée. Les deux API acceptent des options littérales comme `{ maxAge: "1d", etag: false, dotfiles: "deny" }`. La durée se donne en millisecondes ou avec une unité courte (`ms`, `s`, `m`, `h`, `d`, `w`, `y`). La règle `dotfiles` accepte `"ignore"`, `"deny"` et `"allow"` et s’applique aussi aux dossiers cachés.
-- Avec `express.static`, `fallthrough: false` renvoie directement les erreurs au client et répond 405 aux méthodes autres que GET et HEAD. Le callback de `sendFile` reste indisponible. Les chemins `/data.json/` et `/DATA.JSON` atteignent la route `/data.json` dans Express, mais la route attrape-tout dans le serveur natif.
+- Avec `express.static`, `fallthrough: false` renvoie directement les erreurs au client et répond 405 aux méthodes autres que GET et HEAD. Le callback de `sendFile` est décrit dans [Fichiers à télécharger](#fichiers-à-télécharger). Les chemins `/data.json/` et `/DATA.JSON` atteignent la route `/data.json` dans Express, mais la route attrape-tout dans le serveur natif.
 
 Voir [files.ts](examples/http/files.ts) et son dossier [public](examples/http/public), comparés à Node.js par `tests/files.test.ts`.
 
@@ -1626,10 +1626,26 @@ res.send_download(&incoming, "exports/letters.txt", Some("my letters.txt")).awai
 - `res.type("xlsx")` pose le `Content-Type` d'une extension (table de mime 1.6) ; un type complet comme `"text/csv"` est gardé. `res.contentType` est le même appel.
 - `res.attachment(nom)` pose le type selon l'extension et le nom du fichier que le navigateur enregistre ; `res.attachment()` demande seulement l'enregistrement. Ajoute `.send(buffer)` pour un fichier Excel, PDF ou Word. Les accents, les guillemets et les émojis du nom sont écrits comme par Express. Un nom écrit dans le programme est calculé à la compilation.
 - `res.download(chemin, nom?, options?)` envoie un fichier du disque comme `res.sendFile` (plages, 304, `HEAD`). Le chemin est relatif au répertoire courant ou à `root`. Les options sont `root`, `maxAge`, `etag`, `dotfiles` et `headers`. Un fichier absent donne la page 404, sans les en-têtes du téléchargement. Si le chemin vient de la requête, donne toujours `root` : le serveur refuse alors d'en sortir.
-- Ne sont pas pris en charge : le callback de `res.download`, et `res.download` dans un middleware.
+- `res.download` dans un middleware n'est pas pris en charge.
 - Différence voulue : pour un nom accentué (`été.csv`) avec `res.send`, Node.js encode l'en-tête deux fois et le nom arrive abîmé. Le serveur natif envoie le bon nom.
 
 Voir [downloads.ts](examples/http/downloads.ts), comparé à Node.js par `tests/downloads.test.ts`.
+
+`res.download` et `res.sendFile` acceptent un callback en dernier argument. Il sert à supprimer un fichier temporaire une fois envoyé, ou à répondre toi-même quand le fichier manque :
+
+```ts
+res.download(path, "report.csv", err => {
+  unlinkSync(path);
+  console.log(err ? `report: ${err.message}` : "report: sent and removed");
+});
+```
+
+- Si le fichier peut être envoyé, le callback s'exécute quand le dernier octet est remis à la connexion. Si le client part avant la fin, `err.message` vaut `Request aborted`. Dans les deux cas la réponse est déjà partie : `res.headersSent` vaut `true`.
+- Si le fichier manque, est interdit, ou ne répond pas à la demande (412, 416), le callback reçoit l'erreur tout de suite. C'est alors à lui de répondre, avec `res.status(404).json(...)`, `res.redirect(...)` ou `next(err)`. Sans réponse de sa part, le client attend, comme avec Express.
+- Pour lire le statut ou le code de l'erreur, déclare une interface : `interface FileError extends Error { status?: int; code?: string }`, puis `(err: FileError) => ...`.
+- Le callback peut être `async`. Écris-le sur place, sous forme de fonction fléchée. Il reçoit une copie des variables qu'il lit : une variable que les gestionnaires modifient est refusée.
+
+Voir [temporaryFiles.ts](examples/http/temporaryFiles.ts), comparé à Node.js par `tests/fileCallbacks.test.ts`.
 
 #### Formulaires
 

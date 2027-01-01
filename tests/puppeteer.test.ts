@@ -79,8 +79,17 @@ describe.skipIf(!hasRustc() || !browser)("PDF files, native and Node.js, on the 
     for (const build of builds) expect(build.stderr).not.toMatch(/warning/);
   }, 900000);
 
-  // Windows keeps the profile of Chrome for a moment after its end.
-  afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 200 }));
+  // Windows keeps the folder of a program for a moment after its end, and rmSync does not wait for a folder.
+  afterAll(async () => {
+    for (let tries = 60; ; tries--) {
+      try {
+        return rmSync(dir, { recursive: true, force: true });
+      } catch (error) {
+        if (!tries) throw error;
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+  }, 60000);
 
   /** A folder of its own, which is also the temporary folder. */
   const place = (name: string, native: boolean) => {

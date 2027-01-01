@@ -7,6 +7,7 @@
 // The parser cannot know the type of the parameter: it lets the arrow function through with a mark, and
 // this check refuses it, before anything else reads it, where no parameter takes an async function.
 import type { Expr, Program } from "../ast.js";
+import { requestOf } from "./expressStatic.js";
 import { fail, type Ctx, type FnSig, type ParamInfo } from "./context.js";
 import { forEachNode } from "./lending.js";
 import type { Ty } from "./types.js";
@@ -28,6 +29,8 @@ export function ownAsyncParameters(ctx: Ctx): void {
 function accepts(call: Expr, i: number, ctx: Ctx): boolean {
   if (call.kind === "NewExpr") return takesAsync(ctx.types.get(call.className)?.ctor, i);
   if (call.kind !== "CallExpr") return false;
+  // The callback of res.sendFile and res.download (expressFileDone.ts).
+  if (requestOf(call)) return true;
   const c = call.callee;
   if (c.kind === "Identifier") return takesAsync(ctx.fns.get(c.name), i);
   if (c.kind !== "MemberExpr") return false;

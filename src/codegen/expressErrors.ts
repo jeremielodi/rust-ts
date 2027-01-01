@@ -5,6 +5,7 @@ import { ERROR_TYPES } from "./types.js";
 import { fail, forEachExpr } from "./context.js";
 import { collectNames, declaredNames, forEachStmt, type ExpressApp } from "./express.js";
 import { WHOLE_PATH } from "./expressRequest.js";
+import { fileCallbacks } from "./expressFileDone.js";
 import { catchThrown, checkHandlerNames, mayThrow, type ThrownScope } from "./expressThrown.js";
 
 type Handler = { params: Param[]; body: Block; pos: number };
@@ -85,6 +86,8 @@ function thrown(arg: Expr, pos: number): ThrowStmt {
 
 // The synthetic reply goes through the same ownership and early-return passes as res.end().
 export const unhandledErrors = new WeakSet<CallExpr>();
+/** next(err) in the callback of a file (expressFileDone.ts). */
+export const passedErrors = new WeakSet<CallExpr>();
 function fallback(res: string, pos: number): Block {
   const value: CallExpr = { kind: "CallExpr", pos, args: [], callee: {
     kind: "MemberExpr", object: { kind: "Identifier", name: res, pos }, property: "end", pos,
@@ -140,7 +143,7 @@ export function expandNextErrors(body: Block, params: Param[], app: ExpressApp, 
     }
     return handler;
   }
-  function forward(block: Block, callback: string, index: number) {
+  function forward(block: Block, callback: string, index: number, fileError?: string) {
     const sites: { site: Stmt; call: CallExpr }[] = [];
     forEachStmt(block.body, s => {
       const e = s.kind === "ExprStmt" ? s.expr : s.kind === "ReturnStmt" ? s.value : undefined;
@@ -152,6 +155,15 @@ export function expandNextErrors(body: Block, params: Param[], app: ExpressApp, 
     });
     for (const { site, call: e } of sites) {
       const pos = e.pos;
+      const arg = e.args[0]!;
+      // The error of a file, without an error handler: its page has the status of the error.
+      if (fileError && !chain.length && arg.kind === "Identifier" && arg.name === fileError) {
+        const pass: CallExpr = { kind: "CallExpr", pos, args: [arg], callee: { kind: "MemberExpr", object: { kind: "Identifier", name: res, pos }, property: "end", pos } };
+        passedErrors.add(pass);
+        Object.assign(site, { kind: "ReturnStmt", value: pass, pos }, { expr: undefined });
+        changed = true;
+        continue;
+      }
       const error = thrown(e.args[0]!, pos);
       const param = fresh();
       const handler = handle(index, param, pos);
@@ -161,7 +173,10 @@ export function expandNextErrors(body: Block, params: Param[], app: ExpressApp, 
     }
   }
   const throws = chain.length > 0 && mayThrow(body, scope, [req, res, next]);
-  if (next) forward(body, next, 0);
+  if (next) {
+    forward(body, next, 0);
+    for (const done of fileCallbacks(body, res)) forward(done.body as Block, next, 0, done.params[0]?.name);
+  }
   if (throws) {
     const param = fresh();
     catchThrown(body, param, handle(0, param, body.pos), body.pos);

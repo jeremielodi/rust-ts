@@ -13,6 +13,7 @@ import { extname } from "node:path";
 import type { CallExpr, Expr } from "../ast.js";
 import { fail, type Ctx } from "./context.js";
 import { emitExpr, inferType, rustStringLiteral, wrap, ATOM } from "./expr.js";
+import { emitFileDone, takeCallback } from "./expressFileDone.js";
 import { fileOptions, requestOf, text } from "./expressStatic.js";
 import { mimeTable, sendRuntime } from "./expressSend.js";
 import { MIME_TYPES } from "./mimeTypes.js";
@@ -72,29 +73,31 @@ function download(e: CallExpr, res: string, ctx: Ctx): string {
   ctx.features.add("staticFiles");
   const incoming = requestOf(e);
   if (!incoming) fail("res.download is only supported in route handlers", e.pos, "send the file from the handler of the route");
-  const [path, ...rest] = e.args;
+  const given = [...e.args], callback = takeCallback(given, "res.download"), [path, ...rest] = given;
   const last = rest.at(-1);
-  if (last?.kind === "ArrowExpr") fail("res.download callbacks are not supported yet", last.pos, "remove it: a missing file is answered with the status 404");
   const options = last && (last.kind === "ObjectExpr" || rest.length === 2) ? rest.pop() : undefined;
   if (!path || rest.length > 1) fail("res.download takes a path, a name and options", e.pos, DOWNLOAD);
   if (!isString(inferType(path, ctx))) fail("res.download expects the path of a file", path.pos, DOWNLOAD);
   const args = `&${incoming}, ${text(path, ctx)}, ${optionalText(rest[0], "the name of the file", ctx)}`;
-  if (!options) return `${res}.send_download(${args}).await`;
+  const then = (root: string, headers: string, config: string): string | undefined => callback &&
+    `${res}.download_then(${args}, ${root}, ${headers}, ${config}, ${emitFileDone(callback, e, ctx)}).await`;
+  if (!options) return then("None", "&[]", "FileOptions::default()") ?? `${res}.send_download(${args}).await`;
   if (options.kind !== "ObjectExpr") return fail("expected literal file options", options.pos);
-  const given = options.fields.find(f => f.name === "headers")?.value;
-  if (given && given.kind !== "ObjectExpr") return fail("the headers of res.download are written in the call", given.pos, '{ headers: { "X-Report": "sales" } }');
-  const headers = (given?.kind === "ObjectExpr" ? given.fields : []).map(f => {
+  const own = options.fields.find(f => f.name === "headers")?.value;
+  if (own && own.kind !== "ObjectExpr") return fail("the headers of res.download are written in the call", own.pos, '{ headers: { "X-Report": "sales" } }');
+  const headers = (own?.kind === "ObjectExpr" ? own.fields : []).map(f => {
     if (!isString(inferType(f.value, ctx))) fail("a header value is a string", f.value.pos);
     return `(${rustStringLiteral(f.name)}, ${text(f.value, ctx)})`;
   });
   const { root, config } = fileOptions({ ...options, fields: options.fields.filter(f => f.name !== "headers") }, false, ctx);
-  return `${res}.send_download_options(${args}, ${root}, &[${headers.join(", ")}], ${config || "FileOptions::default()"}).await`;
+  const list = `&[${headers.join(", ")}]`, all = config || "FileOptions::default()";
+  return then(root, list, all) ?? `${res}.send_download_options(${args}, ${root}, ${list}, ${all}).await`;
 }
 
 // ---------- the runtime ----------
 
 export function downloadRuntime(rust: string): string {
-  const files = /\.send_download(?:_options)?\(/.test(rust), types = /\.(?:attachment|content_type)\(/.test(rust);
+  const files = /\.(?:send_download(?:_options)?|download_then)\(/.test(rust), types = /\.(?:attachment|content_type)\(/.test(rust);
   if (!files && !types) return "";
   return NAMES + (files ? FILES : "") + (types ? TYPES : "") + (types && !sendRuntime(rust) ? mimeTable() : "");
 }

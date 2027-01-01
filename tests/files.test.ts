@@ -86,7 +86,7 @@ app.put("/orders", (req, res) => {
     expect(errorOf('app.use(express.static("public", { maxAge: "bad" }));').message).toMatch(/expected maxAge/);
     expect(errorOf("app.use(express.static(42));").message).toMatch(/express\.static expects the path of a directory/);
     expect(errorOf('app.get("/", (req, res) => {\n  res.sendFile("index.html", { dotfiles: "bad" });\n});').message).toMatch(/unsupported file option/);
-    expect(errorOf('app.get("/", (req, res) => {\n  res.sendFile(resolve("a"), () => {});\n});').message).toMatch(/res\.sendFile callbacks are not supported yet/);
+    expect(errorOf('app.get("/", (req, res) => {\n  res.sendFile(resolve("a"), (err, x) => {});\n});').message).toMatch(/the callback of res\.sendFile takes the error/);
     expect(errorOf('app.get("/", (req, res) => {\n  res.sendFile(7);\n});').message).toMatch(/res\.sendFile expects the path of a file/);
     expect(errorOf('app.post("*", (req, res) => {\n  res.json({});\n});').message).toMatch(/app\.post\("\*", \.\.\.\) is not supported yet/);
     expect(errorOf('app.get("*", (req, res) => {\n  res.json({});\n});\napp.get("/late", (req, res) => {\n  res.json({});\n});').message)

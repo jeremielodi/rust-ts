@@ -39,7 +39,7 @@ import { boxedShape, shapeOf, storedFails } from "./storedErrors.js";
 import { adaptMade, madeBy, movesFunction } from "./returnedFunctions.js";
 import { callbackFails, givenTo, heldFails, heldFunction } from "./callbackParams.js";
 import { EXPRESS_APP, EXPRESS_RES, isResponse } from "./express.js";
-import { unhandledErrors } from "./expressErrors.js";
+import { passedErrors, unhandledErrors } from "./expressErrors.js";
 import { emitWsCall, isWs, wsCallSig, wsMemberType, wsState } from "./ws.js";
 import { PG_CLIENT, PG_RESULT, emitPgCall, emitPgNew, emitRowCount, isPg, isPgNew, isRowsAccess, pgCallSig, pgListener, pgResultMember, requireRowType, type PgEmitters } from "./postgres.js";
 import { fieldType, instantiate, linkBounds, methodSig, requireBound, specializedFields, turbofish } from "./generics.js";
@@ -1728,6 +1728,7 @@ function emitRows(e: MemberExpr, target: Ty | undefined, ctx: Ctx): string {
 
 /** res.status(code), res.send(text), res.json(value) on the ExpressResponse of a route handler. */
 function emitResponseCall(e: CallExpr, c: MemberExpr, ctx: Ctx): string {
+  if (passedErrors.has(e)) return `${emitExpr(c.object, ctx)}.pass_file_error(${emitOwned(e.args[0]!, ctx, ERROR)})`;
   if (unhandledErrors.has(e)) return emitExpr(c.object, ctx) + ".internal_error()";
   if (c.property === "headersSent") return emitExpr(c.object, ctx) + ".headers_sent()";
   // res.set(...), res.setHeader(...), res.end(...), res.send(buffer): expressReply.ts.

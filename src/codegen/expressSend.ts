@@ -17,7 +17,7 @@
 import { MIME_TYPES } from "./mimeTypes.js";
 
 export function sendRuntime(rust: string): string {
-  if (!/\b(ExpressStatic|send_(?:file|download)(?:_options)?|express_decode_path)\b/.test(rust)) return "";
+  if (!/\b(ExpressStatic|send_(?:file|download)(?:_options)?|send_file_then|download_then|express_decode_path)\b/.test(rust)) return "";
   return RUNTIME + mimeTable();
 }
 

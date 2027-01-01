@@ -23,6 +23,7 @@ import { cookieParserUse } from "./expressCookieParser.js";
 import { helmetUse, type HelmetHeaders } from "./expressHelmet.js";
 import { declareRateLimits, refuseRateLimitUses } from "./expressRateLimit.js";
 import { declareUploads, finishUpload, lowerUploadReads, refuseUploadLayer, refuseUploadUses, uploadOf } from "./expressMulter.js";
+import { fileCallbacks } from "./expressFileDone.js";
 import { lowerRedirect } from "./expressRedirect.js";
 import { readsEnv } from "./processEnv.js";
 import { bodyOptions } from "./expressLimits.js";
@@ -583,6 +584,7 @@ function lowerRoute(method: Method, path: string, pos: number, arrow: ArrowExpr,
       fail(`a route handler cannot use \`${e.name}\`, declared in a nested block`, e.pos, "declare it at the top level, or inside the handler");
   });
   body.body = body.body.flatMap(s => splitReturns(s, res));
+  if (res) for (const { body: done } of fileCallbacks(body, res)) (done as Block).body = (done as Block).body.flatMap(s => splitReturns(s, res));
 
   const fnName = named ? uniqueName(rustName(named).replace(/^r#/, ""), reserved) : handlerName(method, segments, reserved);
   reserved.add(fnName);

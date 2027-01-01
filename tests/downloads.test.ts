@@ -35,7 +35,6 @@ describe("res.type, res.attachment and res.download", () => {
   });
 
   it.each([
-    ["a callback", 'res.download("a.pdf", "b.pdf", () => {});', "res.download callbacks are not supported yet"],
     ["a path that is not a text", "res.download(3);", "res.download expects the path of a file"],
     ["a name that is not a text", "res.attachment(3);", "the name of the file is a string"],
     ["a type that is missing", "res.type();", "res.type takes a type"],

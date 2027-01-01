@@ -11,6 +11,7 @@
 // declared before it are listed: Express answers them before looking for a file.
 
 import type { CallExpr, Expr, MemberExpr } from "../ast.js";
+import { emitFileDone, takeCallback } from "./expressFileDone.js";
 import { fail, forEachExpr, type Ctx } from "./context.js";
 import { asStr, inferType, rustStringLiteral, UNARY, wrap } from "./expr.js";
 import type { Middleware, Route } from "./express.js";
@@ -84,10 +85,11 @@ export function emitSendFile(e: CallExpr, recv: string, ctx: Ctx): string {
   const incoming = lowered.get(e);
   if (!incoming) fail("res.sendFile is only supported in route handlers", e.pos, "send the file from the handler of the route");
   if (e.typeArgs || e.awaited) fail("res.sendFile is not awaited", e.pos);
-  const [path, options] = e.args;
-  if (!path || e.args.length > 2) fail("expected res.sendFile(path) or res.sendFile(name, { root: directory })", e.pos);
+  const args = [...e.args], callback = takeCallback(args, "res.sendFile"), [path, options] = args;
+  if (!path || args.length > 2) fail("expected res.sendFile(path) or res.sendFile(name, { root: directory })", e.pos);
   if (!isString(inferType(path, ctx))) fail("res.sendFile expects the path of a file", path.pos);
   const { root, config } = fileOptions(options, false, ctx);
+  if (callback) return `${recv}.send_file_then(&${incoming}, ${text(path, ctx)}, ${root}, ${config || "FileOptions::default()"}, ${emitFileDone(callback, e, ctx)}).await`;
   const method = config ? "send_file_options" : "send_file";
   return `${recv}.${method}(&${incoming}, ${text(path, ctx)}, ${root}${config ? ", " + config : ""}).await`;
 }
@@ -95,7 +97,6 @@ export function emitSendFile(e: CallExpr, recv: string, ctx: Ctx): string {
 export function fileOptions(options: Expr | undefined, layer: boolean, ctx: Ctx) {
   let root = "None";
   const fields: string[] = [];
-  if (options?.kind === "ArrowExpr" && !layer) fail("res.sendFile callbacks are not supported yet", options.pos);
   if (options && options.kind !== "ObjectExpr") fail("expected literal file options", options.pos);
   for (const { name, value } of options?.fields ?? []) {
     if (name === "root" && !layer) {
