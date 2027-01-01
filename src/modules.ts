@@ -9,6 +9,7 @@ import type { ModuleReader } from "./codegen/expressModules.js";
 import { bindRequestTypes } from "./codegen/expressImports.js";
 import { lowerPg, lowerPgDateParser } from "./codegen/postgres.js";
 import { DOTENV_AT_START, isDotenvImport, lowerDotenv } from "./codegen/dotenv.js";
+import { lowerHandlebars } from "./codegen/handlebars.js";
 import { bindConstant, declaresConstants, markLibrary, shareForJson } from "./codegen/moduleConstants.js";
 import { STRING } from "./codegen/types.js";
 import { authPackages, lowerAuth } from "./codegen/auth.js";
@@ -229,6 +230,8 @@ export function compileModules(source: string, file: string, program: Program, e
         const text = readFileSync(path, "utf8");
         try {
           known = { program: parse(text, path, true), source: text };
+          // The handlers can share a template: its type is known once the package is lowered.
+          for (const imp of known.program.imports ?? []) if (imp.source === "handlebars") lowerHandlebars(known.program, imp);
         } catch (error) {
           if (error instanceof CompileError) error.location ??= { file: path, source: text };
           throw error;
@@ -292,6 +295,7 @@ export function compileModules(source: string, file: string, program: Program, e
       // Express application, then the other imports in their order: the application can
       // take routers and handlers from the local modules before they are visited.
       const builtin = new Set([...authPackages, "@socket.io/postgres-adapter", "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
+      builtin.add("handlebars");
       builtin.add("os");
       builtin.add("node:os");
       builtin.add("url");
@@ -347,6 +351,10 @@ export function compileModules(source: string, file: string, program: Program, e
         }
         if (imp.source === "os" || imp.source === "node:os") {
           lowerOs(unit.program, imp);
+          continue;
+        }
+        if (imp.source === "handlebars") {
+          lowerHandlebars(unit.program, imp);
           continue;
         }
         if (authPackages.has(imp.source)) {

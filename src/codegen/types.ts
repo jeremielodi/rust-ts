@@ -84,6 +84,9 @@ export const isBigInt = (t: Ty): boolean => t.name === BIGINT.name;
 export const REGEXP = ty("crate::RustTsRegExp");
 /** new Intl.NumberFormat(...) (numberLocales.ts). */
 export const NUMBER_FORMAT = ty("crate::RustTsNumberFormat");
+/** A template of Handlebars, and a text that it writes as it is (handlebars.ts). */
+export const TEMPLATE = ty("crate::RustTsTemplate");
+export const SAFE_TEXT = ty("crate::RustTsSafeString");
 /** Record<string, T>: the name of the runtime type (records.ts). */
 export const RECORD = "crate::RustTsRecord";
 /** A caught error (`catch (e)`, `e as Error`): see errors.ts. */
@@ -195,6 +198,8 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
   }
   if ((name === "URL" || name === "URLSearchParams") && !args.length && !userTypes.has(name)) return name === "URL" ? URL_TYPE : SEARCH_PARAMS;
   if (name === "Intl.NumberFormat" && !args.length && !userTypes.has("Intl")) return NUMBER_FORMAT;
+  if (name === "HandlebarsTemplateDelegate" && !userTypes.has(name)) return TEMPLATE;
+  if (name === "hb:safe") return SAFE_TEXT;
   if (name === "bigint" && !args.length) return BIGINT;
   if (name === "RegExp" && !userTypes.has(name)) {
     if (args.length) throw new CompileError("RegExp takes no type arguments", pos);

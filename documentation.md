@@ -2518,12 +2518,15 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Numbers as text | `toFixed`, `toLocaleString` and `Intl.NumberFormat` in the same languages: decimals, percentages and currencies | [numberTexts.ts](examples/numberTexts.ts) |
 | Default order | `xs.sort()` and `xs.toSorted()` without a function: the order of the texts of the elements, also for numbers | [defaultSort.ts](examples/defaultSort.ts) |
 | Accents | `text.normalize(form)` with `"NFC"`, `"NFD"`, `"NFKC"` or `"NFKD"`, written in the call | [accents.ts](examples/accents.ts) |
+| HTML templates | `handlebars`: `compile`, `registerHelper`, `registerPartial`, `escapeExpression`, `SafeString`, and the built-in helpers `if`, `unless`, `each`, `with` and `lookup` | [handlebars.ts](examples/handlebars.ts) |
 | Dictionary order | `a.localeCompare(b)`, with a language, `sensitivity` and `numeric` | [dictionary.ts](examples/dictionary.ts) |
 | Totals and bases | `reduce` with a first value of `0` for ints, longs and doubles; `n.toString(16)` | [totals.ts](examples/totals.ts) |
 | Regular expressions | literals, `new RegExp`, `test`, `exec`, `match`, `replace`, `split`, `search` | [regex.ts](examples/regex.ts) |
 | Timers | `setTimeout`, `setInterval`, `clear...`, `unref`, `ref` | [timers.ts](examples/timers.ts) |
 
 `JSON.stringify` writes strings, numbers, booleans, dates, arrays, tuples, records, local interfaces and object literals, as Node.js does: `JSON.stringify(user)`, or `JSON.stringify(user, null, 2)` with an indentation. An optional field that is `undefined` is left out. A `Map`, a class, a union and a replacer function are refused. See [jsonText.ts](examples/jsonText.ts).
+
+A Handlebars template is read at run time, so it can come from a file. `const page = Handlebars.compile(source)` can be shared by the routes of a server. A helper is an arrow function or a top-level function with typed parameters: a value of another type in the template is an error that `try` catches, where Node.js goes on with it. An optional parameter that the template does not give is `undefined`, where the npm package passes its `options` object. Block helpers (`options.fn`), partial blocks and dates in the data are refused.
 
 File writing and request options of `fetch` are not available yet.
 

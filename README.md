@@ -116,6 +116,7 @@ Le fichier généré ne contient que la traduction de ton programme. Le code de 
 | `rust_ts/express.rs` | Express et ses middleware : `express.json()`, `cors`, `morgan`, `helmet`, `express-rate-limit`, `multer`... |
 | `rust_ts/postgres.rs` | `pg` |
 | `rust_ts/auth.rs` | `jsonwebtoken` ou `bcrypt` |
+| `rust_ts/template.rs` | `handlebars` |
 | `rust_ts/ws.rs` | `ws` (`WebSocketServer` attaché au serveur Express) |
 
 Le programme déclare seulement les modules qu'il utilise, puis importe les noms dont il a besoin :
@@ -1906,6 +1907,31 @@ async fn events_from(pool: &sqlx::PgPool, from: crate::RustTsDate) -> Vec<Event>
 - Au niveau du module, `pg.types.setTypeParser(pg.types.builtins.DATE, value => value)` conserve la date civile en texte, sans conversion de fuseau horaire. Utilise un champ `string` ou `string | undefined` dans les interfaces. Cette règle vaut aussi pour les lignes JSON sans interface et s’applique à tous les pools du programme. L’import nommé `types` et l’identifiant numérique `1082` sont acceptés. Les horodatages conservent leur décodage habituel. Voir la route `/calendar` de [api.ts](examples/db/api.ts).
 
 [events.ts](examples/db/events.ts) se lance comme users.ts. `tests/pgDates.test.ts` le compare à pg, sur le PostgreSQL donné par la variable `RUST_TS_PG_URL`, ou sinon dans Docker.
+
+### Modèles HTML avec Handlebars
+
+[handlebars.ts](examples/handlebars.ts) écrit une facture en HTML avec l'API du package `handlebars` :
+
+```ts
+import Handlebars from "handlebars";
+
+interface Line { name: string; price: double }
+
+Handlebars.registerHelper("money", (value: double) => value.toFixed(2) + " €");
+const page = Handlebars.compile("<h1>{{title}}</h1>{{#each lines}}<p>{{name}} : {{money price}}</p>{{/each}}");
+
+const lines: Line[] = [{ name: "Thé <vert>", price: 2.5 }];
+console.log(page({ title: "Facture", lines }));
+// <h1>Facture</h1><p>Thé &lt;vert&gt; : 2.50 €</p>
+```
+
+- Le modèle est lu une seule fois, à l'exécution : il peut venir d'un fichier (`Handlebars.compile(readFileSync("facture.hbs", "utf8"))`) ou d'une base de données. Une constante qui contient un modèle est partagée entre les routes Express sans annotation. Pour un champ de classe ou un paramètre, son type est `HandlebarsTemplateDelegate`.
+- Dans un modèle : `{{x}}`, `{{{x}}}`, `{{#if}}`, `{{else if}}`, `{{#unless}}`, `{{#each}}` avec `@index`, `@key`, `@first` et `@last`, `{{#with}}`, `{{lookup}}`, `@root`, `../`, `{{> partial}}`, les expressions entre parenthèses, les commentaires et `~`. Les sauts de ligne sont ceux de Node.js.
+- `registerHelper` reçoit un nom écrit dans l'appel et une fonction fléchée, ou une fonction du haut du fichier. Elle devient une fonction Rust : elle ne peut donc pas lire les variables locales d'une autre fonction. Si le modèle lui donne une valeur d'un autre type, ou n'en donne pas, tu obtiens une erreur (`the helper money expects a number as its argument 1, not x`), alors que Node.js continue avec cette valeur.
+- Handlebars ajoute toujours un objet `options` à la fin des arguments. En Node.js, un paramètre facultatif ou avec une valeur par défaut reçoit donc cet objet quand le modèle ne donne rien. rust-ts l'ignore, et utilise `undefined` ou la valeur par défaut.
+- Une erreur du modèle arrive quand tu l'utilises, et `try/catch` l'intercepte. Dans une route Express, sans `try`, elle donne une réponse 500. Un `throw` dans une fonction de `registerHelper` arrête le programme.
+- Une date dans les données est refusée : donne son texte (`toISOString()` ou `toLocaleDateString(...)`).
+- Ne sont pas encore pris en charge : les blocs définis par le programme (`options.fn`), `{{#> partial}}`, les décorateurs, `Handlebars.create()` et les options de `compile` autres que `noEscape`.
 
 ## Analyse TypeScript avec Oxc
 

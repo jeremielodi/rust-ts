@@ -115,7 +115,7 @@ Decisions (2026-12-22, by the user): `req.user` is typed with the standard Expre
 ### P6 — JavaScript sources and migration
 
 - Not planned (decision of the user, 2026-12-31): converting CommonJS JavaScript to TypeScript, or inferring its types. The surveyed backend only shows which features rust-ts needs.
-- [ ] Packages with no reasonable native equivalent (`puppeteer`, `exceljs`, `handlebars`, `pdfkit`, `nodemailer`, `minio`, AI SDKs, Camunda client) stay on Node.js: design a progressive migration where some routes run natively and the rest stay on Node.js.
+- [ ] Packages with no reasonable native equivalent (`pdfkit`, `nodemailer`, `minio`, AI SDKs, Camunda client) stay on Node.js: design a progressive migration where some routes run natively and the rest stay on Node.js. `handlebars`, `exceljs`, `puppeteer` and `docx`: see P9.
 
 ### P7 — Native Rust features from TypeScript
 
@@ -350,6 +350,18 @@ Systems programming:
 - [x] P8-15 Standalone `@noStd`, `@entry` with `#![no_main]`, `@panicHandler`, `Volatile<T>` and exported `@interrupt` hooks. Verified ARM and RISC-V ELF symbols via rustc and Cargo release builds. Board startup, memory layout and interrupt dispatch remain platform integration work. See `examples/embedded.ts` and `tests/embedded.test.ts` with `RUST_TS_EMBEDDED=1` and `RUST_TS_MIRI=1`.
 - [x] P8-16 Allocation control. System, counting and embedded bump allocators, fixed-capacity arenas and permanent Copy values via `Box::leak`. Static Rust site report with `--allocations`. P7-9 uses the counting allocator. See `examples/allocations.ts`, `examples/embeddedHeap.ts` and `tests/arena.test.ts`.
 - [x] P8-17 Explicit atomic orderings and fences, thread-local Copy `UnsafeCell`, `SpinLock` and direct atomic and lock fields. See `examples/atomicOrders.ts` and `tests/atomicOrders.test.ts` with `RUST_TS_MIRI=1`.
+
+### P9 — Document exports
+
+Decisions of the user (2027-01-01): an application must export its documents easily. The APIs are those of the npm packages, their common part only, and the rest is refused with a message. A PDF is printed by the installed Chrome or Edge. One step for each format, in this order.
+
+- [x] P9-1 (2027-01-01) Handlebars templates (`src/codegen/handlebars.ts`, `src/codegen/templateRuntime.ts`): `compile` with `noEscape`, `registerHelper`, `registerPartial`, `escapeExpression`, `SafeString`. The engine is written for rust-ts, after the lexer, the grammar and the whitespace rules of handlebars 4.7, because the values must print as in JavaScript. See examples/handlebars.ts and tests/handlebars.test.ts.
+- [ ] Follow-ups of P9-1: block helpers of the program (`options.fn`, `options.hash`), partial blocks, `Handlebars.create()`, helpers written with `function` and `this`; a `throw` in a helper stops the program instead of reaching the `try`; a helper that reads a local variable is refused with "unknown variable"; the message of a syntax error has the first lines of Node.js and another last line.
+- [ ] P9-2 CSV: writing and reading, with quotes, separators and the BOM that Excel needs.
+- [ ] P9-3 Excel with the API of `exceljs`, rich: styles, number formats, merged cells, formulas, conditional formats, data validation, filters, frozen panes, images, several sheets, and reading a workbook. `exceljs` has no charts and only minimal pivot tables: both are wanted, through an extension of its API whose syntax the user must choose. Candidate crate: `rust_xlsxwriter` (charts, sparklines, tables; no pivot tables, no reading).
+- [ ] P9-4 PDF with the API of `puppeteer` (`launch`, `newPage`, `setContent`, `pdf` with its format, margins, header and footer), on the installed Chrome or Edge.
+- [ ] P9-5 Word with the API of `docx`.
+- [ ] Sending them from Express: `res.type`, `res.attachment` and `res.download` (`res.set` and `res.send(buffer)` work).
 
 ## Known gaps and follow-up work
 

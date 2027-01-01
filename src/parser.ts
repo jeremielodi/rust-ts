@@ -395,6 +395,7 @@ class Lowering {
     const reexports: NonNullable<Program["reexports"]> = [];
     const localExports: O.ExportSpecifier[] = [];
     sqlEnabled = n.body.some(s => s.type === "ImportDeclaration" && s.source.value === "pg");
+    this.handlebars = n.body.flatMap(s => s.type === "ImportDeclaration" && s.source.value === "handlebars" ? s.specifiers : [])[0]?.local.name;
     ownKind = declaresKind(n.body);
     sqlAliases = sqlEnabled ? sqlValueAliases(n.body) : new Set();
     const isReexport = (s: Statement) => (s.type === "ExportNamedDeclaration" && !s.declaration) || s.type === "ExportAllDeclaration";
@@ -445,7 +446,7 @@ class Lowering {
         const bindings = s.specifiers.map(b => {
           // import express from "express", import routes from "./routes": a default export.
           if (b.type === "ImportDefaultSpecifier" && s.importKind !== "type" &&
-              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv", "crypto", "node:crypto", "os", "node:os", "fs", "node:fs", "bcrypt", "jsonwebtoken"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
+              (["express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "pg", "dotenv", "crypto", "node:crypto", "os", "node:os", "fs", "node:fs", "bcrypt", "jsonwebtoken", "handlebars"].includes(s.source.value) || /^\.\.?\//.test(s.source.value)))
             return { name: "default", local: b.local.name, pos: b.start, typeOnly: false };
           if (b.type !== "ImportSpecifier" || b.imported.type !== "Identifier")
             return fail(b, "only named imports are supported", 'import { add } from "./math"');
@@ -1167,6 +1168,8 @@ class Lowering {
   private routeHandlers?: Set<O.Node>;
   /** `const load = async (id: int): Promise<User> => ...;` at the top level: a function (topLevelArrows.ts). */
   private readonly topArrows = new Set<O.Node>();
+  /** The name of `import Handlebars from "handlebars"`. */
+  private handlebars?: string;
   private socketIO = false;
 
   /** Those written from this position on. */
@@ -1299,6 +1302,10 @@ class Lowering {
         const route = property !== undefined && ["get", "post", "put", "patch", "delete"].includes(property) && n.arguments.length >= 2 &&
           path?.type === "Literal" && typeof path.value === "string";
         const outer = this.routeHandlers;
+        // Handlebars.registerHelper("money", (value: double, unit?: string) => ...): a function (handlebars.ts).
+        if (property === "registerHelper" && n.callee.type === "MemberExpression" && n.callee.object.type === "Identifier" && n.callee.object.name === this.handlebars)
+          for (const a of n.arguments.flatMap((a): O.Node[] => a.type === "ObjectExpression" ? a.properties.flatMap(p => p.type === "Property" ? [p.value] : []) : [a]))
+            if (a.type === "ArrowFunctionExpression") this.topArrows.add(a);
         // Promise.all(items.map(async (item) => ...)): promises.ts.
         this.routeHandlers = route || property === "run" || (this.socketIO && property === "on")
           ? new Set(handlers) : property === "use" ? new Set(n.arguments) : promiseArrows(n, outer);

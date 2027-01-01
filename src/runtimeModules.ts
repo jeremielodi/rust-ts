@@ -27,6 +27,7 @@ import { timersRuntime } from "./codegen/timers.js";
 import { dateRuntime } from "./codegen/dates.js";
 import { regexRuntime } from "./codegen/regex.js";
 import { searchRuntime } from "./codegen/textSearch.js";
+import { handlebarsRuntime } from "./codegen/handlebars.js";
 import { normalizeRuntime } from "./codegen/normalize.js";
 import { textRuntime } from "./codegen/textMethods.js";
 import { exitRuntime } from "./codegen/processExit.js";
@@ -68,7 +69,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "auth", about: "JWT and bcrypt", code: features => authRuntime(features) },
   { name: "hash", about: "node:crypto createHash", code: f => f.has("sha2") ? hashRuntime : undefined },
   { name: "socket_pg", about: "Socket.IO broadcasts over PostgreSQL", code: f => f.has("socketPg") ? socketPgRuntime : undefined },
-  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsPromise\b|\brust_ts_try_(?:fixed|radix)\b|\bRustTsRegExp::parse\b|\bRustTs(?:Locale|Zone|Currency)::(?:try_)?of\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws") || features.has("jwt") || features.has("bcrypt")
+  { name: "error", about: "errors caught by try/catch", code: (features, _, rust) => usesErrors(rust) || /\bRustTsPromise\b|\bRustTsTemplate\b|\brust_ts_(?:register_helper|escape_expression)\b|\bRustTsSafeString\b|\brust_ts_try_(?:fixed|radix)\b|\bRustTsRegExp::parse\b|\bRustTs(?:Locale|Zone|Currency)::(?:try_)?of\b/.test(rust) || features.has("fetch") || features.has("postgres") || features.has("ws") || features.has("jwt") || features.has("bcrypt")
     || features.has("sha2") ? withErrorFields(errorRuntime(features.has("json"), features.has("fs")), errorFieldsOf(rust)) : undefined },
   { name: "fetch", about: "fetch responses", code: features => features.has("fetch") ? fetchRuntime : undefined },
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? caughtLayers(expressRuntime, rust) + caughtRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
@@ -91,6 +92,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
     dateRuntime(rust, features.has("json") || features.has("http") || features.has("serde"), features.has("postgres")) },
   { name: "regex", about: "regular expressions on the regex crate, as JavaScript matches them", code: (_, __, rust) => regexRuntime(rust) },
   { name: "text", about: "replace, padStart and padEnd as in JavaScript", code: (_, __, rust) => textRuntime(rust) },
+  { name: "template", about: "Handlebars templates, as handlebars.js renders them", code: (_, __, rust) => handlebarsRuntime(rust) },
   { name: "normalize", about: "the Unicode forms of a text, on the unicode-normalization crate", code: (_, __, rust) => normalizeRuntime(rust) },
   { name: "search", about: "text positions in UTF-16 units: charCodeAt, substring, indexOf(text, start)...", code: (_, __, rust) => searchRuntime(rust) },
   { name: "base64", about: "the base64 texts of a Buffer", code: (_, __, rust) => base64Runtime(rust) },

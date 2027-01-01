@@ -142,6 +142,7 @@ import { emitStructuredClone, structuredCloneSig } from "./structuredClones.js";
 import { emitUrlCall, emitUrlNew, refuseUrlPrint, urlNewType, urlStaticSig } from "./urls.js";
 import { countsRounded, refuseNumberMix } from "./numberMix.js";
 import { emitStaticRead, emitStaticWrite, staticCellType } from "./staticFields.js";
+import { emitHandlebars, handlebarsSig } from "./handlebars.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -1422,7 +1423,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const os = libcSig(e, ctx);
   if (os) return os;
   if (isCStrRead(e, ctx)) return { params: [{ name: "pointer", ty: ty("$Ptr", ty("i8")) }], ret: STRING };
-  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? urlStaticSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
+  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? urlStaticSig(e, ctx) ?? handlebarsSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1847,7 +1848,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         "only user-defined generic class methods accept type arguments");
     }
   }
-  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitUrlCall(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
+  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitUrlCall(e, ctx) ?? emitHandlebars(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   const dropped = emitDrop(e, ctx);

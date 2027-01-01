@@ -21,7 +21,7 @@ const isExpress = (t: TypeNode | undefined): boolean => t?.kind === "TypeRef" &&
 
 const isVoid = (t: TypeNode | undefined): boolean => t?.kind === "TypeRef" && t.name === "void";
 
-function toFunction(s: Arrow): FnDecl {
+export function toFunction(s: LetDecl & { init: ArrowExpr }): FnDecl {
   const arrow = s.init;
   const body: FnDecl["body"] = arrow.body.kind === "Block" ? arrow.body
     : { kind: "Block", pos: arrow.pos, body: [isVoid(arrow.returnType) ? { kind: "ExprStmt", expr: arrow.body, pos: arrow.body.pos } : { kind: "ReturnStmt", value: arrow.body, pos: arrow.body.pos }] };
@@ -65,7 +65,8 @@ export function inferArrowResults(program: Program, ctx: Ctx): void {
       walk(arrow.body);
       if (blocked) return true;
       const sig = ctx.fns.get(fn.name)!;
-      const t = arrow.async ? undefined : callbackType(arrow, sig.params.map(p => p.ty), ctx, true);
+      // The signature has the types: an optional `s?: string` is an Option there.
+      const t = arrow.async ? undefined : callbackType({ ...arrow, params: arrow.params.map(p => ({ ...p, type: undefined })) }, sig.params.map(p => p.ty), ctx, true);
       if (!t || !isKnown(t)) annotate(fn);
       sig.ret = t;
       const only = fn.body.body[0];

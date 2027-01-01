@@ -599,6 +599,8 @@ function typeRef(name: string, pos: number): TypeNode {
 export function literalType(e: Expr): TypeNode | undefined {
   if (e.kind === "NewExpr" && e.className === "pg:Pool") return typeRef("pg:Pool", e.pos);
   // const ID = /^\d+$/: a RegExp (regex.ts).
+  // const page = Handlebars.compile(source), lowered by handlebars.ts.
+  if (e.kind === "CallExpr" && e.callee.kind === "Identifier" && e.callee.name === "hb:compile") return typeRef("HandlebarsTemplateDelegate", e.pos);
   if (e.kind === "RegexExpr" || (e.kind === "NewExpr" && e.className === "RegExp")) return typeRef("RegExp", e.pos);
   // const PRICE = new Intl.NumberFormat(...) (numberLocales.ts).
   if (e.kind === "NewExpr" && e.className === "Intl.NumberFormat") return typeRef("Intl.NumberFormat", e.pos);
