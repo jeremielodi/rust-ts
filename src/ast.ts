@@ -521,6 +521,8 @@ export interface LetDecl extends Commented {
   /** `@const` above a local variable: rustc computes it (constTexts.ts). */
   constant?: boolean;
   patternConstant?: boolean;
+  /** A static field of a class (codegen/staticFields.ts). */
+  staticField?: { read: boolean };
   /** Temporary for an object rest on a possible Express request body. */
   restBody?: boolean;
   using?: boolean;
@@ -547,6 +549,7 @@ export interface FieldDecl extends Commented {
   optional: boolean;
   init: Expr | undefined;
   isPrivate: boolean;
+  readonly?: boolean;
   pos: number;
 }
 
@@ -624,6 +627,8 @@ export interface ClassDecl extends Commented {
   name: string;
   implements: TypeRef[];
   fields: FieldDecl[];
+  /** `static next = 1`, until codegen/staticFields.ts makes constants and atomics of them. */
+  statics?: FieldDecl[];
   ctor: MethodDecl | undefined;
   methods: MethodDecl[];
   exported: boolean;

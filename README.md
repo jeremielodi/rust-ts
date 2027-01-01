@@ -1956,6 +1956,13 @@ Les fonctions, méthodes et constructeurs acceptent des paramètres facultatifs 
 
 `set balance(value: int) { ... }` exécute du code à chaque affectation ([setters.ts](examples/setters.ts)). `account.balance += 5` lit le getter, puis appelle le setter. En Rust, c'est la méthode `set_balance`. L'objet doit être déclaré avec `let`, comme pour modifier un champ. Un setter sans getter ne peut pas être lu.
 
+`static next: int = 1` appartient à la classe : `Ticket.next` ([staticFields.ts](examples/staticFields.ts)).
+
+- Un champ statique que rien ne modifie devient une constante Rust (`const CONFIG_MAX: i32 = 10;`), ou un `static` créé au démarrage pour un tableau, une `Map` ou un objet.
+- Un nombre ou un booléen modifié devient un atomique, utilisable par tous les threads : `Ticket.next++` donne `TICKET_NEXT.fetch_add(1, Ordering::Relaxed)`. Sa valeur de départ est écrite en place.
+- Un texte, un tableau ou un objet statique ne peut pas encore changer. Un bloc `static { ... }` est refusé.
+- Si un autre fichier modifie le champ, sa classe doit le modifier aussi, par exemple dans une méthode statique.
+
 Le constructeur peut appeler les méthodes et les setters de sa classe. Tous les champs doivent avoir leur valeur avant le premier appel : en Rust, un objet à moitié construit n'existe pas.
 
 Le ternaire exige un booléen et évalue uniquement la branche choisie. Hors d'un bloc `try`, `throw new Error(message)` produit un `panic!` Rust et arrête le programme. Pour une erreur que l’appelant doit traiter, utilise `Result<T, E>` ou `try/catch`. Voir [defaults.ts](examples/defaults.ts).

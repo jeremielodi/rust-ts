@@ -174,7 +174,7 @@ export function collectModuleConstants(program: Program, ctx: Ctx): void {
   const chosen = new Set<LetDecl>();
   for (const decl of [...tops].reverse()) {
     // const TABLE = crcTable(): rustc computes it, also when only main reads it.
-    if (!library && !decl.exported && !decl.patternConstant && !read.has(decl.name) && !(decl.init && !decl.mutable && !decl.using && callsConst(decl.init, ctx))) continue;
+    if (!library && !decl.exported && !decl.staticField && !decl.patternConstant && !read.has(decl.name) && !(decl.init && !decl.mutable && !decl.using && callsConst(decl.init, ctx))) continue;
     chosen.add(decl);
     if (decl.init) for (const name of names([{ kind: "ExprStmt", expr: decl.init, pos: decl.pos }])) read.add(name);
   }
@@ -326,7 +326,7 @@ export function emitConstantStatics(ctx: Ctx): string[] {
     ctx.inConst = false;
     const vis = decl.exported ? "pub(crate) " : "";
     const type = renderType(c.ty, ctx.uses);
-    if (decl.patternConstant) lines.push("#[allow(dead_code)]");
+    if (decl.patternConstant || (decl.staticField && !decl.staticField.read && (c.literal || c.computed))) lines.push("#[allow(dead_code)]");
     if (c.literal && isString(c.ty) && decl.init!.kind === "Literal") {
       // new RegExp(`^(${UUID})$`) compiled once: only the compiler read UUID (constantText.ts).
       if (readAtCompileTime(decl)) lines.push("#[allow(dead_code)]");

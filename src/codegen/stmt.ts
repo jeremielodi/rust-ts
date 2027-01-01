@@ -113,6 +113,7 @@ import { hidesTested, lastTest } from "../doWhile.js";
 import { declareUrls } from "./urls.js";
 import { dropThrownTries } from "./expressThrown.js";
 import { changesThis, splitConstructor } from "./constructorCalls.js";
+import { emitStaticCells, liftStatics } from "./staticFields.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
 export class Out {
@@ -149,6 +150,7 @@ export function prepare(program: Program, ctx = new Ctx()): Ctx {
   setOrderedCollections(new Set());
   writeStored(undefined);
   markValues(program);
+  liftStatics(program, ctx);
   readGetters(program, ctx);
   liftGeneratorExpressions(program);
   liftArrows(program, ctx);
@@ -242,7 +244,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   if (!userMain && entry) items.push(emitFunction({ kind: "FnDecl", name: entry, params: [],
     returnType: undefined, body: { kind: "Block", body: topLevel, pos: 0 }, exported: false, pos: 0 }, ctx));
 
-  const statics = emitConstantStatics(ctx);
+  const statics = [...emitConstantStatics(ctx), ...emitStaticCells(ctx)];
   if (statics.length) items.unshift(statics);
   if (ctx.asyncStores.size) {
     const stores = emitStoreStatics(ctx);

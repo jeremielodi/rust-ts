@@ -163,6 +163,8 @@ function bindImports(unit: Unit, dep: Unit, imp: ImportDecl, reserved: Set<strin
       if (local !== name && b.via) fail(`${b.via} is a type, and this module uses the name ${name} too`, b.pos, "rename one of them");
       if (local !== name) fail("type aliases in imports are not supported", b.pos, "import " + name + " under its original name");
       ctx.types.set(local, dep.ctx.types.get(name)!);
+      // Config.MAX: the constants of its static fields come with the class (codegen/staticFields.ts).
+      if (!b.typeOnly && dep.ctx.statics.has(name)) ctx.staticImports.set(local, (constant, as) => bindConstant(ctx, dep, { ...b, name: constant, local: as }, http));
       if (http) shareForJson(dep.ctx.types.get(name));
       ctx.importedTypes.add(local);
       if (b.typeOnly) ctx.typeOnly.add(local);
@@ -211,6 +213,7 @@ export function compileModules(source: string, file: string, program: Program, e
   const closedTraits: Ctx["closedTraits"] = new Map();
   const getters: Ctx["getters"] = new Map();
   const setters: Ctx["setters"] = new Map();
+  const statics: Ctx["statics"] = new Map();
   const closing: Ctx["closing"] = { used: false };
   const ordered = new Set<string>();
   // Modules parsed once: the Express lowering reads the routers and controllers of the
@@ -251,6 +254,7 @@ export function compileModules(source: string, file: string, program: Program, e
     unit.ctx.closedTraits = closedTraits;
     unit.ctx.getters = getters;
     unit.ctx.setters = setters;
+    unit.ctx.statics = statics;
     unit.ctx.closing = closing;
     active.add(path);
     atSource(unit, () => {
@@ -497,6 +501,7 @@ export function compileModules(source: string, file: string, program: Program, e
         child.ctx.closedTraits = closedTraits;
         child.ctx.getters = getters;
         child.ctx.setters = setters;
+        child.ctx.statics = statics;
         child.ctx.closing = closing;
         prepare(child.program, child.ctx);
         for (const kind of child.ctx.iterated) ordered.add(kind);

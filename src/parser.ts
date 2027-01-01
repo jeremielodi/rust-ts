@@ -871,7 +871,7 @@ class Lowering {
       if (abstract && s.implements?.length) fail(s, "an abstract trait cannot implement another interface");
       if (s.decorators.length) return unsupported(s);
     }
-    const fields: FieldDecl[] = [];
+    const fields: FieldDecl[] = [], statics: FieldDecl[] = [];
     const methods: MethodDecl[] = [];
     let ctor: MethodDecl | undefined;
     let prev: Commented | undefined;
@@ -895,10 +895,12 @@ class Lowering {
       if (!dispose && name === "[Symbol.dispose]") fail(m, "use the computed method [Symbol.dispose]()");
       const isPrivate = m.accessibility === "private" || m.accessibility === "protected";
       if (m.type === "TSPropertySignature" || m.type === "PropertyDefinition") {
-        if (m.static || ("declare" in m && m.declare)) return unsupported(m);
+        const isStatic = m.type === "PropertyDefinition" && m.static;
+        if ("declare" in m && m.declare) return unsupported(m);
         const field: FieldDecl = { name, isPrivate, type: this.fieldType(m.typeAnnotation, s.type === "TSInterfaceDeclaration"), optional: !!m.optional,
-          init: m.type === "PropertyDefinition" && m.value ? this.expr(m.value) : undefined, comments, pos };
-        fields.push(field);
+          init: m.type === "PropertyDefinition" && m.value ? this.expr(m.value) : undefined, ...(isStatic && m.readonly && { readonly: true }), comments, pos };
+        // static next = 1 (codegen/staticFields.ts)
+        (isStatic ? statics : fields).push(field);
         prev = field;
       } else {
         // set total(value: int) { ... }: the method setTotal (codegen/setters.ts).
@@ -984,7 +986,7 @@ class Lowering {
     const kinds = ownKind ? [] : own.typeParams?.filter(p => p.kind) ?? [];
     if (kinds.some(k => !own.typeParams!.some(p => p.boundTypes?.some(b => b?.kind === "TypeRef" && b.args.some(a => a.kind === "TypeRef" && a.name === k.name)))))
       fail(s, "a kind parameter belongs to an interface, a function or a method", "class Lists implements Family<ListOf> { ... }, or class Box<F extends Kind, M extends Family<F>>");
-    return { kind: "ClassDecl", ...common, ...own, ctor, implements: traits, ...(base && { base }) };
+    return { kind: "ClassDecl", ...common, ...own, ...(statics.length && { statics }), ctor, implements: traits, ...(base && { base }) };
   }
 
   /** A field type. A string literal type (`kind: "circle"`) is a tag: only interface and union members may declare one. */

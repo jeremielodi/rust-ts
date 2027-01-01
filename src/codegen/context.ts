@@ -354,6 +354,10 @@ export class Ctx {
   closedTraits?: Map<string, TypeInfo> = new Map();
   /** The getters of each class, shared by the modules: a value can have a type that its module does not import. */
   getters: Map<string, Set<string>> = new Map();
+  /** The static fields of each class, shared too (staticFields.ts). */
+  statics: import("./staticFields.js").Statics = new Map();
+  /** Imported class → imports the constant of one of its static fields under this local name (modules.ts). */
+  readonly staticImports = new Map<string, (name: string, local: string) => void>();
   /** The setters of each class, shared too (setters.ts). */
   setters: Map<string, Set<string>> = new Map();
   readonly typeOnly = new Set<string>();

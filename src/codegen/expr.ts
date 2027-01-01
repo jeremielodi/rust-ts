@@ -141,6 +141,7 @@ import { emitStep, isStep, namedField, presentAnd, stepType } from "./valueForms
 import { emitStructuredClone, structuredCloneSig } from "./structuredClones.js";
 import { emitUrlCall, emitUrlNew, refuseUrlPrint, urlNewType, urlStaticSig } from "./urls.js";
 import { countsRounded, refuseNumberMix } from "./numberMix.js";
+import { emitStaticRead, emitStaticWrite, staticCellType } from "./staticFields.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -395,6 +396,7 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
     }
     case "MemberExpr":
       if (resolveGetter(e, ctx, inferType)) return inferType(e, ctx);
+      { const cell = staticCellType(e, ctx); if (cell) return cell; }
       if (mathConstant(e, ctx) || floatConstant(e, ctx)) return F64; // Math.PI (math.ts)
       return memberType(e, ctx);
     case "CallExpr":
@@ -885,10 +887,11 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       return `${e.op}${wrap(e.operand, ctx, UNARY, expected)}`;
     }
     case "AssignExpr":
-      if (isStep(e)) return emitStep(e, emitAssignment({ ...e, gives: undefined }, ctx), ctx);
+      if (isStep(e)) return emitStaticWrite(e, ctx) ?? emitStep(e, emitAssignment({ ...e, gives: undefined }, ctx), ctx);
       return fail("an assignment cannot be used as a value", e.pos, "write it as a separate statement");
     case "MemberExpr":
       if (resolveGetter(e, ctx, inferType)) return emitExpr(e, ctx, expected);
+      { const cell = emitStaticRead(e, ctx); if (cell) return cell; }
       if (isExitCode(e, ctx)) return "crate::rust_ts_exit_code()";
       { const constant = floatConstant(e, ctx); if (constant) return constant; }
       // Math.PI → std::f64::consts::PI (math.ts)
@@ -2761,7 +2764,7 @@ export const emitAssign = (e: AssignExpr, ctx: Ctx): string => assignIndicesFirs
 function emitAssignment(e: AssignExpr, ctx: Ctx): string {
   const alias = emitAliasAssign(e, ctx);
   if (alias) return alias;
-  const env = emitEnvWrite(e, ctx) ?? emitExitCode(e, ctx) ?? emitRecordWrite(e, ctx);
+  const env = emitStaticWrite(e, ctx) ?? emitEnvWrite(e, ctx) ?? emitExitCode(e, ctx) ?? emitRecordWrite(e, ctx);
   if (env) return env;
   const next = outerTarget(e, ctx, (value, expected) => emitOwned(value, ctx, expected));
   if (next) return next;

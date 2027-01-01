@@ -1189,7 +1189,7 @@ Output:
 
 *Node.js: same output.*
 
-Fields, `private`, static methods and async methods are supported. The short form `constructor(private value: int)` declares the field and assigns it. See [parameterProperties.ts](examples/parameterProperties.ts). A getter (`get total(): int { ... }`) is a method read without parentheses, also in an abstract class. See [getters.ts](examples/getters.ts). A setter (`set total(value: int) { ... }`) runs at each assignment, also for `+=` and in the constructor. See [setters.ts](examples/setters.ts). A constructor can call methods of its class once every field has its value. Static fields, static getters and static setters are refused. A concrete class cannot extend another concrete class: use an interface, or an [abstract class without state](#default-methods).
+Fields, `private`, static methods and async methods are supported. The short form `constructor(private value: int)` declares the field and assigns it. See [parameterProperties.ts](examples/parameterProperties.ts). A getter (`get total(): int { ... }`) is a method read without parentheses, also in an abstract class. See [getters.ts](examples/getters.ts). A setter (`set total(value: int) { ... }`) runs at each assignment, also for `+=` and in the constructor. See [setters.ts](examples/setters.ts). A constructor can call methods of its class once every field has its value. A static field that nothing changes is a Rust constant; a number or a boolean that changes (`Ticket.next++`) is an atomic. See [staticFields.ts](examples/staticFields.ts). A static text, array or object cannot change yet. Static getters, static setters and `static { ... }` blocks are refused. A concrete class cannot extend another concrete class: use an interface, or an [abstract class without state](#default-methods).
 
 ### Interfaces of methods
 
@@ -3972,7 +3972,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 
 | Area | Missing |
 |---|---|
-| Language | inheritance between concrete classes, `super.method()`, static fields, top-level `await`, `null`, `any`, unions of literals (`"a" \| "b"`) |
+| Language | inheritance between concrete classes, `super.method()`, static texts, arrays and objects that change, top-level `await`, `null`, `any`, unions of literals (`"a" \| "b"`) |
 | Arrays and strings | `substr` |
 | Node.js | writing files with `node:fs/promises`, streams, `fetch` options, most npm packages |
 | Async | stored promises, `Promise.race`, `Promise.allSettled` |
