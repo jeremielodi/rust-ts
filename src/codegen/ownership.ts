@@ -68,11 +68,12 @@ import { collectionCallbackTypes } from "./collectionLoops.js";
 import { markCopied } from "./entries.js";
 import { filesFail } from "./files.js";
 import { assertRecordValue, checkDefaulted, isDefaulted, lowerRecordUpdate } from "./recordValues.js";
-import { checkGetterUse, resolveGetter } from "./getters.js";
+import { checkGetterUse, resolveGetter, resolveSetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
 import { namedField, presentAnd } from "./valueForms.js";
 import { placeOfConstant } from "./constantPlaces.js";
 import { lowerParamsLoop, lowerUrlNew, lowerUrlWrite, refuseNullTest, urlConstructor, urlNewType } from "./urls.js";
+import { changedThis } from "./constructorCalls.js";
 
 
 /** An arrow function kept in a variable, as the owner of the errors of its body. */
@@ -489,6 +490,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           noteUse("this", "this", path, e.pos);
           if (!quiet) flow.read(e, path);
           quiet = false;
+          if (mode === "mut") changedThis.add(e);
           if (mode === "mut" && sig && "receiver" in sig && sig.receiver === "ref") {
             sig.receiver = "mut";
             changed = true;
@@ -551,6 +553,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         }
         case "AssignExpr":
           if (lowerUrlWrite(e, ctx)) { visit(e, mode); break; }
+          if (resolveSetter(e, ctx, inferType)) { visit(e, mode); break; }
           checkGetterUse(e, ctx, inferType);
           lowerRecordUpdate(e, ctx);
           if (e.target.kind === "Identifier" && e.op === "=") {

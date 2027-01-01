@@ -833,7 +833,7 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
     case "ThisExpr":
       if (!ctx.currentClass) fail("`this` only exists inside class methods", e.pos);
       if (ctx.ctorLocals) fail("bare `this` cannot be used in a constructor", e.pos, "access the fields: this.x");
-      return "self";
+      return ctx.builtThis ? "this" : "self";
     case "BinaryExpr":
       if (isDefaulted(e)) return emitDefaulted(e, ctx);
       // 24 * 3600 * 1000 where a double is expected → 24.0 * 3600.0 * 1000.0 (numbers.ts).
@@ -1274,8 +1274,8 @@ function emitMember(e: MemberExpr, ctx: Ctx, storage = false): string {
       if (!ctx.ctorLocals.has(e.property)) fail(`\`this.${e.property}\` is read before it is initialized`, e.pos, `assign this.${e.property} = ... first`);
       return field;
     }
-    if (cls.fields.get(e.property)?.generatorShared) return generatorField("self." + field, ctx.writes.has(e));
-    return `self.${field}`;
+    if (cls.fields.get(e.property)?.generatorShared) return generatorField((ctx.builtThis ? "this." : "self.") + field, ctx.writes.has(e));
+    return `${ctx.builtThis ? "this" : "self"}.${field}`;
   }
   const narrowed = narrowedField(e, ctx);
   if (narrowed) return narrowed.rustName;
@@ -2232,7 +2232,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
     const root = rootVar(c.object, ctx);
     // `const it = new Countdown(3)`: next() of an iterator is not a change of the constant.
     if (m.receiver === "mut" && root && !root.mutable && !isIteratorNext(info, c.property)) {
-      fail(`\`${c.property}()\` modifies \`${root.name}\`, which is a constant`, c.pos, `declare it with \`let ${root.name}\` instead of \`const\``);
+      fail(`\`${m.setter ? `${m.setter} = ...` : `${c.property}()`}\` modifies \`${root.name}\`, which is a constant`, c.pos, `declare it with \`let ${root.name}\` instead of \`const\``);
     }
     const declaration = info.methods.get(c.property)!;
     const instance = instantiate(m, m.typeParams, e, ctx, inferType, true, expected, declaration);

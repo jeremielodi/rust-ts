@@ -565,6 +565,8 @@ export interface MethodDecl extends Commented {
   generator?: boolean;
   /** `get total(): int { ... }` (codegen/getters.ts). */
   getter?: boolean;
+  /** `set total(value: int) { ... }`: the property that it sets (codegen/setters.ts). */
+  setter?: string;
   pos: number;
 }
 

@@ -50,6 +50,8 @@ export interface MethodInfo extends FnSig {
   receiver: Receiver;
   /** `get total()`: read without parentheses (getters.ts). */
   getter?: boolean;
+  /** `set total(v)`: the property that it sets (setters.ts). */
+  setter?: string;
 }
 
 export interface FieldInfo {
@@ -352,6 +354,8 @@ export class Ctx {
   closedTraits?: Map<string, TypeInfo> = new Map();
   /** The getters of each class, shared by the modules: a value can have a type that its module does not import. */
   getters: Map<string, Set<string>> = new Map();
+  /** The setters of each class, shared too (setters.ts). */
+  setters: Map<string, Set<string>> = new Map();
   readonly typeOnly = new Set<string>();
   readonly importedTypes = new Set<string>();
   readonly localFunctions = new Map<string, import("../ast.js").FnDecl>();
@@ -367,6 +371,8 @@ export class Ctx {
   currentClass: TypeInfo | undefined;
   /** Inside a constructor: fields already assigned, turned into local variables. */
   ctorLocals: Set<string> | undefined;
+  /** The object is built: the rest of the constructor reads it in the variable `this` (constructorCalls.ts). */
+  builtThis = false;
   /** Variables mutated in the current function (so `mut` is only emitted when needed). */
   mutated = new WeakSet<object>();
   consumed = new WeakSet<object>();

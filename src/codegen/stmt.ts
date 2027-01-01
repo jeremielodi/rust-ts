@@ -112,6 +112,7 @@ import type { ArrowExpr, CallExpr } from "../ast.js";
 import { hidesTested, lastTest } from "../doWhile.js";
 import { declareUrls } from "./urls.js";
 import { dropThrownTries } from "./expressThrown.js";
+import { changesThis, splitConstructor } from "./constructorCalls.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
 export class Out {
@@ -440,7 +441,7 @@ function collectDeclarations(program: Program, ctx: Ctx): void {
           fail("a static generic method on a generic class is not supported yet", m.pos, "use a generic function or an instance method");
         enterGenerics(m.typeParams, ctx);
         info.methods.set(m.name, { ...sigOf(m.params, m.returnType), typeParams: m.typeParams,
-          ...(info.isTrait && m.body && { hasDefault: true }), ...(m.getter && { getter: true }),
+          ...(info.isTrait && m.body && { hasDefault: true }), ...(m.getter && { getter: true }), ...(m.setter && { setter: m.setter }),
           receiver: m.isStatic ? "none" : "ref", ...methodAsync(m, s, ctx) });
         const generator = generatorMethods.get(m);
         if (generator) info.methods.get(m.name)!.ret.generatorName = generator;
@@ -2718,14 +2719,17 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
     return found;
   };
 
+  // this.rename(name): the object is built before (constructorCalls.ts).
+  const { head, tail } = splitConstructor(body, s.fields, ctx);
+
   // Simple case: only `this.field = expr` (no `this` on the right), each field once.
-  const assigns = body.map(fieldAssign);
+  const assigns = head.map(fieldAssign);
   const simple = assigns.every((a) => a && a.op === "=" && !usesThis(a.value)) && new Set(assigns.map((a) => a?.field)).size === assigns.length;
 
   const values = new Map<string, string>();
   if (simple) {
     // `Self { a: x, ... }`: the assignments disappear, their comments are kept before it.
-    for (const st of body) {
+    for (const st of head) {
       out.comments(st.comments);
       out.comments(st.after);
     }
@@ -2739,13 +2743,13 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
     ctx.ctorLocals = locals;
     const assignCount = new Map<string, number>();
     for (const a of assigns) if (a) assignCount.set(a.field, (assignCount.get(a.field) ?? 0) + 1);
-    for (const st of body) {
+    for (const st of head) {
       const a = fieldAssign(st);
       if (a && a.op === "=" && !locals.has(a.field)) {
         const f = info.fields.get(a.field);
         if (!f) fail(`class \`${s.name}\` has no field \`${a.field}\``, st.pos);
         const value = emitOwned(a.value, ctx, f.ty);
-        const mut = (assignCount.get(a.field) ?? 0) > 1 || isFieldMutatedInCtor(body, a.field) ? "mut " : "";
+        const mut = (assignCount.get(a.field) ?? 0) > 1 || isFieldMutatedInCtor(head, a.field) ? "mut " : "";
         out.comments(st.comments);
         out.line(`let ${mut}${rustName(a.field)} = ${value};`);
         out.comments(st.after);
@@ -2770,14 +2774,21 @@ function emitConstructor(s: ClassDecl, info: TypeInfo, out: Out, ctx: Ctx): void
     if (v === undefined && decl?.init) v = emitOwned(decl.init, ctx, f.ty);
     if (v === undefined && f.optional) v = "None";
     if (v === undefined) {
-      fail(`field \`${fname}\` is never initialized`, decl?.pos ?? s.pos, `give it a value: ${fname}: ... = value; or assign this.${fname} in the constructor`);
+      fail(`field \`${fname}\` is never initialized`, decl?.pos ?? s.pos, `give it a value: ${fname}: ... = value; or assign this.${fname} in the constructor${tail.length ? ", before it calls a method" : ""}`);
     }
     const rn = rustName(fname);
     if (f.generatorShared) v = `std::sync::Arc::new(std::sync::Mutex::new(${v}))`;
     inits.push(v === rn ? rn : `${rn}: ${v}`);
   }
+  const object = inits.length ? `Self { ${inits.join(", ")} }` : "Self";
+  if (tail.length) {
+    out.line(`let ${changesThis(tail) ? "mut " : ""}this = ${object};`);
+    ctx.builtThis = true;
+    for (const st of tail) emitStmt(st, UNIT, out, ctx);
+    ctx.builtThis = false;
+  }
   out.comments(ctor?.body?.endComments, { blankLines: false });
-  out.line(okValue(inits.length ? `Self { ${inits.join(", ")} }` : "Self", ctx));
+  out.line(okValue(tail.length ? "this" : object, ctx));
   ctx.resultMode = false;
   out.dedent();
   out.line("}");

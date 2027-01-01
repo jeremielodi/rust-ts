@@ -1952,7 +1952,11 @@ Les fonctions, méthodes et constructeurs acceptent des paramètres facultatifs 
 
 `constructor(private path: string, readonly size: int = 10) {}` déclare les champs et leur donne leur valeur, sans rien écrire dans le corps ([parameterProperties.ts](examples/parameterProperties.ts)). Un paramètre ou un champ peut être un `readonly T[]` ou un `ReadonlyArray<T>` : c'est TypeScript qui vérifie qu'on n'y écrit pas. `Number.isInteger(x)` teste un `double`.
 
-`get total(): int { ... }` déclare une valeur calculée à chaque lecture : `order.total`, sans parenthèses ([getters.ts](examples/getters.ts)). En Rust, c'est une méthode. Une classe abstraite peut en déclarer un. Il faut écrire son type. Les setters et les getters statiques sont refusés.
+`get total(): int { ... }` déclare une valeur calculée à chaque lecture : `order.total`, sans parenthèses ([getters.ts](examples/getters.ts)). En Rust, c'est une méthode. Une classe abstraite peut en déclarer un. Il faut écrire son type. Les getters statiques sont refusés.
+
+`set balance(value: int) { ... }` exécute du code à chaque affectation ([setters.ts](examples/setters.ts)). `account.balance += 5` lit le getter, puis appelle le setter. En Rust, c'est la méthode `set_balance`. L'objet doit être déclaré avec `let`, comme pour modifier un champ. Un setter sans getter ne peut pas être lu.
+
+Le constructeur peut appeler les méthodes et les setters de sa classe. Tous les champs doivent avoir leur valeur avant le premier appel : en Rust, un objet à moitié construit n'existe pas.
 
 Le ternaire exige un booléen et évalue uniquement la branche choisie. Hors d'un bloc `try`, `throw new Error(message)` produit un `panic!` Rust et arrête le programme. Pour une erreur que l’appelant doit traiter, utilise `Result<T, E>` ou `try/catch`. Voir [defaults.ts](examples/defaults.ts).
 

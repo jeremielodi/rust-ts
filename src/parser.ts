@@ -22,6 +22,7 @@ import { lowerGroups } from "./groups.js";
 import { lowerArrayLength } from "./arrayLengths.js";
 import { Labels } from "./labels.js";
 import { plainConstructor } from "./parameterProperties.js";
+import { setterMethod } from "./setterNames.js";
 import { isAssignedDefault, isFresh, lowerAssignedDefault } from "./assignedDefaults.js";
 import { doWhile } from "./doWhile.js";
 import { lowerEntries, lowerTupleCast } from "./entryPairs.js";
@@ -900,7 +901,9 @@ class Lowering {
         fields.push(field);
         prev = field;
       } else {
-        if ("kind" in m && m.kind === "set") fail(m, `a setter is not supported: \`${name}\``, "write a method: setTotal(value: int): void { ... }");
+        // set total(value: int) { ... }: the method setTotal (codegen/setters.ts).
+        const setter = "kind" in m && m.kind === "set";
+        if (setter && m.static) fail(m, "a static setter is not supported", "write a static method");
         const getter = "kind" in m && m.kind === "get";
         if (getter && m.static) fail(m, "a static getter is not supported", "write a static method");
         if (!("kind" in m) || m.optional) return unsupported(m);
@@ -944,7 +947,8 @@ class Lowering {
         if (plain?.assignments.length && body) body = { ...body, body: [...plain.assignments, ...body.body] };
         // Calling an async generator creates a stream immediately. Only advancing it awaits.
         if (getter && !sig.returnType) fail(m, `the getter \`${name}\` needs a type`, `get ${name}(): int { ... }`);
-        const method: MethodDecl = { name, ...(getter && { getter: true }), ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && !generator && { async: true }), ...(generator && { generator: true }),
+        if (setter && (sig.params.length !== 1 || !sig.params[0]!.type)) fail(m, `the parameter of the setter \`${name}\` needs a type`, `set ${name}(value: int) { ... }`);
+        const method: MethodDecl = { name: setter ? setterMethod(name) : name, ...(getter && { getter: true }), ...(setter && { setter: name }), ...generics(fn.typeParameters), ...sig, isPrivate, isStatic: m.static, ...(isAsync && !generator && { async: true }), ...(generator && { generator: true }),
           body: body ? this.block(body, true) : undefined, comments, pos };
         if (m.type === "MethodDefinition" && !method.body) fail(m, "method body expected");
         if (m.kind === "constructor") {

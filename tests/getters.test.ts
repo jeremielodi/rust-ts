@@ -35,7 +35,7 @@ describe("getters: the generated code", () => {
     ["o.total++;", "`total` is a getter: it cannot be assigned"],
     ["console.log(o.total());", "`total` is a getter: it is read without parentheses"],
     ["console.log(o.name());", "`name` is a getter: it is read without parentheses"],
-    ["class P { set v(n: int) { } }", "a setter is not supported: `v`"],
+    ["class P { static set v(n: int) { } }", "a static setter is not supported"],
     ["class P { static get v(): int { return 1; } }", "a static getter is not supported"],
     ["class P { get v() { return 1; } }", "the getter `v` needs a type"],
     ["const { total } = o; console.log(total);", "`O` has no field `total`"],

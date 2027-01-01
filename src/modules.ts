@@ -210,6 +210,7 @@ export function compileModules(source: string, file: string, program: Program, e
   const names = new Set<string>();
   const closedTraits: Ctx["closedTraits"] = new Map();
   const getters: Ctx["getters"] = new Map();
+  const setters: Ctx["setters"] = new Map();
   const closing: Ctx["closing"] = { used: false };
   const ordered = new Set<string>();
   // Modules parsed once: the Express lowering reads the routers and controllers of the
@@ -249,6 +250,7 @@ export function compileModules(source: string, file: string, program: Program, e
       name: "", ctx: new Ctx(), deps: [] };
     unit.ctx.closedTraits = closedTraits;
     unit.ctx.getters = getters;
+    unit.ctx.setters = setters;
     unit.ctx.closing = closing;
     active.add(path);
     atSource(unit, () => {
@@ -494,6 +496,7 @@ export function compileModules(source: string, file: string, program: Program, e
         child.ctx.moduleName = child.name;
         child.ctx.closedTraits = closedTraits;
         child.ctx.getters = getters;
+        child.ctx.setters = setters;
         child.ctx.closing = closing;
         prepare(child.program, child.ctx);
         for (const kind of child.ctx.iterated) ordered.add(kind);
