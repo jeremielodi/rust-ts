@@ -2051,7 +2051,29 @@ app.post("/import", upload.single("file"), async (req, res) => {
 });
 ```
 
-> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : images, notes, tableaux, protection des feuilles, graphiques et tableaux croisés. Garde le fichier d'origine.
+> **Attention :** enregistrer un classeur lu perd ce que rust-ts ne connaît pas encore : tableaux, graphiques, formes dessinées et tableaux croisés. Garde le fichier d'origine.
+
+#### Images, notes et protection
+
+```ts
+const logo = book.addImage({ filename: "logo.png", extension: "png" });   // ou { buffer } ou { base64 }
+sheet.addImage(logo, "A1:B4");                                            // l'image remplit ces cellules
+sheet.addImage(logo, { tl: { col: 3, row: 0 }, ext: { width: 120, height: 60 } });   // une place et une taille en pixels
+
+sheet.getCell("C2").note = "Hors taxes";
+sheet.getCell("D2").note = { texts: [{ text: "Total\n", font: { bold: true } }, { text: "calculé par Excel" }] };
+
+sheet.getCell("C3").protection = { locked: false };   // la seule cellule qui reste modifiable
+await sheet.protect("secret", { formatColumns: true });
+```
+
+- Dans `tl` et `br`, les colonnes et les lignes commencent à 0, et `col: 1.5` est le milieu de la deuxième colonne. `sheet.addBackgroundImage(logo)` remplit le fond de la feuille.
+- `cell.note` se lit aussi : un texte, un texte riche, ou `undefined` si la cellule n'a pas de note.
+- Un classeur lu puis enregistré garde ses images, ses notes et la protection de ses feuilles.
+- La protection évite les erreurs de saisie. Elle ne chiffre pas le fichier : n'y cache pas de données secrètes.
+- `addImage({ filename })` lit le fichier tout de suite, et `try/catch` intercepte son erreur. `exceljs` ne le lit qu'à l'écriture du classeur.
+
+Le programme complet est dans [examples/excelParts.ts](examples/excelParts.ts).
 
 Le texte d'une date (`cell.text`) est au format ISO, où Node.js écrit la date longue de JavaScript. Une formule partagée par plusieurs cellules est lue en entier dans chacune.
 

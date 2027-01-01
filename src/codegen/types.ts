@@ -28,6 +28,8 @@ export interface Ty {
   name: string;
   args: Ty[];
   trait?: boolean;
+  /** The value of a cell of exceljs that is undefined when there is none, not null: a note, the result of a formula. */
+  absent?: boolean;
   /** The enum that holds any class of the interface, `AnyStore`: it has no `dyn` version (closedTraits.ts). */
   closed?: string;
   /** An argument of a callback that a generic interface declares with its type parameter: `&i32`, `&String`. */

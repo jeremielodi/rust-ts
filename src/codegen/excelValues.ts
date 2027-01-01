@@ -50,7 +50,7 @@ const not = (e: Expr): Expr => ({ kind: "UnaryExpr", op: "!", operand: e, pos: e
 function placeOf(e: Expr): string | undefined {
   if (e.kind === "Identifier") return e.name;
   // cell.value is already a call.
-  if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && e.callee.property === "get:value" && !e.args.length) return member(e.callee.object, "value");
+  if (e.kind === "CallExpr" && e.callee.kind === "MemberExpr" && (e.callee.property === "get:value" || e.callee.property === "get:note") && !e.args.length) return member(e.callee.object, e.callee.property.slice(4));
   return e.kind === "MemberExpr" ? member(e.object, e.property) : undefined;
 }
 function member(object: Expr, name: string): string | undefined {
@@ -133,9 +133,9 @@ function test(e: Expr, ctx: Ctx): Facts | undefined {
       return equal ? { yes, no: [] } : { yes: [], no: yes };
     }
     if (isMissing(other) && isCellValue(side, ctx)) {
-      // The result of a formula is undefined, the value of a cell is null.
-      const result = side.kind === "CallExpr" && side.callee.kind === "MemberExpr" && side.callee.property === "get:result";
-      if (e.op.length === 3 && result && isNull(other)) fail("a formula without result gives undefined, not null", pos, `write ${e.op} undefined`);
+      // The result of a formula and the note of a cell are undefined, the value of a cell is null.
+      const result = inferType(side, ctx).absent;
+      if (e.op.length === 3 && result && isNull(other)) fail("a formula without result and a cell without note give undefined, not null", pos, `write ${e.op} undefined`);
       if (e.op.length === 3 && !result && !isNull(other)) fail("exceljs gives null for an empty cell, not undefined", pos, `write ${e.op} null, or ${e.op.slice(0, 2)} undefined, which accepts both`);
       replace(e, equal ? call(side, "empty", [], pos) : not(call(side, "empty", [], pos)));
       return NOTHING;

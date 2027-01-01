@@ -3,6 +3,7 @@
 // A workbook is a model in memory, which the sheets, rows, columns and cells of the program share: they are
 // handles, cheap to clone, as the objects of exceljs. The file is written from this model, with the zip crate.
 
+import { PARTS, PARTS_READER, PROTECT } from "./excelParts.js";
 import { DATE_READ, FILE_READER, STYLE_READER, VALUE_READER } from "./excelReader.js";
 
 /** The model and its rules: those of exceljs for the styles, the columns, the keys and the merged cells. */
@@ -209,7 +210,8 @@ struct Sheet {
     validations: BTreeMap<(u32, u32), Arc<Value>>,
     formats: Vec<Value>,
     breaks: Vec<(u32, u32, u32)>,
-}
+/*PARTS{*/    parts: Parts,
+/*}PARTS*/}
 
 struct Book {
     sheets: Vec<Sheet>,
@@ -220,7 +222,8 @@ struct Book {
     calculate: bool,
     /// The colors and the fonts of a file that was read.
     theme: Option<String>,
-}
+/*PARTS{*/    media: Vec<Media>,
+/*}PARTS*/}
 
 fn json(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
@@ -402,7 +405,7 @@ impl Sheet {
 
 impl Book {
     fn empty() -> Book {
-        Book { sheets: Vec::new(), texts: Default::default(), properties: BTreeMap::new(), views: Vec::new(), date1904: false, calculate: false, theme: None }
+        Book { sheets: Vec::new(), texts: Default::default(), properties: BTreeMap::new(), views: Vec::new(), date1904: false, calculate: false, theme: None/*PARTS{*/, media: Vec::new()/*}PARTS*/ }
     }
 
     fn sheet(&mut self, id: u32) -> &mut Sheet {
@@ -2032,7 +2035,8 @@ fn sheet_xml(sheet: &Sheet, formats: &mut Formats, strings: &mut Strings) -> (St
     let mut links = Vec::new();
     rows_xml(&mut out, sheet, formats, strings, &mut links, row_limit);
     out.push_str("</sheetData>");
-    if let Some(filter) = &sheet.filter {
+/*PARTS{*/    protection_sheet_xml(&mut out, sheet);
+/*}PARTS*/    if let Some(filter) = &sheet.filter {
         let _ = write!(out, "<autoFilter ref=\"{}\"/>", escaped(filter));
     }
     let merges: Vec<&Area> = sheet.merges.iter().filter(|m| m[0] != m[2] || m[1] != m[3]).collect();
@@ -2066,7 +2070,8 @@ fn sheet_xml(sheet: &Sheet, formats: &mut Formats, strings: &mut Strings) -> (St
         out.push_str("</hyperlinks>");
     }
     page_xml(&mut out, sheet);
-    out.push_str("</worksheet>");
+/*PARTS{*/    parts_xml(&mut out, sheet, &mut relations, formats.book);
+/*}PARTS*/    out.push_str("</worksheet>");
     (out, relations)
 }
 
@@ -2217,10 +2222,12 @@ fn package(book: &Book) -> Vec<u8> {
         if !links.is_empty() {
             files.push((format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet.id), relations_xml(&links)));
         }
-        relations.push(format!("Type=\"{RELATIONS}/worksheet\" Target=\"worksheets/sheet{}.xml\"", sheet.id));
+/*PARTS{*/        part_files(sheet, book, &mut files, &mut types);
+/*}PARTS*/        relations.push(format!("Type=\"{RELATIONS}/worksheet\" Target=\"worksheets/sheet{}.xml\"", sheet.id));
         let _ = write!(types, "<Override PartName=\"/xl/worksheets/sheet{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>", sheet.id);
     }
-    let mut add = |kind: &str, name: &str, content: &str, xml: String| {
+/*PARTS{*/    part_types(book, &mut types);
+/*}PARTS*/    let mut add = |kind: &str, name: &str, content: &str, xml: String| {
         relations.push(format!("Type=\"{RELATIONS}/{kind}\" Target=\"{name}\""));
         let _ = write!(types, "<Override PartName=\"/xl/{name}\" ContentType=\"application/vnd.openxmlformats-officedocument.{content}+xml\"/>");
         files.push((format!("xl/{name}"), xml));
@@ -2247,7 +2254,10 @@ fn package(book: &Book) -> Vec<u8> {
         // Nothing of this writes to a file: the memory does not refuse it.
         zip.start_file(name, options).and_then(|()| Ok(zip.write_all(xml.as_bytes())?)).expect("a file of the workbook is written in memory");
     }
-    zip.finish().expect("the workbook is written in memory").into_inner()
+/*PARTS{*/    for (media, number) in book.media.iter().zip(0..) {
+        zip.start_file(format!("xl/{}", media_name(number, media)), options).and_then(|()| Ok(zip.write_all(&media.bytes)?)).expect("an image of the workbook is written in memory");
+    }
+/*}PARTS*/    zip.finish().expect("the workbook is written in memory").into_inner()
 }
 `;
 
@@ -2259,8 +2269,13 @@ impl RustTsCellData for super::date::RustTsDate {
 }
 `;
 
-/** `dates`: the program has the type Date. `reads`: it reads a file, the value of a cell or a style. */
-export function excelText(dates: boolean, reads: boolean): string {
-  const text = MODEL.replace("/*DATES*/", () => dates ? DATES : "") + HANDLES + WRITER.replaceAll("\\${", "${");
-  return reads ? "#![allow(dead_code)]\n" + text + STYLE_READER + FILE_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : text;
+/** The lines that serve the notes, the images and the protection (excelParts.ts). */
+const PART_LINES = /\/\*PARTS\{\*\/([\s\S]*?)\/\*\}PARTS\*\//g;
+
+/** `dates`: the program has the type Date. `reads`: it reads a file, the value of a cell or a style. `parts`: it has notes, images or a protection. */
+export function excelText(dates: boolean, reads: boolean, parts: boolean, protects: boolean): string {
+  const model = MODEL.replace("/*DATES*/", () => dates ? DATES : "") + HANDLES + WRITER.replaceAll("\\${", "${");
+  // A file that is read keeps its parts.
+  const held = parts || reads, text = model.replace(PART_LINES, held ? "$1" : "") + (held ? PARTS + (protects ? PROTECT : "") : "");
+  return reads ? "#![allow(dead_code)]\n" + text + STYLE_READER + FILE_READER + PARTS_READER + VALUE_READER.replace("/*DATE_READ*/", () => dates ? DATE_READ : "") : text;
 }

@@ -869,6 +869,7 @@ fn read_sheet(text: &str, sheet: &mut Sheet, mut file: FileSheet, links: &HashMa
                     put(&mut sheet.header_footer, part.name, Some(Value::from(part.text.as_str())));
                 }
             }
+            "sheetProtection" => sheet.parts.protection = Some(protection_rules(&node)),
             "rowBreaks" => sheet.breaks = node.all("brk").map(|b| (b.number("id").unwrap_or(0.0) as u32, b.number("min").unwrap_or(0.0) as u32, b.number("max").unwrap_or(16_383.0) as u32)).collect(),
             _ => {}
         }
@@ -954,6 +955,7 @@ fn read_book(bytes: Vec<u8>) -> Result<Book, RustTsError> {
         }
     }
     let moved = if book.date1904 { 1462.0 } else { 0.0 };
+    let media = read_media(&mut files, &mut book);
     for node in root.child("sheets").into_iter().flat_map(|s| s.all("sheet")) {
         let id = attributes(node.attributes).find(|(n, _)| n.ends_with(":id")).map(|(_, id)| id);
         // A sheet that holds only a chart is not a worksheet.
@@ -967,6 +969,7 @@ fn read_book(bytes: Vec<u8>) -> Result<Book, RustTsError> {
         };
         let links = files.relations(place);
         read_sheet(&text, &mut sheet, FileSheet { strings: &texts, styles: &styles, moved, shared: HashMap::new() }, &links)?;
+        read_parts(&mut files, &mut sheet, &links, &media);
         book.sheets.push(sheet);
     }
     if let Some(names) = root.child("definedNames") {

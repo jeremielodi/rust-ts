@@ -99,7 +99,7 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "text", about: "replace, padStart and padEnd as in JavaScript", code: (_, __, rust) => textRuntime(rust) },
   { name: "template", about: "Handlebars templates, as handlebars.js renders them", code: (_, __, rust) => handlebarsRuntime(rust) },
   { name: "csv", about: "CSV texts, as papaparse reads and writes them", code: (_, __, rust) => csvRuntime(rust) },
-  { name: "excel", about: "Excel workbooks, as exceljs makes them, on the zip crate", code: (features, _, rust) => excelRuntime(rust, features.has("excelRead")) },
+  { name: "excel", about: "Excel workbooks, as exceljs makes them, on the zip crate", code: (features, _, rust) => excelRuntime(rust, features) },
   { name: "normalize", about: "the Unicode forms of a text, on the unicode-normalization crate", code: (_, __, rust) => normalizeRuntime(rust) },
   { name: "search", about: "text positions in UTF-16 units: charCodeAt, substring, indexOf(text, start)...", code: (_, __, rust) => searchRuntime(rust) },
   { name: "base64", about: "the base64 texts of a Buffer", code: (_, __, rust) => base64Runtime(rust) },
@@ -158,6 +158,6 @@ export function linkRuntime(rust: string, files: RuntimeFile[], scanned = rust):
 /** One self-contained file, for rustc on a single source: the modules become inline. */
 export function inlineRuntime(rust: string, files: RuntimeFile[]): string {
   let result = rust;
-  for (const f of files) result = result.replace(`    pub mod ${f.name};\n`, `    pub mod ${f.name} {\n${f.code}\n    }\n`);
+  for (const f of files) result = result.replace(`    pub mod ${f.name};\n`, () => `    pub mod ${f.name} {\n${f.code}\n    }\n`);
   return result;
 }

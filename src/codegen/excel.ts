@@ -12,9 +12,11 @@
 // a node is known, a read or a write of their properties becomes a call ("get:number", "set:font"), and
 // eachRow a loop. The runtime is in excelRuntime.ts.
 import type { Stmt, ArrowExpr, AssignExpr, CallExpr, Expr, ExprStmt, ImportDecl, MemberExpr, NewExpr, ObjectExpr, Program } from "../ast.js";
+import type { Features } from "../cargo.js";
 import { EXCEL_FILE, fail, type Ctx, type FnSig, type ParamInfo } from "./context.js";
 import { catches, propagate } from "./errors.js";
 import { UNARY, ATOM, checkFieldValue, emitExpr, emitOwned, inferType, jsonReference, rustStringLiteral, wrap } from "./expr.js";
+import { emitExcelPart, emitNote, excelPartFails } from "./excelPartCalls.js";
 import { excelText } from "./excelRuntime.js";
 import { EXCEL_NULL, VALUE_CALLS, lowerCellValue, narrowCellIf, narrowCellLoop, refuseNull } from "./excelValues.js";
 import { forEachNode } from "./lending.js";
@@ -28,7 +30,7 @@ const NAMES: Record<Kind, string> = { book: "a workbook", sheet: "a worksheet", 
 const HANDLE_TYPES: Record<string, string> = { Workbook: "xl:book", Worksheet: "xl:sheet", Row: "xl:row", Column: "xl:column", Cell: "xl:cell", CellValue: "xl:value", CellFormulaValue: "xl:value", CellHyperlinkValue: "xl:value", CellRichTextValue: "xl:value", CellErrorValue: "xl:value", Buffer: "Buffer" };
 /** The option objects of exceljs: JSON values. */
 const OPTION_TYPES = new Set(["Font", "Fill", "FillPattern", "FillGradientAngle", "FillGradientPath", "Borders", "Border", "Alignment", "Protection", "Style", "Color", "Margins",
-  "PageSetup", "HeaderFooter", "WorksheetView", "WorkbookView", "WorksheetProperties", "AddWorksheetOptions", "DataValidation", "ConditionalFormattingOptions", "ConditionalFormattingRule", "RichText"]);
+  "PageSetup", "HeaderFooter", "WorksheetView", "WorkbookView", "WorksheetProperties", "AddWorksheetOptions", "DataValidation", "ConditionalFormattingOptions", "ConditionalFormattingRule", "RichText", "Comment", "CommentMargins", "CommentProtection", "WorksheetProtection"]);
 
 // ---------- the options of exceljs ----------
 
@@ -54,6 +56,10 @@ const SHEET: Shape = { properties: PROPERTIES, pageSetup: PAGE, headerFooter: HE
 const VALIDATION = all("type", "formulae", "allowBlank", "operator", "error", "errorTitle", "errorStyle", "prompt", "promptTitle", "showErrorMessage", "showInputMessage");
 const RULE: Shape = { ...all("type", "priority", "operator", "formulae", "text", "timePeriod", "rank", "percent", "bottom", "aboveAverage", "iconSet", "reverse", "showValue"), cfvo: [all("type", "value")], color: COLOR, style: STYLE };
 const FORMAT: Shape = { ref: true, rules: [RULE] };
+const NOTE: Shape = { texts: [{ text: true, font: FONT }], margins: all("insetmode", "inset"), protection: all("locked", "lockText"), editAs: true };
+const ANCHOR = all("col", "row", "nativeCol", "nativeColOff", "nativeRow", "nativeRowOff");
+const IMAGE_PLACE: Shape = { tl: ANCHOR, br: ANCHOR, ext: all("width", "height"), editAs: true, hyperlinks: all("hyperlink", "tooltip") };
+const SHEET_PROTECTION = all("objects", "scenarios", "selectLockedCells", "selectUnlockedCells", "formatCells", "formatColumns", "formatRows", "insertColumns", "insertRows", "insertHyperlinks", "deleteColumns", "deleteRows", "sort", "autoFilter", "pivotTables", "spinCount");
 const FILTER: Shape = { from: all("row", "column"), to: all("row", "column") };
 
 /** An option that the runtime does not write is an error, not a silence. */
@@ -81,7 +87,10 @@ const list = (t: Ty): Ty => ty("Vec", t);
 const JSON_VALUE = ty("serde_json::Value");
 const STYLE_READS: Record<string, Ty> = { numFmt: optional(STRING), font: JSON_VALUE, alignment: JSON_VALUE, border: JSON_VALUE, fill: JSON_VALUE, protection: JSON_VALUE, style: JSON_VALUE };
 /** The properties that need the reader (excelReader.ts). */
-const READER = new Set([...Object.keys(STYLE_READS), "value", "text", "formula", "result", "hyperlink", "type", "effectiveType", "values"]);
+const READER = new Set([...Object.keys(STYLE_READS), "value", "text", "formula", "result", "hyperlink", "type", "effectiveType", "values", "note"]);
+
+/** Undefined when there is none: the value of a cell is null. */
+const MAYBE_VALUE: Ty = { ...CELL_VALUE, absent: true };
 
 /** The properties that are read: their type, and the method when its name is another one. */
 const READS: Record<Kind, Record<string, Ty>> = {
@@ -89,16 +98,16 @@ const READS: Record<Kind, Record<string, Ty>> = {
   sheet: { id: I32, name: STRING, state: STRING, rowCount: I32, actualRowCount: I32, columnCount: I32, actualColumnCount: I32, hasMerges: BOOL, lastRow: optional(EXCEL_ROW), columns: list(EXCEL_COLUMN) },
   row: { number: I32, cellCount: I32, actualCellCount: I32, hasValues: BOOL, height: optional(F64), hidden: BOOL, outlineLevel: I32, values: list(CELL_VALUE), ...STYLE_READS },
   column: { number: I32, letter: STRING, key: optional(STRING), width: optional(F64), hidden: BOOL, outlineLevel: I32, values: list(CELL_VALUE), ...STYLE_READS },
-  cell: { address: STRING, isMerged: BOOL, value: CELL_VALUE, text: STRING, formula: optional(STRING), result: CELL_VALUE, hyperlink: optional(STRING), type: I32, effectiveType: I32, ...STYLE_READS },
+  cell: { address: STRING, isMerged: BOOL, value: CELL_VALUE, text: STRING, formula: optional(STRING), result: MAYBE_VALUE, hyperlink: optional(STRING), type: I32, effectiveType: I32, note: MAYBE_VALUE, ...STYLE_READS },
   // (cell.value as ExcelJS.CellFormulaValue).formula
-  value: { formula: STRING, result: CELL_VALUE, text: STRING, hyperlink: STRING, tooltip: optional(STRING), error: STRING },
+  value: { formula: STRING, result: MAYBE_VALUE, text: STRING, hyperlink: STRING, tooltip: optional(STRING), error: STRING },
 };
 /** The texts of the book: its properties in the window of Excel. */
 const BOOK_TEXTS = ["creator", "lastModifiedBy", "company", "manager", "title", "subject", "keywords", "category", "description", "language", "contentStatus"];
 const BOOK_DATES = ["created", "modified", "lastPrinted"];
 for (const name of BOOK_TEXTS) READS.book[name] = STRING;
 
-type Write = "text" | "number" | "integer" | "flag" | "date" | "value" | "cells" | "list" | Shape | [Shape];
+type Write = "text" | "number" | "integer" | "flag" | "date" | "value" | "cells" | "list" | "note" | Shape | [Shape];
 const STYLES: Record<string, Write> = { numFmt: "text", font: FONT, alignment: ALIGNMENT, border: BORDER, fill: FILL, protection: PROTECTION };
 /** The properties that are written. A dot: an option of an object of the sheet. */
 const WRITES: Record<Kind, Record<string, Write>> = {
@@ -108,7 +117,7 @@ const WRITES: Record<Kind, Record<string, Write>> = {
     ...options("pageSetup", PAGE), ...options("headerFooter", HEADER_FOOTER), ...options("properties", PROPERTIES) },
   row: { height: "number", hidden: "flag", outlineLevel: "integer", values: "cells", ...STYLES },
   column: { key: "text", header: all(), width: "number", hidden: "flag", outlineLevel: "integer", values: "list", style: STYLE, ...STYLES },
-  cell: { value: "value", dataValidation: VALIDATION, style: STYLE, ...STYLES },
+  cell: { value: "value", dataValidation: VALIDATION, note: "note", style: STYLE, ...STYLES },
   value: {},
 };
 
@@ -117,9 +126,9 @@ function options(owner: string, shape: Shape): Record<string, Write> {
 }
 
 const CALLS: Record<Kind, Record<string, Ty>> = {
-  book: { addWorksheet: EXCEL_SHEET, getWorksheet: optional(EXCEL_SHEET), removeWorksheet: UNIT, writeBuffer: BYTES, writeFile: UNIT, load: EXCEL_BOOK, readFile: EXCEL_BOOK, "each:eachSheet": list(ty("Tuple", EXCEL_SHEET, I32)) },
+  book: { addWorksheet: EXCEL_SHEET, getWorksheet: optional(EXCEL_SHEET), removeWorksheet: UNIT, writeBuffer: BYTES, writeFile: UNIT, load: EXCEL_BOOK, readFile: EXCEL_BOOK, addImage: I32, "each:eachSheet": list(ty("Tuple", EXCEL_SHEET, I32)) },
   sheet: { getRow: EXCEL_ROW, getRows: optional(list(EXCEL_ROW)), findRow: optional(EXCEL_ROW), getColumn: EXCEL_COLUMN, getCell: EXCEL_CELL, addRow: EXCEL_ROW, mergeCells: UNIT, unMergeCells: UNIT,
-    addConditionalFormatting: UNIT, "each:eachRow": list(ty("Tuple", EXCEL_ROW, I32)) },
+    addConditionalFormatting: UNIT, addImage: UNIT, addBackgroundImage: UNIT, protect: UNIT, unprotect: UNIT, "each:eachRow": list(ty("Tuple", EXCEL_ROW, I32)) },
   row: { getCell: EXCEL_CELL, commit: UNIT, addPageBreak: UNIT, "each:eachCell": list(ty("Tuple", EXCEL_CELL, I32)) },
   column: { "each:eachCell": list(ty("Tuple", EXCEL_CELL, I32)) },
   cell: {},
@@ -179,6 +188,16 @@ export function lowerExcel(program: Program, imp: ImportDecl, ctx: Ctx): void {
       // load(file as any), load(file as unknown as ExcelJS.Buffer)
       const args = node.args as Node[];
       while (args[0]?.kind === "CastExpr" && ["xl:any", "Buffer", "ArrayBuffer"].includes(typeName(args[0]) ?? "")) args[0] = args[0].value as Node;
+    } else if (node.kind === "CallExpr" && (node.callee as Node).property === "addImage") {
+      // { buffer: file as any, extension: "png" }, { tl: { col: 1, row: 1 } as ExcelJS.Anchor }
+      const bare = (value: Node): Node => value.kind === "CastExpr" && ["xl:any", "Anchor", "Buffer", "ArrayBuffer"].includes(typeName(value) ?? "") ? bare(value.value as Node) : value;
+      const args = (node.args as Node[]).map(bare);
+      node.args = args;
+      for (const arg of args) if (arg.kind === "ObjectExpr") for (const f of arg.fields as { value: Node }[]) f.value = bare(f.value);
+    } else if (node.kind === "CallExpr" && node.awaited && (node.callee as Node).property === "protect") {
+      // The hash of the password is made at once.
+      delete node.awaited;
+      node.ready = true;
     } else if (node.kind === "CastExpr" && (node.target as Node).name === "xl:any") {
       fail("`any` and `unknown` are only for the argument of book.xlsx.load", node.pos, "await book.xlsx.load(file as any)");
     } else if (node.kind === "CastExpr" && (node.target as Node).name === "Buffer" && ["Identifier", "CallExpr"].includes((node.value as Node).kind)) {
@@ -395,6 +414,7 @@ export function excelFails(e: Expr, ctx: Ctx): boolean {
   if (!call) return false;
   const near = (a: Expr | undefined, most: number): boolean => a?.kind === "Literal" && typeof a.value === "number" && a.value >= 1 && a.value <= most;
   switch (call.name) {
+    case "addImage": case "addBackgroundImage": return excelPartFails(e as CallExpr, call.kind);
     case "addWorksheet": case "mergeCells": case "writeFile": case "set:name": case "load": case "readFile": return true;
     case "get:formula": case "get:hyperlink": case "get:error": return call.kind === "value";
     case "getRow": return !near(args[0], 1048576);
@@ -572,6 +592,7 @@ function emitWrite(call: Call, value: Expr, ctx: Ctx): string {
     case "value": return `${method}(${cellArg(value, ctx).replace(/^&(?=crate::|None::|"|[\d-])/, "")})`;
     case "cells": return cellsArg(value, ["set_values", "set_cells", "set_keyed_values"], ctx);
     case "list": return cellsArg(value, ["set_values", "set_cells", undefined], ctx);
+    case "note": return emitNote(value, v => jsonArg(v, NOTE, "a note", ctx), v => cellArg(v, ctx).replace(/^&(?="|crate::)/, ""), ctx);
     case "date": break;
     default: {
       return `${method}(${jsonArg(value, write, name, ctx)})`;
@@ -658,7 +679,13 @@ export function emitExcel(e: CallExpr, ctx: Ctx): string | undefined {
     case "commit": takes(0, 0, "row.commit()"); return `${receiver}.commit()`;
     case "addPageBreak": takes(0, 2, "row.addPageBreak()"); return `${receiver}.add_page_break(${a ? integerArg(a, "a column", ctx) : 0}, ${b ? integerArg(b, "a column", ctx) : 0})`;
   }
-  return undefined;
+  return emitExcelPart(e, kind, name, {
+    receiver, fallible,
+    text: (x, what) => textArg(x, what, ctx),
+    integer: (x, what) => integerArg(x, what, ctx),
+    options: (x, of) => of === "image" ? jsonArg(x, IMAGE_PLACE, "addImage", ctx) : jsonArg(x, SHEET_PROTECTION, "protect", ctx),
+    isRange: range => range.split(":").length <= 2 && range.split(":").every(isPlace),
+  }, ctx);
 }
 
 /** A `serde_json::Value` of its own. */
@@ -674,4 +701,4 @@ export function refuseExcelPrint(t: Ty, pos: number): void {
 }
 
 /** rust_ts/excel.rs */
-export const excelRuntime = (rust: string, reads: boolean): string | undefined => /\bRustTs(?:Workbook|Worksheet|Row|Column|Cell|CellValue)\b/.test(rust) ? excelText(/\bRustTsDate\b|\bas_date\(/.test(rust), reads) : undefined;
+export const excelRuntime = (rust: string, features: Features): string | undefined => /\bRustTs(?:Workbook|Worksheet|Row|Column|Cell|CellValue)\b/.test(rust) ? excelText(/\bRustTsDate\b|\bas_date\(/.test(rust), features.has("excelRead"), features.has("excelParts"), features.has("excelProtect")) : undefined;

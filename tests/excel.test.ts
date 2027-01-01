@@ -49,9 +49,9 @@ console.log(show(all[0]), all.some(v => typeof v === "number" && v > 4));`);
     ["null outside a cell", 'const x: string | undefined = null; console.log(x);', "`null` is not allowed in rust-ts"],
     ["any", "const a = 1 as any; console.log(a);", "`any` and `unknown` are only for the argument of book.xlsx.load"],
     ["a file to read without await", 'book.xlsx.readFile("a.xlsx");', "await book.xlsx.readFile(...)"],
-    ["an image", 'book.addImage({ buffer: Buffer.from("a"), extension: "png" });', "`addImage` of a workbook is not supported yet"],
+    ["the model", 'console.log(book.model);', "`model` of a workbook cannot be read yet"],
     ["a table", 'sheet.addTable({ name: "T", ref: "A1", columns: [], rows: [] });', "`addTable` of a worksheet is not supported yet"],
-    ["a note", 'sheet.getCell("A1").note = "hello";', "`note` of a cell cannot be written yet"],
+    ["the names of a cell", 'sheet.getCell("A1").name = "total";', "`name` of a cell cannot be written yet"],
     ["a file without await", "book.xlsx.writeBuffer();", "await book.xlsx.writeBuffer(...)"],
     ["an unknown option of a font", 'sheet.getCell("A1").font = { bolt: true };', "the option bolt of font is not supported"],
     ["an unknown option of a column", 'sheet.columns = [{ header: "a", widht: 3 }];', "the option widht of columns is not supported"],
@@ -112,7 +112,7 @@ describe.skipIf(!hasRustc())("excel, native and Node.js", () => {
   }, 120000);
 
   // What the rest of P9-3b will keep, and the values that exceljs reads wrongly in a file of Excel.
-  const KNOWN = /pageSetup|\.sheetProtection\.|\.x14Id:|\.conditionalFormattings\.4\.rules\.0\.style\.font\.italic:/;
+  const KNOWN = /pageSetup|\.x14Id:|\.conditionalFormattings\.4\.rules\.0\.style\.font\.italic:/;
 
   // made-by-excel.xlsx was saved by Excel: shared formulas, a theme, an array of conditional formats...
   it.each([["reading", "made-by-excel", 200, 1500], ["reading", "parts", 20, 300], ["template", "made-by-excel", 14, 1500], ["values", "made-by-excel", 200, 0], ["import", "made-by-excel", 6, 60]])(
