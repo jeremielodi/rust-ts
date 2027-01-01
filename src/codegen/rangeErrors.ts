@@ -14,6 +14,7 @@ import { radixFails } from "./radix.js";
 import { textOrderCall } from "./textOrder.js";
 import { isBigInt, isFloat, isString } from "./types.js";
 import { uriFails } from "./uriText.js";
+import { urlFails } from "./urls.js";
 
 /** Can this operation throw a RangeError or a SyntaxError in JavaScript? */
 export function throwsRangeError(e: Expr, ctx: Ctx): boolean {
@@ -25,7 +26,7 @@ export function throwsRangeError(e: Expr, ctx: Ctx): boolean {
   switch (e.kind) {
     case "BinaryExpr": return divides(e.op, e.right);
     case "AssignExpr": return e.op !== "=" && !e.postfix && divides(e.op.slice(0, -1), e.value);
-    case "NewExpr": return !!numberFormatCall(e, ctx)?.fails || e.args.length > 1 && !!dataViewSource(e, ctx);
+    case "NewExpr": return urlFails(e, ctx) || !!numberFormatCall(e, ctx)?.fails || e.args.length > 1 && !!dataViewSource(e, ctx);
     case "CallExpr": {
       const c = e.callee, arg = e.args[0];
       if (localeCall(e, ctx)?.fails || numberFormatCall(e, ctx)?.fails || radixFails(e, ctx) || textOrderCall(e, ctx)?.fails || uriFails(e, ctx) || promiseRejects(e, ctx)) return true;

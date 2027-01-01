@@ -889,3 +889,60 @@ declare const console: {
   /** → `eprintln!` */
   warn(...values: unknown[]): void;
 };
+
+// ---------- URL ----------
+
+/** The parameters of a query. `get` gives undefined where JavaScript gives null: test it, or use `??`. */
+interface URLSearchParams {
+  readonly size: number;
+  get(name: string): string | undefined;
+  getAll(name: string): string[];
+  has(name: string, value?: string): boolean;
+  append(name: string, value: string): void;
+  set(name: string, value: string): void;
+  delete(name: string, value?: string): void;
+  /** Sorts the parameters by name. */
+  sort(): void;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  entries(): IterableIterator<[string, string]>;
+  forEach(callback: (value: string, name: string) => void): void;
+  toString(): string;
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+}
+interface URLSearchParamsConstructor {
+  new(init?: string | Record<string, string> | Iterable<[string, string]> | URLSearchParams): URLSearchParams;
+}
+declare const URLSearchParams: URLSearchParamsConstructor;
+/** A URL, as the WHATWG standard reads it. `new URL(text)` throws a TypeError when the text is invalid. */
+interface URL {
+  href: string;
+  readonly origin: string;
+  protocol: string;
+  username: string;
+  password: string;
+  host: string;
+  hostname: string;
+  port: string;
+  pathname: string;
+  search: string;
+  /** Changing them changes the URL: `url.searchParams.set("page", "2")`. */
+  readonly searchParams: URLSearchParams;
+  hash: string;
+  toString(): string;
+  toJSON(): string;
+}
+interface URLConstructor {
+  new(url: string | URL, base?: string | URL): URL;
+  canParse(url: string | URL, base?: string | URL): boolean;
+}
+declare const URL: URLConstructor;
+type RustTsURL = URL;
+type RustTsURLSearchParams = URLSearchParams;
+declare module "node:url" {
+  export interface URL extends RustTsURL {}
+  export const URL: URLConstructor;
+  export interface URLSearchParams extends RustTsURLSearchParams {}
+  export const URLSearchParams: URLSearchParamsConstructor;
+}
+declare module "url" { export * from "node:url"; }

@@ -155,6 +155,11 @@ export function discoverIterables(program: Program, ctx: Ctx): void {
   }
 }
 
+/** A class of the runtime whose objects are read through one of their fields (urls.ts). */
+export function provideIterable(info: TypeInfo, field: string): void {
+  accesses.set(info, { place: { kind: "MemberExpr", object: { kind: "ThisExpr", pos: 0 }, property: field, pos: 0 } });
+}
+
 const iterated = new WeakMap<Expr, Expr>();
 
 /** What a loop over an object of an iterable class reads: `bag.items`, or `bag.iter()`. */

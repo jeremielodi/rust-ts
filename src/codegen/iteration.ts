@@ -39,7 +39,8 @@ export function iterSource(e: Expr, ctx: Ctx, delegate = false): IterSource | un
     }
     if (t.name === "Vec" && kind !== "values") return kind === "keys" ? { kind: "indices", collection, type: t, item: I32 }
       : { kind: "indexed", collection, type: t, item: ty("Tuple", I32, k) };
-    return undefined;
+    // A method of a class that gives a list: bag.values().
+    if (!ctx.types.get(t.name)?.methods.has(kind)) return undefined;
   }
   const t = inferType(e, ctx);
   const [a = UNKNOWN, b = UNKNOWN] = t.args;

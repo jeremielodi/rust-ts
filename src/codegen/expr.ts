@@ -139,6 +139,7 @@ import { emitUriText, uriTextSig } from "./uriText.js";
 import { emitExitCode, isExitCode } from "./processExit.js";
 import { emitStep, isStep, namedField, presentAnd, stepType } from "./valueForms.js";
 import { emitStructuredClone, structuredCloneSig } from "./structuredClones.js";
+import { emitUrlCall, emitUrlNew, refuseUrlPrint, urlNewType, urlStaticSig } from "./urls.js";
 
 // ---------- Rust precedence (to place parentheses) ----------
 
@@ -378,6 +379,8 @@ export function inferType(e: Expr, ctx: Ctx): Ty {
       if (e.className === "Arena" && ctx.unbound(e.className)) return arenaType(e, ctx);
       if (e.className === "Volatile" && ctx.unbound(e.className)) return volatileType(e, ctx);
       if (isDateNew(e, ctx)) return DATE;
+      const url = urlNewType(e, ctx);
+      if (url) return url;
       if (isRegExpNew(e, ctx)) return REGEXP;
       if (isNumberFormatNew(e, ctx)) return NUMBER_FORMAT;
       if (isPgNew(e)) return resolveType({ kind: "TypeRef", name: "pg:Pool", args: [], pos: e.pos }, ctx.types);
@@ -573,6 +576,7 @@ function buildFormat(parts: Part[], ctx: Ctx): string {
     if (t.enum) markDisplayed(t, ctx);
     // console.log(d) shows the ISO text; `${d}` would be the text of toString (dates.ts).
     if (t.name === DATE.name && !part.printed) refuseDateText(part.expr);
+    if (part.printed) refuseUrlPrint(t, part.expr.pos);
     // An optional value shows `undefined` or the value (optionalOutput.ts).
     const optional = shownOptional(part.expr, t, ctx, !!part.printed);
     if (optional?.inner.enum) markDisplayed(optional.inner, ctx);
@@ -912,6 +916,8 @@ export function emitExpr(e: Expr, ctx: Ctx, expected?: Ty): string {
       if (e.className === "Arena" && ctx.unbound(e.className)) return emitArena(e, ctx);
       if (e.className === "Volatile" && ctx.unbound(e.className)) return emitVolatile(e, ctx);
       if (isDateNew(e, ctx)) return emitDateNew(e, ctx);
+      const url = emitUrlNew(e, ctx);
+      if (url) return url;
       if (isRegExpNew(e, ctx)) return emitRegExpNew(e, ctx);
       if (isNumberFormatNew(e, ctx)) return emitNumberFormatNew(e, ctx);
       if (isPgNew(e)) return emitPgNew(e, ctx, value => inferType(value, ctx),
@@ -1410,7 +1416,7 @@ export function callSig(e: CallExpr, ctx: Ctx): FnSig | undefined {
   const os = libcSig(e, ctx);
   if (os) return os;
   if (isCStrRead(e, ctx)) return { params: [{ name: "pointer", ty: ty("$Ptr", ty("i8")) }], ret: STRING };
-  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
+  const auth = builtinSig(e) ?? filesSig(e) ?? groupBySig(e, ctx) ?? uriTextSig(e, ctx) ?? urlStaticSig(e, ctx) ?? structuredCloneSig(e, ctx) ?? authSig(e, ctx) ?? asyncStoreSig(e, ctx) ?? socketSig(e) ?? rustCall(e, ctx);
   if (auth) return auth;
   // Promise.all([...]) and await new Promise(r => setTimeout(r, ms)): promises.ts.
   // Date.now(), d.getTime() (dates.ts); Number.isNaN(x) (numbers.ts); re.test(s), s.replace(re, x) (regex.ts).
@@ -1782,7 +1788,7 @@ function requireSerializable(t: Ty, ctx: Ctx, pos: number, nested = false): void
   if (t.name === "Tuple") return t.args.forEach(arg => requireSerializable(arg, ctx, pos, true));
   // An optional field or element: its key is left out, or it is null in an array (optionalOutput.ts).
   if (t.name === "Option") {
-    if (!nested) fail(jsonCaller + " does not support optional values yet", pos);
+    if (!nested && !t.nullable) fail(jsonCaller + " does not support optional values yet", pos);
     return requireSerializable(innerOf(t), ctx, pos, true);
   }
   if (isCollection(t)) fail("JSON.stringify turns a Map or a Set into {}", pos, "convert it to an array or an object literal first");
@@ -1833,7 +1839,7 @@ export function emitCall(e: CallExpr, ctx: Ctx, expected?: Ty, iterator = false)
         "only user-defined generic class methods accept type arguments");
     }
   }
-  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
+  const auth = emitBuiltin(e, ctx) ?? emitFiles(e, ctx) ?? emitGroupBy(e, ctx) ?? emitUriText(e, ctx) ?? emitUrlCall(e, ctx) ?? emitStructuredClone(e, ctx) ?? emitAuth(e, ctx, expected) ?? emitAsyncStore(e, ctx) ?? emitSocketCall(e, ctx) ?? emitRustCall(e, ctx);
   if (auth) return auth;
   const c = e.callee;
   const dropped = emitDrop(e, ctx);

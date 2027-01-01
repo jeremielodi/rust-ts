@@ -34,6 +34,9 @@ export function markCopied(e: Expr, ctx: Ctx): void {
 /** An iterator of owned elements; undefined when `source` cannot be read here. */
 export function emitElements(source: Expr, items: Ty, label: string, ctx: Ctx): string | undefined {
   let code: string;
+  // An object whose elements are in a list: new Map(url.searchParams).
+  const read = iterSource(source, ctx);
+  if (read?.kind === "vec") source = read.collection;
   if (isIterable(source, ctx)) {
     const found = ty("Vec", elementOf(source, ctx));
     if (renderType(found) !== renderType(items)) fail(`mismatched types for ${label}: expected ${renderType(items)}, found ${renderType(found)}`, source.pos);

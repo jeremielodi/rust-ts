@@ -94,7 +94,11 @@ export function checkGetterUse(e: Expr, ctx: Ctx, infer: (e: Expr, ctx: Ctx) => 
   else refuseCall(place);
 }
 
+/** The getters of the classes of the runtime: their names say nothing about the other objects of the program (urls.ts). */
+const RUNTIME = new Set(["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash", "size"]);
+
 const hasGetter = (name: string, ctx: Ctx): boolean => {
+  if (RUNTIME.has(name) && ctx.types.has("crate::RustTsUrl")) return true;
   for (const names of ctx.getters.values()) if (names.has(name)) return true;
   return false;
 };

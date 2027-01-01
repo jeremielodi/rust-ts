@@ -11,6 +11,7 @@ import { layersRuntime } from "./codegen/expressMiddleware.js";
 import { incomingRuntime } from "./codegen/expressRequest.js";
 import { uriRuntime } from "./codegen/uri.js";
 import { uriTextRuntime } from "./codegen/uriText.js";
+import { paramsRuntime, urlRuntime } from "./codegen/urlRuntime.js";
 import { mathRuntime } from "./codegen/math.js";
 import { bigIntRuntime } from "./codegen/bigInts.js";
 import { viewRuntime } from "./codegen/rangeErrors.js";
@@ -71,6 +72,8 @@ const MODULES: { name: string; about: string; code: (features: Features, ordered
   { name: "express", about: "Express on Axum (responses, routes, express.json, cors, morgan)", code: (features, _, rust) => features.has("http") ? expressRuntime + layersRuntime(rust) + incomingRuntime(rust) + sendRuntime(rust) + formRuntime(rust) + helmetRuntime(rust) + rateLimitRuntime(rust) + multerRuntime(rust) + carryRuntime(rust) : undefined },
   { name: "uri", about: "encodeURIComponent", code: (_, __, rust) => uriRuntime(rust) },
   { name: "uri_text", about: "decodeURIComponent, decodeURI and encodeURI", code: (_, __, rust) => uriTextRuntime(rust) },
+  { name: "params", about: "URLSearchParams", code: (_, __, rust) => paramsRuntime(rust) },
+  { name: "url", about: "URL, on the url crate", code: (features, _, rust) => urlRuntime(rust, features.has("json") || features.has("http") || features.has("serde")) },
   { name: "math", about: "Math.round, Math.sign and Math.random as in JavaScript", code: (_, __, rust) => mathRuntime(rust) },
   { name: "bigints", about: "BigInt conversions as in JavaScript", code: (_, __, rust) => bigIntRuntime(rust) },
   { name: "views", about: "the bounds of a DataView, tested where a try catches the error", code: (_, __, rust) => viewRuntime(rust) },

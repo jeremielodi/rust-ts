@@ -52,6 +52,8 @@ export interface Ty {
   asyncFn?: boolean;
   /** User enum: `Copy`, `Eq`, `Hash`, printable through a generated `Display`. */
   enum?: boolean;
+  /** An optional value that is null in JavaScript when it is missing, not undefined (urls.ts). */
+  nullable?: boolean;
 }
 
 export const ty = (name: string, ...args: Ty[]): Ty => ({ name, args });
@@ -66,6 +68,9 @@ export const BYTES = ty("Vec", ty("u8"));
 export const UINT8_ARRAY: Ty = { ...BYTES, typedBytes: true };
 export const ARRAY_BUFFER: Ty = { ...UINT8_ARRAY, buffer: true };
 export const RESPONSE = ty("crate::RustTsFetchResponse");
+/** URL and URLSearchParams (urls.ts). */
+export const URL_TYPE = ty("crate::RustTsUrl");
+export const SEARCH_PARAMS = ty("crate::RustTsSearchParams");
 /** The handle of setTimeout / setInterval (timers.ts): a number, Copy. */
 export const TIMER = ty("crate::RustTsTimer");
 /** A Date: milliseconds in a double, Copy (dates.ts). */
@@ -188,6 +193,7 @@ function resolveWritten(node: TypeNode, userTypes: UserTypes): Ty {
     if (args.length) throw new CompileError("Date takes no type arguments", pos);
     return DATE;
   }
+  if ((name === "URL" || name === "URLSearchParams") && !args.length && !userTypes.has(name)) return name === "URL" ? URL_TYPE : SEARCH_PARAMS;
   if (name === "Intl.NumberFormat" && !args.length && !userTypes.has("Intl")) return NUMBER_FORMAT;
   if (name === "bigint" && !args.length) return BIGINT;
   if (name === "RegExp" && !userTypes.has(name)) {

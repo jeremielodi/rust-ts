@@ -110,6 +110,7 @@ import { emitStatementDelete } from "./records.js";
 import { typeofBranch, typeofField, typeofOnlyName } from "./typeofCheck.js";
 import type { ArrowExpr, CallExpr } from "../ast.js";
 import { hidesTested, lastTest } from "../doWhile.js";
+import { declareUrls } from "./urls.js";
 
 /** Accumulates indented lines (4 spaces, rustfmt style). */
 export class Out {
@@ -273,6 +274,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
   if (named.includes("spin::Mutex")) ctx.features.add("spin");
   if (usesBigInt(named, ctx)) ctx.features.add("bigint");
   if (/\bBigInt\b/.test(named) && !ctx.types.has("BigInt")) ctx.uses.add("use num_bigint::BigInt;");
+  if (/\bRustTsUrl\b|\brust_ts_(?:try_|can_parse_)?url\b/.test(named)) ctx.features.add("url");
   if (named.includes("wide::f32x4")) ctx.features.add("wide");
   if (named.includes("memmap2::Mmap")) ctx.features.add("mmap");
   if (/\bRustTsProcessOutput\b/.test(named)) ctx.uses.add(processOutput);
@@ -292,6 +294,7 @@ export function generate(program: Program, options: GenerateOptions = {}, ctx = 
 // ---------- first pass: signatures ----------
 
 function collectDeclarations(program: Program, ctx: Ctx): void {
+  declareUrls(program, ctx);
   takeOperatorInterfaces(program);
   readIteratorResults(program);
   takeIteratorProtocol(program);

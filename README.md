@@ -985,6 +985,30 @@ export async function main(): Promise<void> {
 
 Comme en JavaScript, une réponse HTTP d'erreur (404, 500...) n'est pas une erreur : teste `response.ok` ou `response.status`. Une connexion impossible affiche `error: fetch failed`, et un corps JSON mal formé ou d'un autre type affiche `error: invalid JSON`. Dans les deux cas, le binaire termine avec le code 1, alors que Node.js lève une exception. Dans un bloc `try`, ces exceptions sont attrapées comme sous Node.js (`TypeError: fetch failed`, `SyntaxError` du JSON). Les options (`method`, en-têtes, corps de requête), `headers` et les flux restent hors périmètre. Voir [fetch.ts](examples/cli/fetch.ts) et [release.ts](examples/cli/release.ts).
 
+### Adresses : `URL` et `URLSearchParams`
+
+```ts
+let url = new URL("/search", "https://shop.test");
+url.searchParams.set("q", "café");
+url.hash = "top";
+console.log(url.href); // https://shop.test/search?q=caf%C3%A9#top
+
+const params = new URLSearchParams("page=2&tag=a&tag=b");
+console.log(params.get("page") ?? "1", params.getAll("tag").join());
+for (const [name, value] of params) console.log(name, value);
+```
+
+- `new URL(texte)` et `new URL(texte, base)` suivent la norme WHATWG, comme Node.js, avec la bibliothèque `url` : la compilation passe alors par Cargo. `URLSearchParams` seul n'a besoin d'aucune bibliothèque.
+- Un texte incorrect donne `TypeError: Invalid URL`, qu'un `try` attrape. `URL.canParse(texte, base)` répond sans erreur.
+- `href`, `protocol`, `username`, `password`, `host`, `hostname`, `port`, `pathname`, `search` et `hash` se lisent et se modifient. `origin` se lit seulement. Il faut `let` pour modifier une URL ou ses paramètres.
+- Modifier `url.searchParams` modifie l'URL. Garder `url.searchParams` dans une variable, changer l'URL, puis relire la variable est refusé : elle garderait les anciens paramètres.
+- `new URLSearchParams(...)` prend un texte, un objet, un `Record<string, string>`, une liste de paires, une `Map` ou d'autres paramètres.
+- `params.get(nom)` donne `null` en JavaScript quand le paramètre manque. Utilise `??`, `if (valeur)` ou `valeur == undefined`. `=== undefined` est refusé, car il serait toujours faux dans Node.js.
+- `console.log(url)` est refusé, car Node.js affiche toutes les parties de l'objet : affiche `url.href` ou `params.toString()`.
+- `import { URL } from "node:url"` est accepté. `URL.parse`, `fileURLToPath` et `return` dans `params.forEach(...)` ne le sont pas encore.
+
+Voir [urls.ts](examples/urls.ts), comparé à Node.js par `tests/urls.test.ts`.
+
 ### Serveur HTTP avec Express
 
 ```ts

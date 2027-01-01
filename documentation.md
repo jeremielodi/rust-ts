@@ -2512,6 +2512,7 @@ Call `static *` and `static async *` methods directly on the class. Inside a sta
 | Math | rounding, `min`, `max`, `pow`, `sqrt`, trigonometry, constants, `random` | [math.ts](examples/math.ts) |
 | Dates | ISO parsing, local and UTC getters, setters, `toISOString` | [dates.ts](examples/dates.ts) |
 | Dates in a language | `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` in `fr-FR`, `fr-CA`, `en-US`, `en-GB`, `en-CA` and `sv-SE`, with `timeZone` | [dateTexts.ts](examples/dateTexts.ts) |
+| Addresses | `new URL(text, base)` with its parts and their changes, `url.searchParams`, `URL.canParse`, `URLSearchParams` built from a text, an object, a list of pairs or a `Map` | [urls.ts](examples/urls.ts) |
 | Numbers as text | `toFixed`, `toLocaleString` and `Intl.NumberFormat` in the same languages: decimals, percentages and currencies | [numberTexts.ts](examples/numberTexts.ts) |
 | Default order | `xs.sort()` and `xs.toSorted()` without a function: the order of the texts of the elements, also for numbers | [defaultSort.ts](examples/defaultSort.ts) |
 | Dictionary order | `a.localeCompare(b)`, with a language, `sensitivity` and `numeric` | [dictionary.ts](examples/dictionary.ts) |
@@ -3956,6 +3957,7 @@ CommonJS (`require`, `module.exports`) and JavaScript sources are not compiled. 
 | `xs[i]` out of range | `undefined` | stops the program |
 | Object keys of a `Map` | by identity | by `equals` |
 | `parseInt(text)` | number or NaN | `Result`; use `Number.parseInt` for the JavaScript behavior |
+| `params.get(name)` of a missing parameter | `null` | `None`, printed and sent in JSON as `null`; `=== undefined` is refused, use `??` or `== undefined` |
 | Printing an array of doubles, or a double in a generic function `<T>` | `[ 1e+21, 2 ]` | `[1e21, 2.0]`: the digits of Rust |
 | JSON of another shape | accepted | `TypeError`, or a 400 response |
 

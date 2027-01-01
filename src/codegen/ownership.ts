@@ -72,6 +72,7 @@ import { checkGetterUse, resolveGetter } from "./getters.js";
 import { isTypedValue } from "./typedValues.js";
 import { namedField, presentAnd } from "./valueForms.js";
 import { placeOfConstant } from "./constantPlaces.js";
+import { lowerParamsLoop, lowerUrlNew, lowerUrlWrite, refuseNullTest, urlConstructor, urlNewType } from "./urls.js";
 
 
 /** An arrow function kept in a variable, as the owner of the errors of its body. */
@@ -549,6 +550,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           break;
         }
         case "AssignExpr":
+          if (lowerUrlWrite(e, ctx)) { visit(e, mode); break; }
           checkGetterUse(e, ctx, inferType);
           lowerRecordUpdate(e, ctx);
           if (e.target.kind === "Identifier" && e.op === "=") {
@@ -586,6 +588,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           branches([() => visit(e.then, "owned"), () => visit(e.else, "owned")]);
           break;
         case "BinaryExpr":
+          refuseNullTest(e, ctx);
           if (presentAnd(e, ctx)) { visit(e, mode); break; }
           if (isDefaulted(e)) {
             checkDefaulted(e, mode);
@@ -619,6 +622,7 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
         case "CastExpr": visit(e.value, isTypedValue(e, ctx) ? "owned" : isErrorCast(e, ctx) ? mode : !isNonNull(e) ? undefined : mode === "mut" ? "mut" : ctx.readInPlace.has(e) ? "ref" : "owned"); break;
         case "NewExpr":
         case "CallExpr": {
+          lowerUrlNew(e, ctx);
           checkGetterUse(e, ctx, inferType);
           if (mode === "ref" && e.kind === "CallExpr") wantLentMethod(e, ctx);
           // dotenv.config({ path }) reads its options (dotenv.ts).
@@ -659,13 +663,13 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
             if (written.other) analyzeAgain(written.other.program, written.other.ctx);
             if (written.changed) changed = true;
           }
-          const fn = e.kind === "NewExpr" ? ctx.types.get(e.className)?.ctor : callSig(e, ctx);
+          const fn = e.kind === "NewExpr" ? ctx.types.get(e.className)?.ctor ?? urlConstructor(e, ctx) : callSig(e, ctx);
           if (e.kind === "CallExpr" && e.callee.kind === "Identifier" &&
               ctx.fns.has(e.callee.name) && ctx.lookup(e.callee.name)) ctx.shadowedFunctions.add(e.callee);
           // Recorded after the arguments: the error happens once they are evaluated.
           let writesReceiver = false;
           let failing: [ErrorSite["kind"], FnSig?] | undefined;
-          if (e.kind === "NewExpr" && fn) failing = ["method", fn];
+          if (e.kind === "NewExpr" && fn && !urlNewType(e, ctx)) failing = ["method", fn];
           // Promise.all(items.map(async ...)): the errors of the arrow are those of the join (promiseErrors.ts).
           const joins = e.kind === "CallExpr" && isPromiseAll(e, ctx) && e.args[0]?.kind === "CallExpr" ? e.args[0].args[0] : undefined;
           if (joins?.kind === "ArrowExpr" && joins.async) failing = ["call", joinArrow(joins)];
@@ -1061,7 +1065,9 @@ export function analyzeOwnership(program: Program, ctx: Ctx): void {
           }
           break;
         case "LoopControl": if (!armDepth) flow.leave(s.op, s.levels); break;
-        case "ExprStmt": flow.unused(s.expr); ctx.readInPlace.add(s.expr); visit(s.expr); break;
+        case "ExprStmt":
+          if (lowerParamsLoop(s, ctx)) { stmt(s); break; }
+          flow.unused(s.expr); ctx.readInPlace.add(s.expr); visit(s.expr); break;
         // A yielded value goes to the loop that reads the stream.
         case "YieldStmt": visit(s.value, "owned"); break;
         case "TryStmt": {

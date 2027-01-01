@@ -32,6 +32,7 @@ import { discoverExportedImplReturns, importReturnedInterfaces } from "./codegen
 import { nameClosedTraits, writeClosedTraits } from "./codegen/closedTraits.js";
 import { reconcileTraits } from "./codegen/traitModules.js";
 import { linkMethods } from "./codegen/lentReturns.js";
+import { checkUrlImport } from "./codegen/urls.js";
 import { CompileError } from "./diagnostics.js";
 import { evaluatePattern, linkPatterns } from "./patternConstants.js";
 import type { Literal, LetDecl } from "./ast.js";
@@ -282,6 +283,8 @@ export function compileModules(source: string, file: string, program: Program, e
       const builtin = new Set([...authPackages, "@socket.io/postgres-adapter", "socket.io", "node:async_hooks", "async_hooks", "node:buffer", "buffer", "node:fs/promises", "fs/promises", "pg", "express", "cors", "morgan", "helmet", "express-rate-limit", "multer", "ws", "node:path", "path", "dotenv", "dotenv/config"]);
       builtin.add("os");
       builtin.add("node:os");
+      builtin.add("url");
+      builtin.add("node:url");
       builtin.add("fs");
       builtin.add("node:fs");
       const isLocal = (imp: ImportDecl) => !builtin.has(imp.source) && !imp.source.startsWith("rust:");
@@ -325,6 +328,10 @@ export function compileModules(source: string, file: string, program: Program, e
         }
         if (imp.source === "fs" || imp.source === "node:fs") {
           lowerFiles(unit.program, imp);
+          continue;
+        }
+        if (imp.source === "url" || imp.source === "node:url") {
+          checkUrlImport(imp);
           continue;
         }
         if (imp.source === "os" || imp.source === "node:os") {

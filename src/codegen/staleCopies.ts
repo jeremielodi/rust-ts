@@ -43,6 +43,8 @@ const RESULT = "return";
 type Effects = string | { sig: FnSig; method?: string };
 /** What a function changes in its arguments. */
 const changes = new WeakMap<FnSig, Set<Effects>>();
+/** What a method of the runtime changes in its receiver (urls.ts). */
+export const describeChanges = (sig: FnSig, effects: string[]): void => void changes.set(sig, new Set(effects));
 /** Two places reached from the arguments of a function that hold one value when it ends. */
 interface Share { a: End; b: End; type: Ty }
 /** `constant`: in a module constant, the same place for every function (constantPlaces.ts). */
